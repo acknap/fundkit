@@ -1,0 +1,39 @@
+// Exact decimal amounts and their conversion to token units. Nothing is ever rounded.
+
+import { hold } from './errors.mjs';
+
+const DECIMAL = /^(\d+)(?:\.(\d+))?$/;
+
+/**
+ * Convert the owner's decimal amount ("2", "10.5") to token units for a token with `decimals`.
+ * Refuses anything but a plain positive decimal string (AMOUNT_INVALID, AMOUNT_NOT_POSITIVE) and
+ * more fractional digits than the token has (AMOUNT_TOO_PRECISE).
+ */
+export function parseAmount(text, decimals) {
+  const match = typeof text === 'string' ? DECIMAL.exec(text) : null;
+  if (!match) {
+    throw hold(
+      'AMOUNT_INVALID',
+      `the amount ${JSON.stringify(text ?? null)} is not a plain decimal number such as "2" or "10.5"`,
+    );
+  }
+  const [, whole, fraction = ''] = match;
+  if (fraction.length > decimals) {
+    throw hold(
+      'AMOUNT_TOO_PRECISE',
+      `the amount ${text} has ${fraction.length} decimal places; this token allows at most ${decimals}`,
+    );
+  }
+  const units = BigInt(whole) * 10n ** BigInt(decimals) + BigInt(fraction.padEnd(decimals, '0') || '0');
+  if (units <= 0n) throw hold('AMOUNT_NOT_POSITIVE', 'the amount must be greater than zero');
+  return units;
+}
+
+/** Token units back to the shortest exact decimal string. */
+export function formatUnits(units, decimals) {
+  const scale = 10n ** BigInt(decimals);
+  const sign = units < 0n ? '-' : '';
+  const absolute = units < 0n ? -units : units;
+  const fraction = (absolute % scale).toString().padStart(decimals, '0').replace(/0+$/, '');
+  return `${sign}${absolute / scale}${fraction ? `.${fraction}` : ''}`;
+}
