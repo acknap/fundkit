@@ -1,0 +1,155 @@
+// Bybit deposit-side reads for USDT on the configured EVM networks. The client is a ccxt `bybit`
+// instance (or a test fake with the same methods). Bybit gives deposit addresses only to
+// main-account keys.
+
+import { checkRecipient } from '../address.mjs';
+import { hold } from '../errors.mjs';
+import { COIN, contractMatches, minimumFrom, noMemo, nowIso, only, sameHash } from './common.mjs';
+
+const VENUE = 'Bybit';
+const MIN_FIELD = 'Bybit coin info chains[].depositMin';
+
+/**
+ * Deposit record `status` values (depositStatus), from the official docs:
+ * https://bybit-exchange.github.io/docs/v5/enum#depositstatus
+ * 0 unknown, 1 toBeConfirmed, 2 processing, 3 success, 4 deposit failed, 7 rollback processing,
+ * 70011 deposit rolled back, 70012 deposit remains successful after rollback review,
+ * 70013 deposit rollback fail, 10011 pending to be credited to funding pool,
+ * 10012 credited to funding pool successfully.
+ * None of them means "waiting for the account owner", so none maps to held.
+ */
+const DEPOSIT_STATUS = Object.freeze({
+  0: ['pending', 'unknown'],
+  1: ['pending', 'toBeConfirmed'],
+  2: ['pending', 'processing'],
+  3: ['credited', 'success'],
+  4: ['failed', 'deposit failed'],
+  7: ['pending', 'rollback processing'],
+  10011: ['pending', 'pending to be credited to funding pool'],
+  10012: ['credited', 'credited to funding pool successfully'],
+  70011: ['failed', 'deposit rolled back'],
+  70012: ['credited', 'deposit remains successful after rollback review'],
+  70013: ['pending', 'deposit rollback fail'],
+});
+
+export function bybitDepositStatus(row) {
+  const raw = row.status;
+  const known = DEPOSIT_STATUS[String(raw)];
+  if (!known) return { status: 'pending', text: `undocumented Bybit status ${JSON.stringify(raw)}`, raw };
+  return { status: known[0], text: known[1], raw };
+}
+
+function ok(response, what) {
+  if (response?.retCode !== 0 || !response.result) {
+    throw hold('BAD_RESPONSE', `Bybit ${what} answered retCode ${JSON.stringify(response?.retCode ?? null)}`);
+  }
+  return response.result;
+}
+
+export function createBybitVenue(client) {
+  async function chainRow(network) {
+    const result = ok(await client.privateGetV5AssetCoinQueryInfo({ coin: COIN }), 'coin info');
+    const coin = only(
+      (result.rows ?? []).filter((row) => row?.coin === COIN),
+      'USDT row in the Bybit coin info',
+    );
+    const row = only(
+      (coin.chains ?? []).filter((chain) => chain?.chain === network.ids.bybit),
+      `Bybit USDT chain ${network.ids.bybit}`,
+    );
+    if (!contractMatches(network, row.contractAddress)) {
+      throw hold(
+        'CONTRACT_MISMATCH',
+        `Bybit ${network.ids.bybit} USDT contract is not ${network.usdt} (${network.label})`,
+      );
+    }
+    return row;
+  }
+
+  return {
+    exchange: 'bybit',
+    label: VENUE,
+
+    async keyCheck() {
+      const result = ok(await client.privateGetV5UserQueryApi(), 'key check');
+      if (result.isMaster !== true) {
+        throw hold(
+          'KEY_NOT_MAIN_ACCOUNT',
+          'Bybit gives deposit addresses only to main-account keys (isMaster is not true)',
+        );
+      }
+    },
+
+    async networkStatus(network) {
+      const row = await chainRow(network);
+      const minimum = minimumFrom(row, MIN_FIELD, { venue: VENUE, network });
+      if (String(row.chainDeposit) !== '1') {
+        return {
+          enabled: false,
+          reason: `Bybit has USDT deposits on ${network.label} suspended now`,
+          minimum,
+        };
+      }
+      return { enabled: true, minimum };
+    },
+
+    /** The USDT deposit address on `network`: ccxt's read and the raw read must agree. */
+    async depositAddress(network) {
+      const gated = await client.fetchDepositAddressesByNetwork(COIN, { network: network.ccxtCode });
+      const keys = Object.keys(gated ?? {});
+      if (keys.length !== 1 || keys[0] !== network.ccxtCode) {
+        throw hold(
+          'WRONG_CHAIN',
+          `Bybit answered for ${keys.join(', ') || 'no network'}, not ${network.ccxtCode}`,
+        );
+      }
+      const entry = gated[network.ccxtCode];
+      if (entry.currency !== undefined && entry.currency !== COIN) {
+        throw hold('WRONG_COIN', `Bybit answered for ${entry.currency}, not USDT`);
+      }
+      const info = entry.info ?? {};
+      const result = ok(
+        await client.privateGetV5AssetDepositQueryAddress({ coin: COIN, chainType: network.ids.bybit }),
+        'deposit address',
+      );
+      if (result.coin !== COIN) {
+        throw hold('WRONG_COIN', `Bybit address response is for ${result.coin}, not USDT`);
+      }
+      const row = only(result.chains ?? [], `Bybit USDT deposit address on ${network.ids.bybit}`);
+      if (row.chain !== network.ids.bybit) {
+        throw hold('WRONG_CHAIN', `Bybit raw address row is for ${row.chain}, not ${network.ids.bybit}`);
+      }
+      for (const field of ['chain', 'addressDeposit', 'tagDeposit']) {
+        if (row[field] !== info[field]) {
+          throw hold('READS_DISAGREE', `the two Bybit address reads disagree on ${field}`);
+        }
+      }
+      if (
+        row.contractAddress !== undefined &&
+        row.contractAddress !== '' &&
+        !contractMatches(network, row.contractAddress)
+      ) {
+        throw hold(
+          'CONTRACT_MISMATCH',
+          `the Bybit address row contract does not end the USDT ${network.label} contract`,
+        );
+      }
+      noMemo(row.tagDeposit, { venue: VENUE, field: 'tagDeposit', network });
+      return {
+        address: checkRecipient(row.addressDeposit, network),
+        memo: null,
+        source:
+          'Bybit privateGetV5AssetDepositQueryAddress, cross-checked with fetchDepositAddressesByNetwork',
+        readAt: nowIso(),
+      };
+    },
+
+    async findDeposit(network, txHash) {
+      const result = ok(await client.privateGetV5AssetDepositQueryRecord({ coin: COIN }), 'deposit records');
+      const row = (result.rows ?? []).find((entry) => sameHash(entry?.txID, txHash));
+      if (!row) return null;
+      const { status, text, raw } = bybitDepositStatus(row);
+      return { status, amount: String(row.amount), network: row.chain, exchangeStatus: { raw, text } };
+    },
+  };
+}

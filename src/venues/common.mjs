@@ -1,0 +1,56 @@
+// Helpers shared by the exchange adapters. Every failed check is a hold with the exact reason.
+
+import { hold } from '../errors.mjs';
+
+export const COIN = 'USDT';
+export const DECIMAL = /^\d+(?:\.\d+)?$/;
+
+export function only(rows, what) {
+  if (rows.length === 0) throw hold('NETWORK_NOT_LISTED', `no ${what}`);
+  if (rows.length > 1) {
+    throw hold('AMBIGUOUS_ROWS', `${rows.length} rows for ${what}; exactly one is required`);
+  }
+  return rows[0];
+}
+
+/** Whether an exchange's contract string names the table's token (full address or its suffix). */
+export function contractMatches(network, value) {
+  if (typeof value !== 'string' || value.length < 6) return false;
+  return network.usdt.toLowerCase().endsWith(value.toLowerCase());
+}
+
+/**
+ * The deposit minimum from one healthy network row: published (any exact nonnegative decimal,
+ * 0 included), unknown when the row has no such field, a hold when the field is unreadable.
+ */
+export function minimumFrom(row, field, { venue, network }) {
+  if (!Object.hasOwn(row, 'depositMin') || row.depositMin === undefined) {
+    return { known: false, value: null, field };
+  }
+  const value = typeof row.depositMin === 'number' ? String(row.depositMin) : row.depositMin;
+  if (typeof value !== 'string' || !DECIMAL.test(value)) {
+    throw hold(
+      'DEPOSIT_MINIMUM_UNREADABLE',
+      `${venue} ${field} for USDT on ${network.label} is present but not an exact decimal ` +
+        `(${JSON.stringify(row.depositMin ?? null)}), so no minimum is assumed`,
+    );
+  }
+  return { known: true, value, field };
+}
+
+/** A tag/memo value read from an exchange: null when empty, a hold when one is required. */
+export function noMemo(raw, { venue, field, network }) {
+  if (raw === undefined || raw === null || raw === '') return null;
+  throw hold(
+    'MEMO_REQUIRED',
+    `${venue} requires a memo/tag (${field}) for USDT deposits on ${network.label}; fundkit sends none, so it holds`,
+  );
+}
+
+export function sameHash(a, b) {
+  return typeof a === 'string' && typeof b === 'string' && a.trim().toLowerCase() === b.toLowerCase();
+}
+
+export function nowIso() {
+  return new Date().toISOString();
+}

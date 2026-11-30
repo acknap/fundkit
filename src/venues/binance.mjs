@@ -1,0 +1,138 @@
+// Binance deposit-side reads for USDT on the configured EVM networks. The client is a ccxt
+// `binance` instance (or a test fake with the same methods).
+
+import { checkRecipient } from '../address.mjs';
+import { hold } from '../errors.mjs';
+import { COIN, contractMatches, minimumFrom, noMemo, nowIso, only, sameHash } from './common.mjs';
+
+const VENUE = 'Binance';
+const MIN_FIELD = 'Binance networkList depositMin';
+
+/**
+ * Deposit history `status` values, from the official docs:
+ * https://developers.binance.com/docs/wallet/capital/deposite-history
+ * "0: pending, 1: success, 2: rejected, 6: credited but cannot withdraw, 7: Wrong Deposit,
+ *  8: Waiting User confirm". `travelRuleStatus` 1: "travel rule required to provide deposit info".
+ * 7 (Wrong Deposit) and 8 (Waiting User confirm) need the account owner to act: held.
+ */
+const DEPOSIT_STATUS = Object.freeze({
+  0: ['pending', 'pending'],
+  1: ['credited', 'success'],
+  2: ['failed', 'rejected'],
+  6: ['credited', 'credited but cannot withdraw'],
+  7: ['held', 'Wrong Deposit'],
+  8: ['held', 'Waiting User confirm'],
+});
+
+export function binanceDepositStatus(row) {
+  const raw = row.status;
+  const known = DEPOSIT_STATUS[String(raw)];
+  if (!known) return { status: 'pending', text: `undocumented Binance status ${JSON.stringify(raw)}`, raw };
+  const [status, text] = known;
+  if (status === 'pending' && Number(row.travelRuleStatus) === 1) {
+    return { status: 'held', text: `${text}; travel rule required to provide deposit info`, raw };
+  }
+  return { status, text, raw };
+}
+
+export function createBinanceVenue(client) {
+  async function networkRow(network) {
+    const coins = await client.sapiGetCapitalConfigGetall();
+    if (!Array.isArray(coins)) throw hold('BAD_RESPONSE', 'the Binance coin list is not a list');
+    const coin = only(
+      coins.filter((entry) => entry?.coin === COIN),
+      'USDT entry in the Binance coin list',
+    );
+    const row = only(
+      (coin.networkList ?? []).filter((entry) => entry?.network === network.ids.binance),
+      `Binance USDT network ${network.ids.binance}`,
+    );
+    if (!contractMatches(network, row.contractAddress)) {
+      throw hold(
+        'CONTRACT_MISMATCH',
+        `Binance ${network.ids.binance} USDT contract is not ${network.usdt} (${network.label})`,
+      );
+    }
+    if (row.sameAddress === true) noMemo('required', { venue: VENUE, field: 'sameAddress', network });
+    return row;
+  }
+
+  return {
+    exchange: 'binance',
+    label: VENUE,
+
+    async keyCheck() {
+      const data = await client.sapiGetAccountApiRestrictions();
+      if (data?.enableReading !== true) {
+        throw hold('KEY_CANNOT_READ', 'the Binance API key check shows enableReading is not true');
+      }
+    },
+
+    /** {enabled, reason?, minimum} for USDT deposits on `network`; holds on a bad row. */
+    async networkStatus(network) {
+      const row = await networkRow(network);
+      const minimum = minimumFrom(row, MIN_FIELD, { venue: VENUE, network });
+      if (row.depositEnable !== true) {
+        return {
+          enabled: false,
+          reason: `Binance has USDT deposits on ${network.label} disabled now`,
+          minimum,
+        };
+      }
+      if (row.busy === true) {
+        return {
+          enabled: false,
+          reason: `Binance marks USDT deposits on ${network.label} busy now`,
+          minimum,
+        };
+      }
+      return { enabled: true, minimum };
+    },
+
+    /** The default USDT deposit address on `network`, read twice and cross-checked. */
+    async depositAddress(network) {
+      const gated = await client.fetchDepositAddress(COIN, { network: network.ccxtCode });
+      if (gated?.network !== undefined && gated.network !== network.ccxtCode) {
+        throw hold('WRONG_CHAIN', `Binance answered for network ${gated.network}, not ${network.ccxtCode}`);
+      }
+      if (gated?.currency !== undefined && gated.currency !== COIN) {
+        throw hold('WRONG_COIN', `Binance answered for ${gated.currency}, not USDT`);
+      }
+      const list = await client.sapiGetCapitalDepositAddressList({
+        coin: COIN,
+        network: network.ids.binance,
+      });
+      if (!Array.isArray(list)) throw hold('BAD_RESPONSE', 'the Binance address list is not a list');
+      const current = only(
+        list.filter((entry) => entry?.isDefault === 1),
+        'default Binance deposit address (isDefault: 1)',
+      );
+      if (current.coin !== undefined && current.coin !== COIN) {
+        throw hold('WRONG_COIN', `the Binance address row is for ${current.coin}, not USDT`);
+      }
+      noMemo(current.tag, { venue: VENUE, field: 'tag', network });
+      noMemo(gated?.info?.tag, { venue: VENUE, field: 'tag', network });
+      const gatedAddress = gated?.info?.address ?? gated?.address;
+      if (typeof current.address !== 'string' || current.address !== gatedAddress) {
+        throw hold('READS_DISAGREE', 'the two Binance deposit address reads disagree');
+      }
+      return {
+        address: checkRecipient(current.address, network),
+        memo: null,
+        source:
+          'Binance sapiGetCapitalDepositAddressList (isDefault 1), cross-checked with fetchDepositAddress',
+        readAt: nowIso(),
+      };
+    },
+
+    /** The deposit record with this transaction hash, classified; null when none is listed yet. */
+    async findDeposit(network, txHash) {
+      const rows = await client.sapiGetCapitalDepositHisrec({ coin: COIN });
+      if (!Array.isArray(rows)) throw hold('BAD_RESPONSE', 'the Binance deposit history is not a list');
+      const row = rows.find((entry) => sameHash(entry?.txId, txHash));
+      if (!row) return null;
+      const { status, text, raw } = binanceDepositStatus(row);
+      return { status, amount: String(row.amount), network: row.network, exchangeStatus: { raw, text } };
+    },
+  };
+}

@@ -1,0 +1,257 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { NETWORKS } from '../src/networks.mjs';
+import { createVenue } from '../src/venues/index.mjs';
+import { chooseNetwork } from '../src/venues/choose.mjs';
+import {
+  binanceDeposit,
+  bybitDeposit,
+  DEPOSIT_ADDRESS,
+  fakeBinanceClient,
+  fakeBybitClient,
+} from './fakes.mjs';
+
+const HASH = `0x${'ab'.repeat(32)}`;
+
+async function holdCode(promise) {
+  try {
+    await promise;
+  } catch (error) {
+    assert.equal(error.hold, true, `not a hold: ${error.message}`);
+    assert.ok(error.message.length > 0);
+    return error.code;
+  }
+  return 'NO_HOLD';
+}
+
+const FACTORIES = {
+  binance: { fake: fakeBinanceClient, enable: 'depositEnable', on: true, off: false },
+  bybit: { fake: fakeBybitClient, enable: 'chainDeposit', on: '1', off: '0' },
+};
+
+for (const [exchange, f] of Object.entries(FACTORIES)) {
+  const networks = (bsc, arbitrum) => ({
+    [exchange === 'binance' ? 'networks' : 'chains']: {
+      bsc: { [f.enable]: bsc ? f.on : f.off },
+      arbitrum: { [f.enable]: arbitrum ? f.on : f.off },
+    },
+  });
+
+  test(`${exchange}: network status parsing, enabled and disabled per network`, async () => {
+    const venue = createVenue(exchange, f.fake(networks(true, false)));
+    const bsc = await venue.networkStatus(NETWORKS.bsc);
+    const arb = await venue.networkStatus(NETWORKS.arbitrum);
+    assert.equal(bsc.enabled, true);
+    assert.equal(arb.enabled, false);
+    assert.match(arb.reason, /disabled|suspended/);
+  });
+
+  test(`${exchange}: key check`, async () => {
+    const good = createVenue(exchange, f.fake());
+    await good.keyCheck();
+    const bad =
+      exchange === 'binance'
+        ? f.fake({ restrictions: { enableReading: false } })
+        : f.fake({ apiInfo: { isMaster: false, readOnly: 1 } });
+    assert.equal(
+      await holdCode(createVenue(exchange, bad).keyCheck()),
+      exchange === 'binance' ? 'KEY_CANNOT_READ' : 'KEY_NOT_MAIN_ACCOUNT',
+    );
+  });
+
+  test(`${exchange}: contract mismatch holds`, async () => {
+    const wrong = { [f.enable]: f.on, contractAddress: '0x1111111111111111111111111111111111111111' };
+    const client = f.fake(exchange === 'binance' ? { networks: { bsc: wrong } } : { chains: { bsc: wrong } });
+    assert.equal(
+      await holdCode(createVenue(exchange, client).networkStatus(NETWORKS.bsc)),
+      'CONTRACT_MISMATCH',
+    );
+  });
+
+  test(`${exchange}: memo required holds`, async () => {
+    const client =
+      exchange === 'binance'
+        ? f.fake({ networks: { bsc: { sameAddress: true } } })
+        : f.fake({ tag: '123456' });
+    const venue = createVenue(exchange, client);
+    const code =
+      exchange === 'binance'
+        ? await holdCode(venue.networkStatus(NETWORKS.bsc))
+        : await holdCode(venue.depositAddress(NETWORKS.bsc));
+    assert.equal(code, 'MEMO_REQUIRED');
+    // A tag on the Binance address row also holds.
+    if (exchange === 'binance') {
+      assert.equal(
+        await holdCode(createVenue(exchange, f.fake({ tag: '777' })).depositAddress(NETWORKS.bsc)),
+        'MEMO_REQUIRED',
+      );
+    }
+  });
+
+  test(`${exchange}: deposit address, with its source and read time`, async () => {
+    const venue = createVenue(exchange, f.fake());
+    for (const network of [NETWORKS.bsc, NETWORKS.arbitrum]) {
+      const read = await venue.depositAddress(network);
+      assert.equal(read.address, DEPOSIT_ADDRESS);
+      assert.equal(read.memo, null);
+      assert.match(read.source, exchange === 'binance' ? /Binance/ : /Bybit/);
+      assert.match(read.readAt, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/);
+    }
+  });
+
+  test(`${exchange}: address cross-check mismatch holds`, async () => {
+    const other = '0x00000000000000000000000000000000000000Bb';
+    const client =
+      exchange === 'binance' ? f.fake({ addressListAddress: other }) : f.fake({ rawAddress: other });
+    assert.equal(
+      await holdCode(createVenue(exchange, client).depositAddress(NETWORKS.bsc)),
+      'READS_DISAGREE',
+    );
+    const invalid = f.fake({ address: '0x1234' });
+    assert.equal(
+      await holdCode(createVenue(exchange, invalid).depositAddress(NETWORKS.bsc)),
+      'ADDRESS_INVALID',
+    );
+  });
+
+  test(`${exchange}: a deposit minimum the exchange publishes, or unknown`, async () => {
+    const published =
+      exchange === 'binance'
+        ? f.fake({ networks: { bsc: { depositMin: '0.5' } } })
+        : f.fake({ chains: { bsc: { chainDeposit: '1', depositMin: '0.5' } } });
+    const known = await createVenue(exchange, published).networkStatus(NETWORKS.bsc);
+    assert.deepEqual(known.minimum, { known: true, value: '0.5', field: known.minimum.field });
+    assert.match(known.minimum.field, /depositMin/);
+
+    const absent =
+      exchange === 'binance'
+        ? f.fake()
+        : f.fake({ chains: { bsc: { chainDeposit: '1', depositMin: undefined } } });
+    const unknown = await createVenue(exchange, absent).networkStatus(NETWORKS.bsc);
+    assert.equal(unknown.minimum.known, false);
+    assert.equal(unknown.minimum.value, null);
+
+    const garbage =
+      exchange === 'binance'
+        ? f.fake({ networks: { bsc: { depositMin: 'n/a' } } })
+        : f.fake({ chains: { bsc: { chainDeposit: '1', depositMin: '-1' } } });
+    assert.equal(
+      await holdCode(createVenue(exchange, garbage).networkStatus(NETWORKS.bsc)),
+      'DEPOSIT_MINIMUM_UNREADABLE',
+    );
+  });
+}
+
+test('binance: depositDust is never taken as the minimum', async () => {
+  const status = await createVenue('binance', fakeBinanceClient()).networkStatus(NETWORKS.bsc);
+  assert.equal(status.minimum.known, false);
+});
+
+const BINANCE_STATUSES = [
+  [0, 'pending'],
+  [1, 'credited'],
+  [6, 'credited'],
+  [2, 'failed'],
+  [7, 'held'],
+  [8, 'held'],
+  [99, 'pending'],
+];
+
+for (const [raw, expected] of BINANCE_STATUSES) {
+  test(`binance: deposit status ${raw} -> ${expected}`, async () => {
+    const client = fakeBinanceClient({
+      deposits: [
+        binanceDeposit({ txId: `0x${'cd'.repeat(32)}` }),
+        binanceDeposit({ txId: HASH.toUpperCase().replace('0X', '0x'), status: raw, amount: '2' }),
+      ],
+    });
+    const found = await createVenue('binance', client).findDeposit(NETWORKS.bsc, HASH);
+    assert.equal(found.status, expected);
+    assert.equal(found.amount, '2');
+    assert.equal(found.exchangeStatus.raw, raw);
+    assert.equal(typeof found.exchangeStatus.text, 'string');
+    if (raw === 99) assert.match(found.exchangeStatus.text, /undocumented/);
+  });
+}
+
+test('binance: travel rule information required -> held', async () => {
+  const client = fakeBinanceClient({
+    deposits: [binanceDeposit({ txId: HASH, status: 0, travelRuleStatus: 1 })],
+  });
+  const found = await createVenue('binance', client).findDeposit(NETWORKS.bsc, HASH);
+  assert.equal(found.status, 'held');
+});
+
+const BYBIT_STATUSES = [
+  [0, 'pending'],
+  [1, 'pending'],
+  [2, 'pending'],
+  [3, 'credited'],
+  [4, 'failed'],
+  [7, 'pending'],
+  [10011, 'pending'],
+  [10012, 'credited'],
+  [70011, 'failed'],
+  [70012, 'credited'],
+  [70013, 'pending'],
+  [12345, 'pending'],
+];
+
+for (const [raw, expected] of BYBIT_STATUSES) {
+  test(`bybit: deposit status ${raw} -> ${expected}`, async () => {
+    const client = fakeBybitClient({ deposits: [bybitDeposit({ txID: HASH, status: raw, amount: '2' })] });
+    const found = await createVenue('bybit', client).findDeposit(NETWORKS.bsc, HASH);
+    assert.equal(found.status, expected);
+    assert.equal(found.amount, '2');
+    assert.equal(found.exchangeStatus.raw, raw);
+  });
+}
+
+for (const exchange of ['binance', 'bybit']) {
+  test(`${exchange}: no deposit with that hash -> null`, async () => {
+    const venue = createVenue(exchange, FACTORIES[exchange].fake());
+    assert.equal(await venue.findDeposit(NETWORKS.bsc, HASH), null);
+  });
+}
+
+// Criterion 5: network choice.
+for (const exchange of ['binance', 'bybit']) {
+  const f = FACTORIES[exchange];
+  const make = (bsc, arbitrum) =>
+    createVenue(
+      exchange,
+      f.fake({
+        [exchange === 'binance' ? 'networks' : 'chains']: {
+          bsc: { [f.enable]: bsc ? f.on : f.off },
+          arbitrum: { [f.enable]: arbitrum ? f.on : f.off },
+        },
+      }),
+    );
+
+  test(`${exchange}: network choice — BSC enabled: BSC`, async () => {
+    assert.equal((await chooseNetwork(make(true, true), null)).network.key, 'bsc');
+    assert.equal((await chooseNetwork(make(true, false), null)).network.key, 'bsc');
+  });
+
+  test(`${exchange}: network choice — BSC disabled, Arbitrum enabled: Arbitrum`, async () => {
+    assert.equal((await chooseNetwork(make(false, true), null)).network.key, 'arbitrum');
+  });
+
+  test(`${exchange}: network choice — both disabled: hold naming both`, async () => {
+    let caught;
+    try {
+      await chooseNetwork(make(false, false), null);
+    } catch (error) {
+      caught = error;
+    }
+    assert.equal(caught?.code, 'NO_NETWORK_ENABLED');
+    assert.match(caught.message, /BNB Smart Chain/);
+    assert.match(caught.message, /Arbitrum One/);
+  });
+
+  test(`${exchange}: a named network is used, or held when disabled`, async () => {
+    assert.equal((await chooseNetwork(make(true, true), 'arbitrum')).network.key, 'arbitrum');
+    assert.equal(await holdCode(chooseNetwork(make(true, false), 'arbitrum')), 'DEPOSIT_DISABLED');
+    assert.equal(await holdCode(chooseNetwork(make(true, true), 'tron')), 'NETWORK_UNSUPPORTED');
+  });
+}

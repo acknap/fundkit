@@ -3,6 +3,7 @@
 // Exchange network ids are the ones ccxt 4.5.85 maps the unified codes to
 // (node_modules/ccxt/js/src/binance.js and bybit.js, `options.networks`):
 // Binance BEP20 -> 'BSC', ARBITRUM -> 'ARBITRUM'; Bybit BEP20 -> 'BSC', ARBITRUM -> 'ARBI'.
+// `ccxtCode` is ccxt's unified network code, used with ccxt's unified deposit-address calls.
 
 export const NETWORKS = Object.freeze({
   bsc: Object.freeze({
@@ -14,6 +15,7 @@ export const NETWORKS = Object.freeze({
     nativeSymbol: 'BNB',
     explorer: 'https://bscscan.com/tx/',
     ids: Object.freeze({ binance: 'BSC', bybit: 'BSC' }),
+    ccxtCode: 'BEP20',
     defaultRpc: 'https://bsc-dataseed.bnbchain.org',
     rpcEnv: 'FUNDKIT_RPC_BSC',
     synonyms: Object.freeze([
@@ -35,6 +37,7 @@ export const NETWORKS = Object.freeze({
     nativeSymbol: 'ETH',
     explorer: 'https://arbiscan.io/tx/',
     ids: Object.freeze({ binance: 'ARBITRUM', bybit: 'ARBI' }),
+    ccxtCode: 'ARBITRUM',
     defaultRpc: 'https://arb1.arbitrum.io/rpc',
     rpcEnv: 'FUNDKIT_RPC_ARBITRUM',
     synonyms: Object.freeze(['ARBITRUM', 'ARBITRUM ONE', 'ARBITRUM-ONE', 'ARB', 'ARBI', 'ARBONE']),
