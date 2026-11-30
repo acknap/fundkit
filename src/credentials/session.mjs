@@ -1,0 +1,421 @@
+// The credentials of one fundkit MCP process, in memory only: a Doppler session (its token and
+// the exchange API credentials read with it), manual exchange API credentials, the hot-wallet
+// signer started with the Doppler token, and the pending private cards.
+//
+// A secret step is one private card the agent opens: a Doppler Service Token, or one field of a
+// manual entry (API key, then API secret, per exchange). Each step is single use and expires; a
+// manual entry that is cancelled, expires or fails part-way keeps none of its fields for that
+// exchange. No value is ever returned, logged or put into an error message.
+
+import crypto from 'node:crypto';
+import { consumeSecretFile } from './handoff.mjs';
+import { DopplerClient, SERVICE_TOKEN_PATTERN } from './doppler.mjs';
+import { dopplerNames, exchangeLabel, exchangeList } from './exchanges.mjs';
+import { fieldLabel, fieldProblem, manualFields } from './fields.mjs';
+import { choiceStep, manualSecretStep, tokenSecretStep } from './steps.mjs';
+
+const STEP_TTL_MS = 10 * 60_000;
+const RESUME_LIMIT = 2048;
+const RETIRED_LIMIT = 256;
+const STEP_ID = /^st-[0-9a-f]{32}$/;
+
+/** A non-secret resume call, kept with a step so the last answer can name it; null if unusable. */
+export function boundedResume(resume) {
+  if (!resume || typeof resume !== 'object' || typeof resume.tool !== 'string') return null;
+  const text = JSON.stringify({ tool: resume.tool, arguments: resume.arguments ?? {} });
+  return text.length <= RESUME_LIMIT ? JSON.parse(text) : null;
+}
+
+export class CredentialSession {
+  #env;
+  #startSigner;
+  #log;
+  #stepTtlMs;
+  /** @type {DopplerClient|null} */
+  #doppler = null;
+  #signer = null;
+  /** exchange -> {apiKey, secret, source} */
+  #keys = new Map();
+  /** exchange -> Map(field -> value), a manual entry in progress */
+  #partial = new Map();
+  #steps = new Map();
+  #retired = new Map();
+
+  /**
+   * @param {object} options
+   * @param {object} options.env              environment (FUNDKIT_DOPPLER_API)
+   * @param {Function|null} options.startSigner  (token) => Promise<signer>; null: no signer
+   * @param {Function} options.log            (line) => void
+   */
+  constructor({ env = process.env, startSigner = null, log = () => {}, stepTtlMs = STEP_TTL_MS } = {}) {
+    this.#env = env;
+    this.#startSigner = startSigner;
+    this.#log = log;
+    this.#stepTtlMs = stepTtlMs;
+  }
+
+  hasDoppler() {
+    return this.#doppler !== null;
+  }
+
+  /** The running signer, or null (no Doppler session, or the signer stopped). */
+  signer() {
+    return this.#signer;
+  }
+
+  /**
+   * The API credentials for one exchange: the manual entry, else the Doppler session's (read once
+   * from Doppler and kept). Returns {apiKey, secret, source} or null; a Doppler read that fails
+   * returns null and records the reason for `missingReason`.
+   */
+  async keysFor(exchange) {
+    const known = this.#keys.get(exchange);
+    if (known) return { ...known };
+    if (!this.#doppler) return null;
+    try {
+      await this.#loadFromDoppler(this.#doppler, [exchange]);
+    } catch (error) {
+      this.#log(`Doppler read for ${exchange} failed (${error.code ?? 'error'})`);
+      this.lastProblem = `${exchangeLabel(exchange)}: ${error.message}`;
+      return null;
+    }
+    const loaded = this.#keys.get(exchange);
+    return loaded ? { ...loaded } : null;
+  }
+
+  /** The exchange names, from `exchanges`, that have no credentials in this session. */
+  async missing(exchanges) {
+    const missing = [];
+    for (const exchange of exchanges) if (!(await this.keysFor(exchange))) missing.push(exchange);
+    return missing;
+  }
+
+  /** Drop one exchange's keys (the exchange rejected them). */
+  forget(exchange) {
+    this.#keys.delete(exchange);
+  }
+
+  /** Every secret value the process holds, for redaction of log lines. */
+  values() {
+    const values = [];
+    if (this.#doppler?.token()) values.push(this.#doppler.token());
+    for (const keys of this.#keys.values()) values.push(keys.apiKey, keys.secret);
+    for (const fields of this.#partial.values()) values.push(...fields.values());
+    return values.filter((value) => typeof value === 'string' && value.length > 0);
+  }
+
+  /** The answer when `exchanges` have no credentials: one choice before any secret card. */
+  credentialsNeeded(exchanges, { resume = null, why = null, code = 'CREDENTIALS_NEEDED', message } = {}) {
+    return {
+      error: code,
+      message:
+        message ?? why ?? `${exchanges.map(exchangeLabel).join(', ')}: no API credentials in this session`,
+      missing: exchanges,
+      choiceStep: choiceStep({ exchanges, resume, why }),
+      ...(resume ? { resume } : {}),
+      next:
+        'Show choiceStep now (one question, two options, Doppler Service Token first). Nothing was read or ' +
+        'sent; only the option the operator selects runs.',
+    };
+  }
+
+  // -------------------------------------------------------------------- tools
+
+  /** fundkit_credentials: the operator chose a provider; open its first card. */
+  async start({ provider, exchanges, resume }) {
+    const list = exchangeList(exchanges);
+    if (!list) return { error: 'UNKNOWN_EXCHANGE', message: 'name the exchanges: binance and/or bybit' };
+    const kept = boundedResume(resume);
+    if (provider === 'doppler') {
+      if (this.#doppler) return this.#ready({ provider, already: true, resume: kept });
+      const step = this.#issue({ kind: 'doppler-token', exchanges: list, resume: kept });
+      this.#log(`Doppler Service Token card opened for ${list.join(', ')}`);
+      return this.#secretNeeded(provider, tokenSecretStep(step));
+    }
+    if (provider !== 'manual') return { error: 'BAD_REQUEST', message: 'provider must be doppler or manual' };
+    const needed = list.filter((exchange) => this.#keys.get(exchange)?.source !== 'manual');
+    if (needed.length === 0) return this.#ready({ provider, already: true, connected: list, resume: kept });
+    const next = this.#nextField(needed);
+    const step = this.#issue({ kind: 'manual', ...next, exchanges: needed, resume: kept });
+    this.#log(`manual entry opened for ${needed.join(', ')}`);
+    return this.#secretNeeded(provider, manualSecretStep(step, { remaining: needed }));
+  }
+
+  /** fundkit_secret_submit: read the delivered file once, delete it, and use the value. */
+  async submit({ stepId, file }) {
+    const step = this.#peek(stepId);
+    if (!step) return this.#lateFile(stepId, file);
+    let buffer;
+    try {
+      buffer = consumeSecretFile(file, { delivery: { notBefore: step.issuedAt } });
+    } catch (error) {
+      // The step stays open: the agent may submit the right file for it.
+      return { error: error.code ?? 'FILE_UNSAFE', message: error.message, retry: this.#present(step) };
+    }
+    this.#take(step, 'used');
+    let value = buffer.toString('utf8');
+    buffer.fill(0);
+    try {
+      if (Date.now() >= step.expiresAt) {
+        if (step.kind === 'manual') this.#partial.delete(step.exchange);
+        return this.#retryChoice(
+          step,
+          'STEP_EXPIRED',
+          'this card expired before its value arrived; it was deleted unused',
+        );
+      }
+      if (step.kind === 'doppler-token') return await this.#acceptToken(step, value);
+      return this.#acceptField(step, value);
+    } finally {
+      value = null;
+    }
+  }
+
+  /** fundkit_secret_cancel: the card was dismissed. A manual entry in progress keeps nothing. */
+  cancel({ stepId }) {
+    const step = this.#peek(stepId);
+    if (!step) {
+      const retired = this.#retiredStep(stepId);
+      return { status: 'cancelled', already: true, resume: retired?.step.resume ?? null };
+    }
+    this.#take(step, 'cancelled');
+    if (step.kind === 'manual') this.#partial.delete(step.exchange);
+    this.#log(`card cancelled (${step.kind}${step.exchange ? `, ${step.exchange}` : ''})`);
+    return {
+      status: 'cancelled',
+      next: 'Tell the user nothing was connected. Do not open another card on your own.',
+    };
+  }
+
+  /** Stop the signer and forget every value. */
+  async close() {
+    for (const step of this.#steps.values()) clearTimeout(step.timer);
+    this.#steps.clear();
+    this.#keys.clear();
+    this.#partial.clear();
+    this.#doppler?.drop();
+    this.#doppler = null;
+    const signer = this.#signer;
+    this.#signer = null;
+    await signer?.close();
+  }
+
+  // -------------------------------------------------------------------- internals
+
+  async #acceptToken(step, value) {
+    if (!SERVICE_TOKEN_PATTERN.test(value)) {
+      return this.#retryChoice(
+        step,
+        'TOKEN_FORMAT',
+        'the value is not a Doppler Service Token (dp.st.…); it was deleted and not sent anywhere',
+      );
+    }
+    if (this.#doppler) return this.#ready({ provider: 'doppler', already: true, resume: step.resume });
+    let doppler;
+    try {
+      doppler = new DopplerClient(value, { env: this.#env });
+      const wanted = step.exchanges.filter((exchange) => this.#keys.get(exchange)?.source !== 'manual');
+      if (wanted.length > 0) await this.#loadFromDoppler(doppler, wanted);
+      const signer = this.#startSigner ? await this.#startSigner(value) : null;
+      if (signer) {
+        this.#signer = signer;
+        signer.onExit?.(() => {
+          if (this.#signer === signer) this.#signer = null;
+        });
+      }
+    } catch (error) {
+      doppler?.drop();
+      for (const [exchange, keys] of this.#keys) if (keys.source === 'doppler') this.#keys.delete(exchange);
+      this.#log(`Doppler Service Token from a card refused (${error.code ?? 'error'})`);
+      return this.#retryChoice(step, error.code ?? 'DOPPLER_ERROR', `${error.message}. Nothing was kept.`);
+    }
+    this.#doppler = doppler;
+    this.#log('Doppler connected from a card');
+    return this.#ready({
+      provider: 'doppler',
+      resume: step.resume,
+      ...(this.#signer ? { hotWallet: this.#signer.address } : {}),
+    });
+  }
+
+  async #loadFromDoppler(doppler, exchanges) {
+    const values = await doppler.fetchSecrets(exchanges.flatMap(dopplerNames));
+    for (const exchange of exchanges) {
+      const [keyName, secretName] = dopplerNames(exchange);
+      if (this.#keys.get(exchange)?.source === 'manual') continue;
+      this.#keys.set(exchange, {
+        apiKey: values.get(keyName),
+        secret: values.get(secretName),
+        source: 'doppler',
+      });
+    }
+    values.clear();
+  }
+
+  #acceptField(step, value) {
+    const { exchange, field } = step;
+    const label = fieldLabel(exchange, field);
+    const fields = this.#partial.get(exchange) ?? new Map();
+    let problem = fieldProblem(field, value);
+    if (!problem && [...fields.values()].includes(value)) {
+      problem = 'the value repeats another field of this exchange';
+    }
+    if (problem) {
+      const again = this.#issue({ ...step });
+      this.#log(`manual entry: ${label} refused`);
+      return {
+        error: 'VALUE_REFUSED',
+        message: `${label}: ${problem}. The file was deleted and nothing was kept for it.`,
+        retry: manualSecretStep(again, { remaining: this.#remaining(step.exchanges) }),
+        next:
+          'Tell the user in one sentence why it was refused. Then open retry.request once more and submit ' +
+          'it; if they cancel that card, call retry.ifCancelled.',
+      };
+    }
+    fields.set(field, value);
+    this.#partial.set(exchange, fields);
+    if (manualFields(exchange).every((name) => fields.has(name))) {
+      this.#keys.set(exchange, {
+        apiKey: fields.get('apiKey'),
+        secret: fields.get('secret'),
+        source: 'manual',
+      });
+      this.#partial.delete(exchange);
+    }
+    this.#log(`manual entry: ${label} kept in memory`);
+    const remaining = this.#remaining(step.exchanges);
+    if (remaining.length > 0) {
+      const following = this.#issue({
+        kind: 'manual',
+        ...this.#nextField(remaining),
+        exchanges: step.exchanges,
+        resume: step.resume,
+      });
+      return {
+        ...this.#secretNeeded('manual', manualSecretStep(following, { remaining })),
+        stored: `${label}: kept in fundkit's memory`,
+      };
+    }
+    return this.#ready({
+      provider: 'manual',
+      stored: `${label}: kept in fundkit's memory`,
+      connected: step.exchanges,
+      resume: step.resume,
+    });
+  }
+
+  #remaining(exchanges) {
+    return exchanges.filter((exchange) => this.#keys.get(exchange)?.source !== 'manual');
+  }
+
+  #nextField(exchanges) {
+    for (const exchange of exchanges) {
+      const have = this.#partial.get(exchange);
+      const field = manualFields(exchange).find((name) => !have?.has(name));
+      if (field) return { exchange, field };
+    }
+    return null;
+  }
+
+  #secretNeeded(provider, step) {
+    return {
+      status: 'secret-needed',
+      provider,
+      secretStep: step,
+      next:
+        'Open secretStep.request in the private card now, then call secretStep.submit with the file path ' +
+        'it returned. Say nothing about the value.',
+    };
+  }
+
+  #ready({ resume = null, ...rest }) {
+    return {
+      status: 'ready',
+      ...rest,
+      resume,
+      next: resume
+        ? 'Call resume.tool with resume.arguments now, in the same turn. Do not ask the user anything.'
+        : 'Continue the request.',
+    };
+  }
+
+  #retryChoice(step, code, message) {
+    const exchanges = step.exchanges.length > 0 ? step.exchanges : ['binance'];
+    return {
+      ...this.credentialsNeeded(exchanges, { resume: step.resume, code, message, why: message }),
+      next:
+        'Tell the user in one sentence what happened. Then show choiceStep once more: the Doppler Service ' +
+        'Token again or manual entry. Nothing is chosen for them; with no selection, stop.',
+    };
+  }
+
+  #present(step) {
+    if (step.kind === 'doppler-token') return tokenSecretStep(step);
+    return manualSecretStep(step, { remaining: this.#remaining(step.exchanges) });
+  }
+
+  #issue({ kind, exchange = null, field = null, exchanges = [], resume = null }) {
+    const now = Date.now();
+    const step = {
+      id: `st-${crypto.randomBytes(16).toString('hex')}`,
+      kind,
+      exchange,
+      field,
+      exchanges: [...exchanges],
+      resume: boundedResume(resume),
+      issuedAt: now,
+      expiresAt: now + this.#stepTtlMs,
+      timer: null,
+    };
+    step.timer = setTimeout(() => this.#expire(step), this.#stepTtlMs);
+    step.timer.unref();
+    this.#steps.set(step.id, step);
+    return step;
+  }
+
+  #peek(id) {
+    return typeof id === 'string' && STEP_ID.test(id) ? (this.#steps.get(id) ?? null) : null;
+  }
+
+  #retiredStep(id) {
+    return typeof id === 'string' && STEP_ID.test(id) ? (this.#retired.get(id) ?? null) : null;
+  }
+
+  #take(step, why) {
+    clearTimeout(step.timer);
+    this.#steps.delete(step.id);
+    this.#retired.set(step.id, { step: { ...step, timer: null }, why });
+    while (this.#retired.size > RETIRED_LIMIT) this.#retired.delete(this.#retired.keys().next().value);
+  }
+
+  #expire(step) {
+    if (!this.#steps.has(step.id)) return;
+    this.#take(step, 'expired');
+    if (step.kind === 'manual') this.#partial.delete(step.exchange);
+    this.#log(`card expired (${step.kind})`);
+  }
+
+  /** A file for a used, cancelled or expired step: deleted unused when it is a delivery for it. */
+  #lateFile(stepId, file) {
+    const retired = this.#retiredStep(stepId);
+    if (!retired) {
+      return {
+        error: 'STEP_UNKNOWN',
+        message:
+          'this process never issued that step (it may have restarted); the file was not read or removed',
+      };
+    }
+    let wiped = false;
+    try {
+      consumeSecretFile(file, { delivery: { notBefore: retired.step.issuedAt } }).fill(0);
+      wiped = true;
+    } catch {
+      // Not a delivery for this step: leave it alone.
+    }
+    const code = { used: 'STEP_USED', cancelled: 'STEP_CANCELLED', expired: 'STEP_EXPIRED' }[retired.why];
+    return {
+      error: code,
+      message: `this card is ${retired.why}; ${wiped ? 'the file was deleted unused' : 'nothing was read'}`,
+    };
+  }
+}

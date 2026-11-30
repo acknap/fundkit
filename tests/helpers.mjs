@@ -1,0 +1,134 @@
+// Shared test helpers: a fake Doppler API, secret files as a host card delivers them, and an
+// in-process MCP client connected to a fundkit server.
+
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { createFundkitServer } from '../src/server.mjs';
+
+/** A well-formed Doppler Service Token for tests. */
+export function testToken() {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+  const chars = Array.from(crypto.randomBytes(43), (byte) => alphabet[byte % alphabet.length]).join('');
+  return `dp.st.dev.${chars}`;
+}
+
+/** Known test key (anvil's default account 0) and its address. Never a real wallet. */
+export const TEST_KEY = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
+export const TEST_KEY_ADDRESS = '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266';
+
+/** Fake exchange API credentials (never real). */
+export const FAKE_KEYS = Object.freeze({
+  BINANCE_APIKEY: 'binanceTestApiKey0123456789',
+  BINANCE_SECRET: 'binanceTestSecret0123456789',
+  BYBIT_APIKEY: 'bybitTestApiKey01234',
+  BYBIT_SECRET: 'bybitTestSecret0123456789',
+});
+
+/**
+ * A local HTTP server speaking Doppler's secrets download endpoint. `secrets` is the config;
+ * `token` the only accepted bearer token; `requests` records each request's name filter.
+ * Like Doppler, it returns only the requested names that exist, plus metadata names.
+ */
+export async function startFakeDoppler({ token, secrets = {}, status = null } = {}) {
+  const requests = [];
+  const fake = { url: null, requests, secrets: { ...secrets }, status, close: null };
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    const names = (url.searchParams.get('secrets') ?? '').split(',').filter(Boolean);
+    requests.push({ path: url.pathname, names, auth: req.headers.authorization === `Bearer ${token}` });
+    const answer = (code, payload) => {
+      res.writeHead(code, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(payload));
+    };
+    if (fake.status) return answer(fake.status, { messages: ['failure'] });
+    if (url.pathname !== '/v3/configs/config/secrets/download') return answer(404, {});
+    if (req.headers.authorization !== `Bearer ${token}`) return answer(401, { messages: ['bad token'] });
+    const answerBody = { DOPPLER_PROJECT: 'fundkit', DOPPLER_CONFIG: 'dev', DOPPLER_ENVIRONMENT: 'dev' };
+    for (const name of names) if (Object.hasOwn(fake.secrets, name)) answerBody[name] = fake.secrets[name];
+    return answer(200, answerBody);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  fake.url = `http://127.0.0.1:${server.address().port}`;
+  fake.close = () =>
+    new Promise((resolve) => {
+      server.closeAllConnections();
+      server.close(resolve);
+    });
+  return fake;
+}
+
+/** A private directory like the one a host card writes into (0700). */
+export function privateDir() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fundkit-test-'));
+  fs.chmodSync(dir, 0o700);
+  return dir;
+}
+
+/** Write `value` the way T3 Code's request_secret with file delivery does: 0600, random name. */
+export function deliverSecret(dir, value) {
+  const file = path.join(dir, crypto.randomBytes(16).toString('hex'));
+  fs.writeFileSync(file, `${value}\n`, { mode: 0o600 });
+  return file;
+}
+
+/** Parse a fundkit tool result (one JSON text block). */
+export function body(result) {
+  assert(result?.content?.[0]?.type === 'text', 'tool result has no text block');
+  return JSON.parse(result.content[0].text);
+}
+
+function assert(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+/**
+ * A fundkit server and an MCP client linked in memory. `elicit` answers confirmation cards
+ * (null: the client declares no elicitation support). Every JSON-RPC message in either
+ * direction is kept in `messages` (serialized).
+ */
+export async function connect(options = {}, { elicit = null } = {}) {
+  const fundkit = createFundkitServer(options);
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const messages = [];
+  const tap = (transport) => {
+    const send = transport.send.bind(transport);
+    transport.send = (message, extra) => {
+      messages.push(JSON.stringify(message));
+      return send(message, extra);
+    };
+  };
+  tap(clientTransport);
+  tap(serverTransport);
+  const client = new Client(
+    { name: 'fundkit-test', version: '0.0.0' },
+    { capabilities: elicit ? { elicitation: {} } : {} },
+  );
+  const cards = [];
+  if (elicit) {
+    client.setRequestHandler(ElicitRequestSchema, async (request) => {
+      cards.push(request.params);
+      return elicit(request.params);
+    });
+  }
+  await fundkit.connect(serverTransport);
+  await client.connect(clientTransport);
+  const call = async (name, args = {}) => client.callTool({ name, arguments: args });
+  return {
+    client,
+    fundkit,
+    app: fundkit.fundkit,
+    call,
+    cards,
+    messages,
+    close: async () => {
+      await client.close();
+      await fundkit.close();
+    },
+  };
+}
