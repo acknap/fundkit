@@ -117,6 +117,13 @@ test('the hot-wallet key never appears in any tool result, MCP message, log line
     (await call(session, 'topup_confirm', { planId: mismatchPlan.plan.planId })).error,
     'WALLET_ADDRESS_MISMATCH',
   );
+  // Present but empty (repair round 12, item 4): the same refusal, over MCP.
+  w.doppler.secrets.WALLET_EVM_ADDRESS = '';
+  await session.app.credentials.signer().close();
+  assert.equal(
+    (await call(session, 'topup_confirm', { planId: mismatchPlan.plan.planId })).error,
+    'WALLET_ADDRESS_MISMATCH',
+  );
   // Absent again: the restarted signer signs as before.
   delete w.doppler.secrets.WALLET_EVM_ADDRESS;
   await session.app.credentials.signer().close();
