@@ -96,7 +96,8 @@ test('plan lock: a stale lock, a malformed lock and a stale reclaim marker are a
   let release = null;
   for (let i = 0; i < 3 && !release; i += 1) release = journal.lock(PLAN);
   assert.ok(release, 'the stale lock is taken over');
-  assert.match(fs.readFileSync(lockFile, 'utf8'), new RegExp(`^${process.pid} [0-9a-f]{32}\\n$`));
+  // Repair round 7 (X2): the owner text also carries the process start time where /proc has it.
+  assert.match(fs.readFileSync(lockFile, 'utf8'), new RegExp(`^${process.pid} [0-9a-f]{32}( \\d+)?\\n$`));
   assert.equal(fs.existsSync(`${lockFile}.reclaim-${nonce}`), false, 'the dead marker is gone');
   assert.equal(journal.lock(PLAN), null, 'held now');
   release();

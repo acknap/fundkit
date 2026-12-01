@@ -2,10 +2,13 @@
 // stays held (fundkit never re-sends or replaces it), the hold points to the README procedure
 // "Unblocking a held wallet", and that procedure works: after adding gas, submitting the journaled
 // raw transaction (as `cast publish` or an explorer would) resolves the old plan and frees the
-// wallet. On 8cc130c the README had no such section and the hold did not point to one.
+// wallet. On 8cc130c the README had no such section and the hold did not point to one. Repair round
+// 7 (F8): the owner submits only the signed bytes `fundkit inspect` prints for an intact record,
+// after checking its verified fields.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,11 +17,12 @@ import { body } from './helpers.mjs';
 import { confirm, prepare, world } from './world.mjs';
 
 const README = fileURLToPath(new URL('../README.md', import.meta.url));
+const BIN = fileURLToPath(new URL('../bin/fundkit.mjs', import.meta.url));
 
 test('unblocking a held wallet: the hold points to the README procedure, and following it frees the wallet', async (t) => {
   const readme = fs.readFileSync(README, 'utf8');
   assert.match(readme, /\*\*Unblocking a held wallet\.\*\*/);
-  assert.match(readme, /tx\.raw/);
+  assert.match(readme, /fundkit inspect <planId>/);
   assert.match(readme, /cast publish/);
   assert.match(readme, /with the nonce set by hand/);
 
@@ -39,12 +43,25 @@ test('unblocking a held wallet: the hold points to the README procedure, and fol
   assert.equal((await confirm(session, later.planId)).answer.error, 'EARLIER_TRANSFER_UNRESOLVED');
   assert.equal(await w.hotTxCount(), 0);
 
-  // The owner follows the README: add BNB, then submit the journaled raw transaction unchanged.
+  // The owner follows the README: add BNB, read the record with `fundkit inspect` (intact, its
+  // verified fields are the plan's and the blocking nonce), then submit its signed bytes unchanged.
   await anvil.client.setBalance({ address: earlier.hotWallet, value: 10n ** 18n });
+  const run = spawnSync(process.execPath, [BIN, 'inspect', earlier.planId], {
+    env: { PATH: process.env.PATH, FUNDKIT_STATE_DIR: w.stateDir },
+    encoding: 'utf8',
+  });
+  assert.equal(run.status, 0, run.stderr);
+  const report = JSON.parse(run.stdout);
+  assert.equal(report.intact, true);
+  assert.equal(report.verified.signer, earlier.hotWallet);
+  assert.equal(report.verified.nonce, held.blockingPlan.nonce);
+  assert.equal(report.verified.recipient, earlier.depositAddress.address);
+  assert.equal(report.verified.amountUnits, earlier.amountUnits);
   const record = JSON.parse(
     fs.readFileSync(path.join(w.stateDir, 'plans', `${earlier.planId}.json`), 'utf8'),
   );
-  const hash = await anvil.client.sendRawTransaction({ serializedTransaction: record.tx.raw });
+  assert.equal(report.signedTransaction, record.tx.raw);
+  const hash = await anvil.client.sendRawTransaction({ serializedTransaction: report.signedTransaction });
   assert.equal(hash, refused.txHash, 'the journaled transaction, same hash');
   await anvil.client.waitForTransactionReceipt({ hash });
   w.clients.binance.state.deposits = [binanceDeposit({ txId: hash, status: 1, amount: '1' })];

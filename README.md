@@ -77,15 +77,19 @@ One Doppler config holds:
 
 | Name | What | Read by |
 | --- | --- | --- |
-| `BINANCE_APIKEY`, `BINANCE_SECRET` | Binance API key with reading enabled (deposit address, deposit history) | the MCP process |
-| `BYBIT_APIKEY`, `BYBIT_SECRET` | Bybit **main-account** API key (Bybit gives deposit addresses only to main-account keys) | the MCP process |
+| `BINANCE_APIKEY`, `BINANCE_SECRET` | Binance API key with reading enabled (deposit address, deposit history) | the intake process, which hands accepted values to the MCP process |
+| `BYBIT_APIKEY`, `BYBIT_SECRET` | Bybit **main-account** API key (Bybit gives deposit addresses only to main-account keys) | the intake process, which hands accepted values to the MCP process |
 | `HOT_WALLET_PRIVATE_KEY` | the hot wallet's EVM private key (64 hex characters, with or without `0x`) | only the signer process |
 
 The exchange keys need read access only and are IP-bound to the server. fundkit asks for a read-only
 **Doppler Service Token** (`dp.st.…`) through a private card (T3 Code `request_secret` with file delivery): the
 value never reaches the chat, an MCP message, argv, the environment or a log. A short-lived **intake** process,
 started for each delivered file, reads it once, checks it and deletes it only when it holds the card's kind of
-value; the MCP process never opens a card's file. The MCP process requests only the exchange names; it starts a separate **signer** process,
+value; the MCP process never opens a card's file. The exchange keys are downloaded from Doppler by an intake
+process too (given the token over stdin, on connect and on every later read): it requests only the exchange
+names, checks each value with the same checks as an exchange-key card (below) and answers the MCP process with
+the accepted values or a refusal (`DOPPLER_VALUE_REFUSED`, naming the secret and why, never its value), so a
+wallet key stored in Doppler under an exchange name never reaches the MCP process. The MCP process starts a separate **signer** process,
 hands it the token over stdin, and the signer alone requests `HOT_WALLET_PRIVATE_KEY`. The MCP process never
 holds the key; tools only show the wallet address. When the MCP client goes away (stdin reaches end-of-file),
 fundkit stops the signer, forgets the credentials and exits.
@@ -132,8 +136,17 @@ When an exchange has no credentials, `topup_prepare`, `topup_confirm` and `topup
 the exchange credit as the part awaiting verification (`awaiting`), and never says that nothing was sent; its
 `resume` finishes the same plan's status once the credentials are connected.
 
-**Exactly once.** The signed transaction and its hash are written to the journal (atomic write, fsync) before
-the broadcast; any later confirm of that plan returns the journaled hash without signing again, across
+**Exactly once.** The signed transaction and its hash are written to the journal before the broadcast: the
+whole record is written (a short write is continued; a write that makes no progress, or fails, fails the save),
+fsynced, renamed into place, read back byte for byte and inspected again; only a record that reads back as this
+exact intact signed record is broadcast, and a failed save or check means no broadcast at all (with
+`broadcastAttempted: false`; "nothing sent" only while the plan's record is still its intact `prepared` one).
+Before signing, the nonce chosen for the plan is journaled as a field of its own (`nonceReservation`: plan id,
+plan hash, chain id, nonce); the signed transaction must carry exactly that nonce, before the broadcast and on
+every later inspection of the record. After the broadcast, its outcome is journaled only over the exact signed
+record this confirm wrote: a record that changed or was damaged meanwhile is left as it is (so it halts all
+signing, see **A damaged journal record**) and the answer still carries the outcome and the hash, with
+`journalDamaged: true`; any later confirm of that plan returns the journaled hash without signing again, across
 repeated confirms, restarts and timeouts. Only a broadcast the node accepted is `status: "sent"`. Any other
 outcome once the transaction is journaled (an error answer from the node, including "insufficient funds" for
 the fee, a timeout, a dropped connection, or a failure to journal the outcome) is `status: "unknown"` with the
@@ -178,9 +191,10 @@ owner answers: an approval given after that signs nothing (the assistant would n
 `topup_confirm` again. Only an explicit decline or dismissal ends the plan.
 
 **One confirm at a time.** A confirm holds the plan's lock file, exclusive between processes on the host: it
-appears atomically with its owner (pid and a random nonce, written to a temporary file and hard-linked into
-place), and a lock left by a dead process is reclaimed only by the one process that creates the reclaim
-marker for that owner, while the lock still names that owner. After the card is approved, the confirm reads the
+appears atomically with its owner (pid, a random nonce and, on Linux, the process start time, written to a
+temporary file and hard-linked into place), and a lock left by a dead process (or by a process whose pid was
+since reused: another start time) is reclaimed only by the one process that creates the reclaim marker for that
+owner, while the lock still names that owner (see **A wallet lock that will not clear**). After the card is approved, the confirm reads the
 plan's journal record again and signs only if it is still `prepared`; a record that is already signed, sent,
 unknown or refused is answered as it stands.
 
@@ -204,7 +218,9 @@ wallet, a deposit address, an amount and an expiry, and its state is known; for 
 holds no transaction (and `refused` its refusal); for a state at or after signing (`signed`, `broadcast`,
 `unknown`, `rejected`) it holds a signed transaction that decodes, whose hash is the journaled `tx.hash`, signed
 by the plan's hot wallet on the plan's chain, and that is exactly the plan's transfer (token, recipient,
-amount). Only an intact `prepared` or `refused` record is ever answered "nothing sent". Any other record (an
+amount), with a `nonceReservation` bound to the record's own plan id, plan hash and chain whose nonce is the
+signed transaction's (a record that holds another plan's transfer, or no reservation, fails). Only an intact
+`prepared` or `refused` record is ever answered "nothing sent". Any other record (an
 empty, truncated or unreadable file, missing fields, an unknown state, any failed check, a record that changed
 while the card was open, any other `.json` file in `plans/`) is never signed or sent again, and
 `topup_confirm` and `topup_status` answer it as possibly sent: the transaction hash as journaled (`txHash`;
@@ -226,16 +242,38 @@ used on chain. To unblock it, the owner:
    has already ended: call `topup_confirm` for the held plan again (or prepare a new one).
 2. Adds BNB (BSC) or ETH (Arbitrum) to the hot wallet if the fee was the problem.
 3. Uses the nonce, in one of two ways:
-   - **Send the approved transfer itself.** The signed transaction the owner approved is in the journal file
-     `$FUNDKIT_STATE_DIR/plans/<planId>.json`, field `tx.raw` (read the file; fundkit has no tool that sends
-     it). Check first that the exchange still shows the plan's deposit address for that network. Then submit
-     exactly that raw transaction, for example with `cast publish --rpc-url <the chain's RPC URL> <tx.raw>`
-     (Foundry) or a block explorer's "broadcast transaction" page. It sends the planned amount to the planned
-     address with the journaled nonce and hash, so `topup_status` of that plan then follows it to the credit.
+   - **Send the approved transfer itself**, only when fundkit reports the blocking plan's record as intact.
+     First run the read-only command `fundkit inspect <planId>` (`node bin/fundkit.mjs inspect <planId>` with
+     the same `FUNDKIT_STATE_DIR`): it changes nothing, and for an intact record it prints `"intact": true`,
+     the fields fundkit verified in the signed transaction (`verified`: signer, network and chain id, nonce,
+     token contract, recipient, amount, hash) and the signed bytes (`signedTransaction`). Check that the
+     signer is the hot wallet, the nonce is the one `blockingPlan` names, and the token, recipient and amount
+     are the plan's, and that the exchange still shows that deposit address for that network. Only then submit
+     exactly `signedTransaction`, for example with `cast publish --rpc-url <the chain's RPC URL>
+     <signedTransaction>` (Foundry) or a block explorer's "broadcast transaction" page. It sends the planned
+     amount to the planned address with the journaled nonce and hash, so `topup_status` of that plan then
+     follows it to the credit. If `inspect` prints `"intact": false` (exit code 3), it prints no signed bytes:
+     do not take any from the file; follow **A damaged journal record halts all signing** instead.
    - **Cancel it.** In the owner's wallet app, send any transaction from the hot wallet with that nonce (for
      example 0 BNB/ETH to the wallet itself, with the nonce set by hand). The approved transfer can then never
      be mined; `topup_status` of the old plan stays `unknown` (the nonce has moved on).
 4. Calls `topup_confirm` for the held plan again before it expires, or prepares a new plan.
+
+**A wallet lock that will not clear.** A confirm holds the wallet+chain lock file
+`$FUNDKIT_STATE_DIR/locks/wallet-<chain id>-<wallet address>.lock` (the address in lower case) only while it
+signs and broadcasts. The file names its owner: the pid, a random nonce and, on Linux, the owner's start time
+(field 22 of `/proc/<pid>/stat`). A lock whose process has exited, or whose pid now belongs to a process with
+another start time (the pid was reused), is reclaimed by the next confirm. A lock without a start time (written by
+fundkit up to commit `670d068`, or where `/proc` is not available) whose pid is running cannot be told apart from
+a live confirmation, so `WALLET_BUSY` keeps naming the lock file and its pid. Then the owner:
+1. Makes sure no fundkit confirmation is running: no other `fundkit mcp` process, and no `topup_confirm` call
+   waiting for a card.
+2. Checks the process the lock names: `ps -p <pid> -o pid,lstart,args`. If it is a fundkit process, waits for it
+   (or stops that MCP client); the lock clears when it ends.
+3. If that pid is not fundkit (or no longer runs), removes the lock file: `rm "$FUNDKIT_STATE_DIR/locks/<file>"`.
+   The same applies to a plan's lock `$FUNDKIT_STATE_DIR/plans/<planId>.json.lock` behind
+   `CONFIRM_IN_PROGRESS`. Never remove a lock while a fundkit confirmation may be running.
+4. Calls `topup_confirm` again.
 
 **A damaged journal record halts all signing.** `JOURNAL_DAMAGED` names each damaged file in
 `$FUNDKIT_STATE_DIR/plans/` (`damagedRecords`). fundkit never resolves it by itself, never deletes or rewrites a
@@ -249,9 +287,10 @@ damaged record, and never sends it again. The owner:
 2. Checks on the explorers what happened: whether that hash was mined, and whether the hot wallet has a pending
    transaction left (on each chain, its pending and latest nonce are equal) and sent this plan's transfer (its
    amount to its deposit address) or not. If the hash shows a transaction, `topup_status` of the plan's exchange
-   deposit history (or the exchange's web page) tells whether it was credited. When the signed transaction
-   `tx.raw` is still readable and the wallet's nonce for it is unused, the owner may first submit it as
-   described in **Unblocking a held wallet** (step 3), or cancel that nonce there.
+   deposit history (or the exchange's web page) tells whether it was credited. Nothing in a damaged record is
+   verified, so the owner never publishes anything from it (its signed bytes may not be the approved transfer);
+   if the hot wallet's next nonce stays unused because of it, the owner may cancel that nonce as described in
+   **Unblocking a held wallet** (step 3, "Cancel it").
 3. Moves the file out of `plans/` and keeps it, for example
    `mkdir -p "$FUNDKIT_STATE_DIR/set-aside" && mv "$FUNDKIT_STATE_DIR/plans/<file>" "$FUNDKIT_STATE_DIR/set-aside/"`.
    fundkit reads only `plans/`, so signing resumes on the next `topup_confirm`. A moved plan is no longer known
@@ -332,7 +371,7 @@ nothing was sent.
 | `ADDRESS_CHANGED` | the deposit address re-read after approval differs from the plan (final) |
 | `HOT_WALLET_CHANGED` | the signer's address is not the plan's hot wallet (final) |
 | `CONFIRM_IN_PROGRESS` | another confirm of the same plan is running |
-| `WALLET_BUSY` | another confirm held the hot wallet's lock on that chain for 30 s; nothing signed, the plan stays confirmable |
+| `WALLET_BUSY` | the hot wallet's lock on that chain stayed held for 30 s (normally by another confirm; the message names the lock file and its pid); nothing signed, the plan stays confirmable; `unblock` points to **A wallet lock that will not clear** |
 | `EARLIER_TRANSFER_UNRESOLVED` | another plan's intact journaled transaction from the same wallet on the same chain has a nonce the chain has not used yet (`blockingPlan`: its plan id, hash, nonce, state, explorer link); nothing signed, the plan stays confirmable; `unblock` points to **Unblocking a held wallet** |
 | `JOURNAL_DAMAGED` | a journal record in `plans/` is damaged (`damagedRecords`: each file, plan id, damage, damaged fields, recorded hash): fundkit signs nothing on any wallet or chain until the owner resolves it; nothing signed, the plan stays confirmable; `unblock` points to **A damaged journal record halts all signing** |
 | `DUPLICATE_TRANSACTION` | the signed transaction is already journaled for another plan; not journaled or sent |

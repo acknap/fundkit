@@ -17,7 +17,7 @@ import { exchangeLabel, normalizeExchange } from '../credentials/exchanges.mjs';
 import { hold, isHold } from '../errors.mjs';
 import { redact } from '../log.mjs';
 import { NETWORKS, explorerLink } from '../networks.mjs';
-import { buildPlan, isExpired, isPlanId } from '../plan.mjs';
+import { buildPlan, canonicalJson, isExpired, isPlanId } from '../plan.mjs';
 import { inspectRecord } from '../record.mjs';
 import { chooseNetwork } from '../venues/choose.mjs';
 import { LOOKUP_MARGIN_MS, sameHash } from '../venues/common.mjs';
@@ -27,6 +27,8 @@ const NOTHING_SENT = 'Nothing was sent.';
 const REVERTED = 'the receipt for this hash reports the transaction reverted; verify on the explorer link';
 /** Where the owner's procedure for a wallet held by an unresolved transaction is documented. */
 const UNBLOCK = 'README.md, section "Unblocking a held wallet"';
+/** Where the owner's procedure for a wallet lock that does not clear is documented (X2). */
+const STUCK_LOCK = 'README.md, section "A wallet lock that will not clear"';
 /** Where the owner's procedure for a damaged journal record is documented (decision 13). */
 const HALT = 'README.md, section "A damaged journal record halts all signing"';
 
@@ -549,11 +551,18 @@ export function createTopupTools({
     // broadcast attempt.
     const releaseWallet = await walletLock(network, plan.hotWallet);
     if (!releaseWallet) {
+      const holder = journal.walletLockHolder(network.chainId, plan.hotWallet);
+      const who = holder
+        ? `the lock file ${holder.file} names process ${holder.pid}, which is running`
+        : 'its lock file names no readable owner';
       throw hold(
         'WALLET_BUSY',
-        `another confirmation is signing or broadcasting from the hot wallet on ${network.label} right now, ` +
-          `so this plan was not signed. ${NOTHING_SENT} Call topup_confirm again in a moment; the plan is ` +
-          `valid until ${plan.expiresAt}.`,
+        `the hot wallet's lock on ${network.label} stayed held for ${Math.round(walletLockWaitMs / 1000)} s ` +
+          `(${who}; normally another fundkit confirmation signing or broadcasting from this wallet), so this ` +
+          `plan was not signed. ${NOTHING_SENT} Call topup_confirm again in a moment; the plan is valid until ` +
+          `${plan.expiresAt}. If no other fundkit confirmation is running and the lock does not clear, see ` +
+          `${STUCK_LOCK}.`,
+        { unblock: STUCK_LOCK },
       );
     }
     try {
@@ -701,6 +710,11 @@ export function createTopupTools({
     await otherRecords(plan);
     // Expiry, checked after every read, wait and estimate and immediately before the signer call.
     if (isExpired(plan, now())) return expiredBeforeSigning(record, plan, 'before it was signed');
+    // F3: the nonce chosen for this plan is journaled first, as a field of its own bound to the plan
+    // (still `prepared`: nothing is signed yet). The signed transaction must carry exactly this
+    // nonce, here and on every later inspection of the record (src/record.mjs).
+    const reservation = { planId, planHash: plan.hash, chainId: network.chainId, nonce };
+    journal.save({ ...ready.record, nonceReservation: reservation });
     const signed = await signer.signTransfer({
       chainId: network.chainId,
       token: network.usdt,
@@ -710,7 +724,7 @@ export function createTopupTools({
       gas: (gas * 12n) / 10n,
       ...fees,
     });
-    checkSigned(signed, plan, network);
+    checkSigned(signed, plan, network, nonce);
     // And once more before the signed transaction is journaled: if the plan expired while it was
     // being signed, the signature is dropped (never journaled, never broadcast).
     if (isExpired(plan, now())) {
@@ -729,22 +743,42 @@ export function createTopupTools({
       );
     }
 
-    // The record must still be this plan's intact `prepared` record: anything else is never
-    // overwritten, and the signature is discarded (never journaled, never broadcast).
+    // The record must still be this plan's intact `prepared` record holding this confirm's
+    // reservation: anything else is never overwritten, and the signature is discarded (never
+    // journaled, never broadcast).
     const current = await stillPrepared(plan);
     if (current.answer) {
       log(`plan ${planId}: the record changed before journaling; the signature was discarded`);
       return current.answer;
     }
-    // Journal first (fsync), broadcast second: from here on this plan is never signed again. If this
-    // save fails, the broadcast is never attempted, so nothing was sent.
+    if (canonicalJson(current.record.nonceReservation ?? null) !== canonicalJson(reservation)) {
+      log(`plan ${planId}: the nonce reservation changed before journaling; the signature was discarded`);
+      throw hold(
+        'PLAN_CHANGED',
+        `the journal record of plan ${planId} no longer holds the nonce this confirm reserved, so the signed ` +
+          `transaction was discarded (never journaled or broadcast). ${NOTHING_SENT} Call topup_confirm again ` +
+          `before the plan expires at ${plan.expiresAt}.`,
+      );
+    }
+    // Journal first (fsync, read back), broadcast second: from here on this plan is never signed
+    // again. A save that fails, or a record that does not read back as this exact intact signed
+    // record, means the broadcast is never attempted (F1).
     const sent = {
       ...current.record,
       state: 'signed',
       tx: { raw: signed.raw, hash: signed.hash, signedAt: new Date().toISOString() },
     };
-    journal.save(sent);
+    let written;
+    try {
+      written = journal.save(sent);
+    } catch (saveError) {
+      return notBroadcast(plan, signed, saveError);
+    }
     progress.signed = sent;
+    const journaledProblem = await signedRecordProblem(planId, written, signed, reservation);
+    if (journaledProblem) {
+      return notBroadcast(plan, signed, hold('JOURNAL_VERIFY_FAILED', journaledProblem));
+    }
     log(`plan ${planId} signed: ${signed.hash}`);
     let outcome;
     try {
@@ -772,6 +806,13 @@ export function createTopupTools({
       };
     }
     const final = { ...sent, ...outcome };
+    // F2: the outcome is journaled only over the exact signed record this confirm wrote (read again
+    // under the plan and wallet locks). A record that changed or was damaged during the broadcast is
+    // left exactly as it is: decision 13 then halts all signing, and the outcome is answered here.
+    const before = journal.read(planId);
+    if (before?.text !== written) {
+      return changedDuringBroadcast(final, before);
+    }
     try {
       journal.save(final);
     } catch (saveError) {
@@ -795,6 +836,98 @@ export function createTopupTools({
       `plan ${planId} ${final.state === 'broadcast' ? 'broadcast' : 'broadcast outcome unknown'}: ${signed.hash}`,
     );
     return journaled(final, false);
+  }
+
+  /**
+   * Why the plan's journal record is not exactly the intact signed record this confirm wrote
+   * (`written`), or null: it must read back as that text and pass every check, in state `signed`,
+   * with this transaction's hash and the reserved nonce.
+   */
+  async function signedRecordProblem(planId, written, signed, reservation) {
+    const entry = journal.read(planId);
+    if (!entry) return 'the signed record is missing after it was saved';
+    if (entry.text !== written) return 'the signed record does not read back as it was written';
+    const info = await inspectRecord(entry);
+    if (!info.trusted) return `the signed record fails its checks after it was saved (${info.damage})`;
+    if (
+      info.record.state !== 'signed' ||
+      !sameHash(info.hash, signed.hash) ||
+      info.nonce !== reservation.nonce
+    ) {
+      return 'the saved record is not this signed transaction';
+    }
+    return null;
+  }
+
+  /**
+   * The answer when the signed transaction's journal save failed or did not verify (F1): it was
+   * never broadcast. "Nothing was sent" only while the plan's record is still its intact
+   * `prepared` one (the save never replaced it); otherwise the record as it now stands is named
+   * (a damaged one halts all signing, decision 13).
+   */
+  async function notBroadcast(plan, signed, error) {
+    const { planId } = plan;
+    const why = redact(errorText(error), credentials.values());
+    log(`plan ${planId}: the signed transaction was not journaled intact (${why}); not broadcast`);
+    const entry = journal.read(planId);
+    const info = entry ? await inspectRecord(entry) : null;
+    const code = typeof error?.code === 'string' ? error.code : 'JOURNAL_WRITE_FAILED';
+    if (info?.trusted && info.preSigning) {
+      return {
+        error: code,
+        hold: true,
+        nothingSent: true,
+        broadcastAttempted: false,
+        planId,
+        message:
+          `the signed transaction could not be journaled (${why}), so fundkit discarded it and never broadcast ` +
+          `it. ${NOTHING_SENT} The plan stays valid until ${plan.expiresAt}; call topup_confirm again once the ` +
+          'state directory is writable.',
+      };
+    }
+    return {
+      error: code,
+      hold: true,
+      broadcastAttempted: false,
+      planId,
+      txHash: signed.hash,
+      ...(info && !info.trusted
+        ? { damage: info.damage, damagedFields: info.damagedFields, unblock: HALT }
+        : {}),
+      message:
+        `the signed transaction ${signed.hash} was not journaled intact (${why}), so fundkit never broadcast it. ` +
+        (info && !info.trusted
+          ? `The journal record of plan ${planId} is now damaged (${info.damage}); it is left as it is, and ` +
+            `fundkit signs nothing on any wallet or chain until the owner resolves it: ${HALT}.`
+          : `The journal record of plan ${planId} now ${entry ? `holds state ${JSON.stringify(info.record.state)}` : 'is missing'}; ` +
+            'fundkit never signs or broadcasts this plan again.'),
+    };
+  }
+
+  /**
+   * The answer when the plan's signed record changed or was damaged while the broadcast was in
+   * flight (F2): the outcome with the hash, and the record left as it is.
+   */
+  async function changedDuringBroadcast(final, before) {
+    const { plan } = final;
+    const answer = journaled(final, false);
+    const info = before ? await inspectRecord(before) : null;
+    let state = 'is missing';
+    if (before) state = info.trusted ? 'was replaced by another record' : `is damaged (${info.damage})`;
+    log(`plan ${plan.planId}: the journal record ${state} after the broadcast; left as it is`);
+    return {
+      ...answer,
+      journalDamaged: true,
+      ...(info && !info.trusted ? { damage: info.damage, damagedFields: info.damagedFields } : {}),
+      unblock: HALT,
+      message:
+        `${answer.message} The journal record of plan ${plan.planId} ${state} while the transaction was being ` +
+        `broadcast, so fundkit did not record this outcome over it and left it as it is. ` +
+        (before
+          ? 'While a damaged record is in the journal, fundkit signs nothing on any wallet or chain. '
+          : '') +
+        `Keep this transaction hash. What to do: ${HALT}.`,
+    };
   }
 
   function expiredBeforeSigning(record, plan, when) {
@@ -830,8 +963,11 @@ export function createTopupTools({
     return hold(code, `Not sent: ${what} (${errorText(error)}).`);
   }
 
-  /** Defense in depth: the signed transaction is exactly the plan's transfer, and its hash is its own. */
-  function checkSigned(signed, plan, network) {
+  /**
+   * Defense in depth: the signed transaction is exactly the plan's transfer with the reserved
+   * nonce, and its hash is its own.
+   */
+  function checkSigned(signed, plan, network, nonce) {
     const { raw } = signed;
     if (typeof signed.hash !== 'string' || signed.hash.toLowerCase() !== keccak256(raw).toLowerCase()) {
       throw hold(
@@ -843,6 +979,7 @@ export function createTopupTools({
     const call = decodeFunctionData({ abi: erc20Abi, data: tx.data });
     const ok =
       tx.chainId === network.chainId &&
+      tx.nonce === nonce &&
       tx.to?.toLowerCase() === network.usdt.toLowerCase() &&
       (tx.value ?? 0n) === 0n &&
       call.functionName === 'transfer' &&

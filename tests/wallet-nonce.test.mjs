@@ -11,7 +11,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { binanceDeposit } from './fakes.mjs';
 import { body, TEST_KEY_ADDRESS } from './helpers.mjs';
-import { APPROVE, confirm, prepare, world } from './world.mjs';
+import { APPROVE, confirm, nonceReservation, prepare, world } from './world.mjs';
 
 const WORKER = fileURLToPath(new URL('./confirm-worker.mjs', import.meta.url));
 const HOLDS = ['WALLET_BUSY', 'EARLIER_TRANSFER_UNRESOLVED'];
@@ -209,9 +209,13 @@ test('status: two plans journaled with one transaction (as 7fdef90 could write) 
   const sent = (await confirm(session, a)).answer;
   assert.equal(sent.status, 'sent');
   const recordA = journal.load(a);
+  const recordB = journal.load(b);
+  // Repair round 7 (F3): a signed record is intact only with a nonce reservation bound to its own
+  // plan and equal to its transaction's nonce; this one passes every check.
   journal.save({
-    ...journal.load(b),
+    ...recordB,
     state: 'unknown',
+    nonceReservation: nonceReservation(recordB.plan, recordA.nonceReservation.nonce),
     tx: { ...recordA.tx, signedAt: new Date().toISOString() },
   });
   w.clients.binance.state.deposits = [binanceDeposit({ txId: sent.txHash, status: 1, amount: '1' })];

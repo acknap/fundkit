@@ -292,3 +292,11 @@ export async function signedTransfer(plan, { nonce = 0 } = {}) {
   });
   return { raw, hash: keccak256(raw), signedAt: new Date().toISOString() };
 }
+
+/**
+ * The nonce reservation confirm journals before signing (repair round 7, F3), bound to `plan`: a
+ * hand-written signed record is intact only with it, and only when `nonce` is its transaction's.
+ */
+export function nonceReservation(plan, nonce) {
+  return { planId: plan.planId, planHash: plan.hash, chainId: plan.network.chainId, nonce };
+}

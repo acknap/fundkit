@@ -40,9 +40,49 @@ function pidAlive(pid) {
   }
 }
 
+/**
+ * Write all of `buffer` to `fd`: fs.writeSync may write fewer bytes than asked, so the write is
+ * continued from where it stopped; a call that writes nothing fails (never an endless loop).
+ */
+function writeAll(fd, buffer) {
+  let offset = 0;
+  while (offset < buffer.length) {
+    const written = fs.writeSync(fd, buffer, offset, buffer.length - offset);
+    if (!Number.isInteger(written) || written <= 0) {
+      throw codedError(
+        'JOURNAL_WRITE_FAILED',
+        `a write made no progress at byte ${offset} of ${buffer.length}`,
+      );
+    }
+    offset += written;
+  }
+}
+
+/**
+ * The start time of process `pid` in clock ticks since boot (Linux: field 22 of /proc/<pid>/stat),
+ * as a string of digits, or null where it cannot be read (no /proc, the process is gone). Together
+ * with the pid it identifies one process: a pid reused by a later process has another start time.
+ */
+function startTime(pid) {
+  let stat;
+  try {
+    stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+  } catch {
+    return null;
+  }
+  // The command name (field 2) is in parentheses and may contain spaces: fields 3... follow the
+  // last ')'.
+  const field = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
+  return /^\d+$/.test(field ?? '') ? field : null;
+}
+
 /** Lock files held by this process (shared by every Journal instance in it). */
 const HELD = new Set();
-const OWNER = /^(\d+) ([0-9a-f]{32})\n$/;
+/**
+ * An owner text: pid, a random nonce, and the owner's start time where it can be read (fundkit up
+ * to 670d068 wrote no start time).
+ */
+const OWNER = /^(\d+) ([0-9a-f]{32})(?: (\d+))?\n$/;
 const LOCK_ATTEMPTS = 8;
 
 /**
@@ -74,20 +114,29 @@ function readText(file) {
   }
 }
 
+const OWN_START = startTime(process.pid);
+
 function ownerText() {
-  return `${process.pid} ${crypto.randomBytes(16).toString('hex')}\n`;
+  const nonce = crypto.randomBytes(16).toString('hex');
+  return `${process.pid} ${nonce}${OWN_START ? ` ${OWN_START}` : ''}\n`;
 }
 
 /**
  * Whether the owner recorded in a lock or marker text is a live process other than this one. A
- * text of this process that this process does not hold, a dead process's, or a malformed one
- * (never written by this version: every owner file appears complete) is stale.
+ * text of this process that this process does not hold, a dead process's, a malformed one (never
+ * written by this version: every owner file appears complete), or one whose recorded start time is
+ * not the start time of the process now running under that pid (the pid was reused) is stale. A
+ * text without a start time (fundkit up to 670d068) whose pid is alive cannot be told apart from a
+ * live owner, so it is respected (README, "A wallet lock that will not clear").
  */
 function ownerLive(text) {
   const match = OWNER.exec(text);
   if (!match) return false;
   const pid = Number(match[1]);
-  return pid !== process.pid && pidAlive(pid);
+  if (pid === process.pid || !pidAlive(pid)) return false;
+  if (match[3] === undefined) return true;
+  const now = startTime(pid);
+  return now === null || now === match[3];
 }
 
 /** A file-name-safe identity of one owner text (its nonce, or a digest of a malformed text). */
@@ -235,19 +284,60 @@ export class Journal {
     return JSON.parse(text);
   }
 
-  /** Write the record atomically and durably. */
+  /**
+   * Write the record atomically and durably, and return the exact text written. The whole buffer
+   * is written (a short write is continued; a write that makes no progress, or any error, fails
+   * the save with JOURNAL_WRITE_FAILED and removes the temporary file, so the record in place is
+   * unchanged), fsynced and renamed into place; then the file is read back and must hold exactly
+   * that text and parse (JOURNAL_VERIFY_FAILED otherwise: the file in place may be damaged).
+   */
   save(record) {
     const file = this.#file(record.plan.planId);
+    const text = `${JSON.stringify({ ...record, updatedAt: new Date().toISOString() }, null, 2)}\n`;
+    const buffer = Buffer.from(text, 'utf8');
     const temp = `${file}.tmp-${crypto.randomBytes(6).toString('hex')}`;
-    const fd = fs.openSync(temp, 'wx', 0o600);
+    let renamed = false;
     try {
-      fs.writeSync(fd, `${JSON.stringify({ ...record, updatedAt: new Date().toISOString() }, null, 2)}\n`);
-      fs.fsyncSync(fd);
-    } finally {
-      fs.closeSync(fd);
+      const fd = fs.openSync(temp, 'wx', 0o600);
+      try {
+        writeAll(fd, buffer);
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+      fs.renameSync(temp, file);
+      renamed = true;
+      fsyncDir(this.#dir);
+    } catch (error) {
+      if (!renamed) fs.rmSync(temp, { force: true });
+      throw codedError(
+        'JOURNAL_WRITE_FAILED',
+        `the journal record ${path.basename(file)} could not be ${renamed ? 'made durable' : 'written'} (${error.code ?? error.message})`,
+      );
     }
-    fs.renameSync(temp, file);
-    fsyncDir(this.#dir);
+    let back;
+    try {
+      back = fs.readFileSync(file);
+    } catch (error) {
+      throw codedError(
+        'JOURNAL_VERIFY_FAILED',
+        `the journal record ${path.basename(file)} could not be read back (${error.code ?? 'read error'})`,
+      );
+    }
+    let parsed = false;
+    try {
+      JSON.parse(back.toString('utf8'));
+      parsed = true;
+    } catch {
+      parsed = false;
+    }
+    if (!parsed || !back.equals(buffer)) {
+      throw codedError(
+        'JOURNAL_VERIFY_FAILED',
+        `the journal record ${path.basename(file)} does not read back as it was written`,
+      );
+    }
+    return text;
   }
 
   /**
@@ -268,7 +358,31 @@ export class Journal {
     if (!Number.isInteger(chainId) || typeof address !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(address)) {
       throw codedError('BAD_WALLET', 'a wallet lock needs a chain id and an address');
     }
-    return acquire(path.join(this.#locks, `wallet-${chainId}-${address.toLowerCase()}.lock`));
+    return acquire(this.#walletLockFile(chainId, address));
+  }
+
+  #walletLockFile(chainId, address) {
+    return path.join(this.#locks, `wallet-${chainId}-${address.toLowerCase()}.lock`);
+  }
+
+  /**
+   * Who holds the wallet+chain lock, for a WALLET_BUSY message: {file, pid, startTimeRecorded},
+   * or null when the lock file is absent or names no readable owner.
+   */
+  walletLockHolder(chainId, address) {
+    if (!Number.isInteger(chainId) || typeof address !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(address)) {
+      return null;
+    }
+    const file = this.#walletLockFile(chainId, address);
+    let text;
+    try {
+      text = readText(file);
+    } catch {
+      return null;
+    }
+    const match = text === null ? null : OWNER.exec(text);
+    if (!match) return null;
+    return { file, pid: Number(match[1]), startTimeRecorded: match[3] !== undefined };
   }
 }
 

@@ -7,6 +7,13 @@
 // (unreadable, unparsable, failing a check, missing fields, unknown state) is possibly sent, and
 // while one exists fundkit signs nothing on any wallet or chain. For such a record every failed
 // check is named; what its damaged bytes decode to is shown only as unverified and never used.
+//
+// The nonce: before signing, confirm journals the nonce it chose for the plan as a field of its own,
+// `nonceReservation` {planId, planHash, chainId, nonce}, bound to the plan. A record at or after
+// signing is intact only when it holds that reservation, bound to its own plan id, plan hash and
+// chain, and the signed transaction's nonce is the reserved one: a record that carries another
+// plan's (otherwise valid) transaction, or none, fails. Its nonce is never taken from the raw bytes
+// alone.
 
 import {
   decodeFunctionData,
@@ -171,6 +178,39 @@ async function checkTx(record, network, fail) {
   return out;
 }
 
+/**
+ * The checks of the nonce reservation against the plan (and, when given, the signed transaction):
+ * `required` for a state at or after signing; for `prepared`/`refused` it is optional (a confirm
+ * that reserved a nonce and then stopped before signing). Every check runs.
+ */
+function checkReservation(id, record, network, decoded, { required }, fail) {
+  const reservation = record.nonceReservation;
+  if (reservation === undefined && !required) return;
+  if (!isObject(reservation)) {
+    fail(
+      'nonceReservation',
+      'is missing or not an object (the nonce chosen for this plan was not journaled before signing)',
+    );
+    return;
+  }
+  const { plan } = record;
+  if (reservation.planId !== id) fail('nonceReservation', 'is bound to another plan id');
+  if (!isObject(plan) || typeof plan.hash !== 'string' || reservation.planHash !== plan.hash) {
+    fail('nonceReservation', 'is bound to another plan hash');
+  }
+  if (!network || reservation.chainId !== network.chainId) {
+    fail('nonceReservation', "is bound to another chain than the plan's");
+  }
+  if (!Number.isSafeInteger(reservation.nonce) || reservation.nonce < 0) {
+    fail('nonceReservation', 'nonce is not a nonnegative integer');
+  } else if (decoded && decoded.tx.nonce !== reservation.nonce) {
+    fail(
+      'nonceReservation',
+      `nonce ${reservation.nonce} is not the signed transaction's nonce (the transaction is not the one signed for this plan)`,
+    );
+  }
+}
+
 /** Every check of one parsed record: {failed: [{field, problem}], planVerified, network, decoded}. */
 async function checkRecord(id, record) {
   const failed = [];
@@ -194,12 +234,16 @@ async function checkRecord(id, record) {
         fail('refusal', 'is missing or unreadable');
       }
     }
+    checkReservation(id, record, network, null, { required: false }, fail);
     return { failed, planVerified, network, decoded };
   } else if (!TX_STATES.includes(state)) {
     fail('state', `is the unknown state ${JSON.stringify(state)}`);
   }
   // A state at or after signing, or a missing or unknown one with a transaction field: check it.
-  if (TX_STATES.includes(state) || record.tx !== undefined) decoded = await checkTx(record, network, fail);
+  if (TX_STATES.includes(state) || record.tx !== undefined) {
+    decoded = await checkTx(record, network, fail);
+    checkReservation(id, record, network, decoded, { required: true }, fail);
+  }
   return { failed, planVerified, network, decoded };
 }
 
@@ -261,7 +305,7 @@ function unverifiedValues(decoded) {
 /**
  * Inspect one journal entry ({id, file?, record, text, problem, misnamed?} from Journal#read or
  * #list). Trusted: {id, file, trusted: true, record, preSigning, wallet, chainId, network, hash,
- * nonce}. Damaged: {id, file, trusted: false, damage (every failed check in words), damagedFields
+ * nonce, transfer}. Damaged: {id, file, trusted: false, damage (every failed check in words), damagedFields
  * ([{field, problem}]), verified (plan fields that passed, only when the plan passes its hash
  * check), network (the verified network or null), recordedHash (the transaction hash as journaled,
  * unverified, or null), journalState, unverified (what damaged signed bytes decode to, or null),
@@ -323,6 +367,11 @@ export async function inspectRecord(entry) {
     chainId: network.chainId,
     network,
     hash: decoded ? decoded.hash : null,
-    nonce: decoded ? decoded.tx.nonce : null,
+    // The reserved nonce, which every check above found equal to the signed transaction's.
+    nonce: decoded ? record.nonceReservation.nonce : null,
+    // The verified transfer (null before signing): the plan's token, recipient and amount.
+    transfer: decoded
+      ? { token: network.usdt, recipient: decoded.recipient, amountUnits: decoded.amountUnits }
+      : null,
   };
 }
