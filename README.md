@@ -307,8 +307,8 @@ damaged record, and never sends it again. The owner:
    do not prove that the recorded transaction can no longer be mined (it was observed mining after both). Until
    one of the two mined transactions above is found, the case is unresolved, the record stays in `plans/` and
    the hold stays. A record whose transaction hash shows nothing and whose signed bytes give no nonce cannot be
-   resolved this way (step 1). Nothing in a damaged record is verified, so the owner never publishes anything
-   from it (its signed bytes may not be the approved transfer).
+   resolved this way (step 1). Nothing in a damaged record is verified, so the owner
+   never publishes anything from it (its signed bytes may not be the approved transfer).
 3. Only once the explorer shows that mined transaction with the record's nonce (step 2), and, when it is the
    recorded transaction itself, after reconciling it (the owner looks its hash up in the exchange's deposit
    history, on the exchange's web page, to see whether it was credited, and keeps the hash), moves the file out
