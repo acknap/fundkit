@@ -53,17 +53,22 @@ export class DopplerClient {
   /**
    * Fetch exactly `names` (and `optional`) and return a Map name -> value. A response with any name
    * that was not requested (other than Doppler's own metadata) is refused whole; a missing or empty
-   * name of `names` fails with MISSING_SECRETS and the list in `missing`. A missing or empty name of
-   * `optional` is simply absent from the Map.
+   * name of `names` fails with MISSING_SECRETS and the list in `missing`. A name of `optional` that
+   * the config omits is absent from the Map; one the config holds with a string value is in the Map
+   * with that value as is, even when it is empty or whitespace (present, not absent: the caller
+   * decides what an empty value means).
    */
   async fetchSecrets(names, { optional = [] } = {}) {
     const body = await this.#download([...names, ...optional]);
-    const wanted = new Set([...names, ...optional]);
+    const required = new Set(names);
+    const allowed = new Set(optional);
     const values = new Map();
     let unexpected = 0;
     for (const [name, value] of Object.entries(body)) {
-      if (wanted.has(name)) {
+      if (required.has(name)) {
         if (typeof value === 'string' && value.length > 0) values.set(name, value);
+      } else if (allowed.has(name)) {
+        if (typeof value === 'string') values.set(name, value);
       } else if (!isDopplerMetadata(name)) {
         unexpected += 1;
       }

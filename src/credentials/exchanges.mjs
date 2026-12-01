@@ -12,7 +12,7 @@ export const EXCHANGES = Object.freeze({
 export const WALLET_KEY_SECRET = 'WALLET_PRIVATE_KEY';
 /**
  * The Doppler name of the hot wallet's 0x address (optional). Only the signer requests it, with the
- * key, and refuses to sign when it differs from the address derived from the key.
+ * key, and refuses to sign when it is present (even empty) and differs from the address derived from the key.
  */
 export const WALLET_ADDRESS_SECRET = 'WALLET_EVM_ADDRESS';
 
