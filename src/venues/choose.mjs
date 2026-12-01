@@ -19,15 +19,24 @@ export async function chooseNetwork(venue, requested) {
     if (!status.enabled) throw hold('DEPOSIT_DISABLED', status.reason);
     return { network, status };
   }
+  // Default choice: a network the account does not list, has disabled or marks busy is skipped;
+  // a read failure or malformed data (any other hold or error) stops the choice.
   const reasons = [];
   for (const key of NETWORK_ORDER) {
     const network = NETWORKS[key];
-    const status = await venue.networkStatus(network);
+    let status;
+    try {
+      status = await venue.networkStatus(network);
+    } catch (error) {
+      if (error?.code !== 'NETWORK_NOT_LISTED') throw error;
+      reasons.push(`${network.label}: not listed (${error.message})`);
+      continue;
+    }
     if (status.enabled) return { network, status };
-    reasons.push(status.reason);
+    reasons.push(`${network.label}: ${status.reason}`);
   }
   throw hold(
     'NO_NETWORK_ENABLED',
-    `${venue.label} has USDT deposits disabled on every supported network: ${reasons.join('; ')}`,
+    `${venue.label} has no supported network with USDT deposits open on this account: ${reasons.join('; ')}`,
   );
 }

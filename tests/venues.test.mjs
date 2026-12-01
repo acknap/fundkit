@@ -247,8 +247,7 @@ test('binance: depositDust is never taken as the minimum', async () => {
 test('binance: a readable depositDust is reported as the dust threshold, not the minimum', async () => {
   const status = await createVenue('binance', fakeBinanceClient()).networkStatus(NETWORKS.bsc);
   assert.deepEqual(status.dust, { value: '0.01', field: 'Binance networkList depositDust' });
-  const numeric = fakeBinanceClient({ networks: { bsc: { depositDust: 0.5 } } });
-  assert.equal((await createVenue('binance', numeric).networkStatus(NETWORKS.bsc)).dust.value, '0.5');
+  // Review round 4, I5: a JSON number is no longer converted (see the tests at the end of this file).
   const absent = fakeBinanceClient({ networks: { bsc: { depositDust: undefined } } });
   assert.equal((await createVenue('binance', absent).networkStatus(NETWORKS.bsc)).dust, null);
 });
@@ -561,3 +560,124 @@ test('ccxtClient: binance loadMarkets calls no margin endpoint (fetchMargins: fa
     'no margin or derivatives endpoint',
   );
 });
+
+// Review round 4, I5: exchange numbers are taken only from raw decimal strings. ccxt hands over the
+// JSON.parse'd response: a decimal string arrives exactly as the exchange wrote it, but a JSON number
+// has already been converted to a binary float (0.5000000000000000001 arrives as 0.5), so it holds
+// rather than being converted back. On 8cc130c a numeric minimum or dust was taken via String().
+const parsed = (text) => JSON.parse(text);
+const AMOUNT_FIELDS = [
+  { exchange: 'binance', field: 'depositMin', code: 'DEPOSIT_MINIMUM_UNREADABLE', read: (s) => s.minimum },
+  { exchange: 'bybit', field: 'depositMin', code: 'DEPOSIT_MINIMUM_UNREADABLE', read: (s) => s.minimum },
+  { exchange: 'binance', field: 'depositDust', code: 'DEPOSIT_DUST_UNREADABLE', read: (s) => s.dust },
+];
+for (const { exchange, field, code, read } of AMOUNT_FIELDS) {
+  const venueWith = (raw) =>
+    createVenue(
+      exchange,
+      FACTORIES[exchange].fake({
+        [exchange === 'binance' ? 'networks' : 'chains']: {
+          bsc: { [field]: raw, ...(exchange === 'bybit' ? { chainDeposit: '1' } : {}) },
+        },
+      }),
+    );
+
+  test(`${exchange} ${field}: only a decimal string is used (exactly); a JSON number, an exponent form or a non-string holds ${code}; missing assumes nothing`, async () => {
+    const violations = [];
+    // A decimal string, as the response's JSON wrote it, is used exactly.
+    const exact = parsed('{"v":"0.5000000000000000001"}').v;
+    const value = read(await venueWith(exact).networkStatus(NETWORKS.bsc));
+    if (value?.value !== '0.5000000000000000001') violations.push(`string: ${JSON.stringify(value)}`);
+    for (const [name, raw] of [
+      ['a JSON number with more precision than a float (R2-6)', parsed('{"v":0.5000000000000000001}').v],
+      ['a plain JSON number', parsed('{"v":2}').v],
+      ['a JSON number in exponent form', parsed('{"v":5e-1}').v],
+      ['an exponent-form string', '5e-1'],
+      ['a boolean', true],
+    ]) {
+      const outcome = await venueWith(raw)
+        .networkStatus(NETWORKS.bsc)
+        .then(
+          (status) => ({ value: read(status) }),
+          (error) => ({ error }),
+        );
+      if (outcome.error?.code !== code || outcome.error.hold !== true) {
+        violations.push(`${name}: ${JSON.stringify(outcome.value ?? outcome.error?.code)}`);
+      } else if (typeof raw === 'number' && !/JSON number/.test(outcome.error.message)) {
+        violations.push(`${name}: the reason does not say it is a JSON number`);
+      }
+    }
+    const missing = read(await venueWith(undefined).networkStatus(NETWORKS.bsc));
+    if (field === 'depositMin' ? missing.known !== false : missing !== null) {
+      violations.push(`missing: ${JSON.stringify(missing)}`);
+    }
+    assert.deepEqual(violations, []);
+  });
+}
+
+// Review round 4, I6: the default network choice skips a network the account does not list (as it
+// skips a disabled or busy one); only a read failure or malformed data holds; with none usable, the
+// hold names each network and why. A named network keeps its explicit hold. On 8cc130c an account
+// listing only Arbitrum held NETWORK_NOT_LISTED for BSC instead of choosing Arbitrum (R2-5).
+for (const [exchange, f] of Object.entries(FACTORIES)) {
+  const key = exchange === 'binance' ? 'networks' : 'chains';
+  const listing = (rows) => f.fake({ [key]: rows });
+  const chooseError = (venue, named = null) =>
+    chooseNetwork(venue, named).then(
+      () => null,
+      (error) => error,
+    );
+
+  test(`${exchange}: default choice — only Arbitrum listed (enabled): Arbitrum (R2-5); a named BSC keeps its hold`, async () => {
+    const venue = createVenue(exchange, listing({ bsc: null, arbitrum: { [f.enable]: f.on } }));
+    assert.equal((await chooseNetwork(venue, null)).network.key, 'arbitrum');
+    assert.equal(await holdCode(chooseNetwork(venue, 'bsc')), 'NETWORK_NOT_LISTED');
+    assert.equal((await chooseNetwork(venue, 'arbitrum')).network.key, 'arbitrum');
+  });
+
+  test(`${exchange}: default choice — BSC not listed, Arbitrum disabled, or nothing listed: hold naming each network and why`, async () => {
+    const disabled = await chooseError(
+      createVenue(exchange, listing({ bsc: null, arbitrum: { [f.enable]: f.off } })),
+    );
+    assert.equal(disabled?.code, 'NO_NETWORK_ENABLED');
+    assert.match(disabled.message, /BNB Smart Chain \(BEP20\): not listed/);
+    assert.match(disabled.message, /Arbitrum One: .*(disabled|suspended)/);
+    const none = await chooseError(createVenue(exchange, listing({ bsc: null, arbitrum: null })));
+    assert.equal(none?.code, 'NO_NETWORK_ENABLED');
+    assert.match(none.message, /BNB Smart Chain \(BEP20\): not listed/);
+    assert.match(none.message, /Arbitrum One: not listed/);
+  });
+
+  test(`${exchange}: default choice — an unlisted BSC is skipped, but a read failure or malformed data still holds`, async () => {
+    const skipped = createVenue(exchange, listing({ bsc: null, arbitrum: { [f.enable]: f.on } }));
+    assert.equal((await chooseNetwork(skipped, null)).network.key, 'arbitrum');
+    const failing = f.fake({ error: { message: 'timeout' } });
+    assert.match((await chooseError(createVenue(exchange, failing))).message, /timeout/);
+    const wrongContract = listing({
+      bsc: { [f.enable]: f.on, contractAddress: '0x0000000000000000000000000000000000000001' },
+      arbitrum: { [f.enable]: f.on },
+    });
+    assert.equal(
+      await holdCode(chooseNetwork(createVenue(exchange, wrongContract), null)),
+      'CONTRACT_MISMATCH',
+    );
+    const duplicated = f.fake();
+    if (exchange === 'binance') {
+      const readCoins = duplicated.sapiGetCapitalConfigGetall.bind(duplicated);
+      duplicated.sapiGetCapitalConfigGetall = async () => {
+        const coins = await readCoins();
+        const usdt = coins.find((coin) => coin.coin === 'USDT');
+        usdt.networkList.push({ ...usdt.networkList[0] });
+        return coins;
+      };
+    } else {
+      const readInfo = duplicated.privateGetV5AssetCoinQueryInfo.bind(duplicated);
+      duplicated.privateGetV5AssetCoinQueryInfo = async (params) => {
+        const answer = await readInfo(params);
+        answer.result.rows[0].chains.push({ ...answer.result.rows[0].chains[0] });
+        return answer;
+      };
+    }
+    assert.equal(await holdCode(chooseNetwork(createVenue(exchange, duplicated), null)), 'AMBIGUOUS_ROWS');
+  });
+}
