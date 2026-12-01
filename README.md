@@ -201,7 +201,9 @@ owner, while the lock still names that owner (see **A wallet lock that will not 
 plan's journal record again and signs only if it is still `prepared`; a record that is already signed, sent,
 unknown or refused is answered as it stands. A repeat confirm of a plan whose intact record already holds a
 journaled transaction answers that transaction (its hash, `already: true`) without taking the plan lock, so it is
-never `CONFIRM_IN_PROGRESS`.
+never `CONFIRM_IN_PROGRESS`. A repeat confirm that arrives while the first confirm still runs and before its
+transaction is journaled may answer `CONFIRM_IN_PROGRESS` without a hash; it never sends a second transaction.
+Once the transaction is journaled, every repeat returns the original hash.
 
 **One transaction per nonce.** The hot wallet's nonces on each chain belong to one confirm at a time, in every
 process: a confirm holds the wallet+chain lock (same mechanism as the plan lock) from choosing the nonce through
@@ -396,7 +398,7 @@ sent.
 | `ELICITATION_UNSUPPORTED` | the MCP client cannot show the card |
 | `ADDRESS_CHANGED` | the deposit address re-read after approval differs from the plan (final) |
 | `HOT_WALLET_CHANGED` | the signer's address is not the plan's hot wallet (final) |
-| `CONFIRM_IN_PROGRESS` | another confirm of the same plan is running |
+| `CONFIRM_IN_PROGRESS` | another confirm of the same plan is running and has not journaled a transaction yet (no hash); this call sent nothing. Once the transaction is journaled, a repeat confirm returns its hash |
 | `WALLET_BUSY` | the hot wallet's lock on that chain stayed held for 30 s (normally by another confirm; the message names the lock file and its pid); nothing signed, the plan stays confirmable; `unblock` points to **A wallet lock that will not clear** |
 | `EARLIER_TRANSFER_UNRESOLVED` | another plan's intact journaled transaction from the same wallet on the same chain has a nonce the chain has not used yet (`blockingPlan`: its plan id, hash, nonce, state, explorer link); nothing signed, the plan stays confirmable; `unblock` points to **Unblocking a held wallet** |
 | `DUPLICATE_TRANSACTION` | the signed transaction is already journaled for another plan, or is the one a damaged record names (its hash as journaled or of its signed bytes); not journaled or sent |
