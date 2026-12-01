@@ -19,6 +19,15 @@ export function errorText(error) {
   return String(error?.shortMessage ?? error?.message ?? 'unknown error').split('\n')[0];
 }
 
+/**
+ * The node's own words for a failed RPC call: viem's `details` (the JSON-RPC error message the
+ * node answered), else the short description; first line, at most 300 characters.
+ */
+export function nodeText(error) {
+  const details = typeof error?.details === 'string' && error.details.trim() ? error.details : null;
+  return (details ?? errorText(error)).split('\n')[0].slice(0, 300);
+}
+
 function findCause(error, type) {
   return typeof error?.walk === 'function' ? error.walk((cause) => cause instanceof type) : null;
 }

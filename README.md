@@ -37,6 +37,12 @@ Status per exchange and network. "supported": works in this release; "planned": 
 Only USDT. No TRON, TON or Solana; no gas management (the hot wallet must hold some BNB or ETH for the
 network fee); no spending limits; nothing is ever sent without your approval on the card.
 
+**Gas.** There is no gas pre-check. A failure before the broadcast attempt (for example, the fee estimate
+fails) is reported in plain words, and nothing is sent (`GAS_ESTIMATE_FAILED`, `nothingSent: true`). A refusal
+at or after the broadcast attempt (for example, the node answers that the wallet has too little BNB/ETH) is
+reported as `status: "unknown"` with the transaction hash and the node's own words ("the node answered: …");
+the plan is never re-signed or re-sent.
+
 ## Networks
 
 Without a named network, fundkit uses the first network in this order whose USDT deposit is enabled on the
@@ -111,7 +117,7 @@ the broadcast; any later confirm of that plan returns the journaled hash without
 repeated confirms, restarts and timeouts. Only a broadcast the node accepted is `status: "sent"`. Any other
 outcome once the transaction is journaled (an error answer from the node, including "insufficient funds" for
 the fee, a timeout, a dropped connection, or a failure to journal the outcome) is `status: "unknown"` with the
-hash and the explorer link, never "nothing sent", and is never retried or re-signed. `nothingSent: true` is
+hash, the explorer link and the node's own words, never "nothing sent", and is never retried or re-signed. `nothingSent: true` is
 said only when the broadcast was never attempted. `topup_status` then reads the chain by hash and the
 exchange's deposit record: a receipt that shows a revert is `failed`, and nothing else is. Otherwise, if the
 exchange lists the hash, its record decides (`pending`/`credited`/`held`/`failed`), whether or not the RPC node
@@ -182,7 +188,7 @@ error (for example `RPC_UNAVAILABLE`) carries the hash and never says that nothi
 | `ADDRESS_CHANGED` | the deposit address re-read after approval differs from the plan (final) |
 | `HOT_WALLET_CHANGED` | the signer's address is not the plan's hot wallet (final) |
 | `CONFIRM_IN_PROGRESS` | another confirm of the same plan is running |
-| `GAS_ESTIMATE_FAILED` | not sent (before signing): e.g. too little BNB/ETH for the network fee, said in plain words. A fee refusal at the broadcast is `status: "unknown"` with the hash, in the same plain words |
+| `GAS_ESTIMATE_FAILED` | not sent: the fee estimate failed before the broadcast attempt (e.g. too little BNB/ETH for the network fee), said in plain words. A refusal at or after the broadcast attempt is not a hold: it is `status: "unknown"` with the hash and the node's own words (see **Gas**) |
 | `SIGNED_TX_MISMATCH`, `UNEXPECTED_ERROR` | an internal check failed; nothing sent |
 | `TOKEN_FORMAT`, `TOKEN_REJECTED`, `MISSING_SECRETS`, `KEY_MALFORMED`, `DOPPLER_*` | the Doppler Service Token or a Doppler secret could not be used |
 | `VALUE_REFUSED`, `FILE_*`, `STEP_*` | a private card's value or file was refused, or the card is no longer open |

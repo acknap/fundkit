@@ -10,7 +10,7 @@
 import { parseTransaction, decodeFunctionData, erc20Abi } from 'viem';
 import { formatUnits, parseAmount } from '../amount.mjs';
 import { askApproval } from '../card.mjs';
-import { errorText, isInsufficientFunds } from '../chain.mjs';
+import { errorText, isInsufficientFunds, nodeText } from '../chain.mjs';
 import { exchangeLabel, normalizeExchange } from '../credentials/exchanges.mjs';
 import { hold, isHold } from '../errors.mjs';
 import { redact } from '../log.mjs';
@@ -484,15 +484,16 @@ export function createTopupTools({ server, credentials, journal, makeVenue, make
     return journaled(final, false);
   }
 
-  /** The node's answer to a failed broadcast, in plain words (an insufficient fee says so). */
+  /** The node's own words for a failed broadcast, and for an insufficient fee the plain meaning too. */
   function broadcastErrorText(error, network, plan) {
+    const words = `the node answered: ${nodeText(error)}`;
     if (isInsufficientFunds(error)) {
       return (
-        `the node answered that the hot wallet ${plan.hotWallet} has too little ${network.nativeSymbol} on ` +
-        `${network.label} for the network fee; if so, the transaction was not taken`
+        `${words}; in plain words, the hot wallet ${plan.hotWallet} has too little ${network.nativeSymbol} on ` +
+        `${network.label} for the network fee`
       );
     }
-    return `the node answered: ${errorText(error)}`;
+    return words;
   }
 
   /** A plain-words hold for a fee or broadcast failure. */

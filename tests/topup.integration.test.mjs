@@ -308,14 +308,38 @@ test('gas failure: USDT but no native coin -> reported in plain words with the h
   assert.equal(failed.answer.status, 'unknown', JSON.stringify(failed.answer));
   assert.match(failed.answer.txHash, /^0x[0-9a-f]{64}$/);
   assert.match(failed.answer.message, /too little BNB/);
+  // Decision 10: the node's own words are part of the answer.
+  assert.match(failed.answer.message, /the node answered: .*insufficient funds/i);
   const again = await confirm(session, answer.plan.planId);
   assert.equal(again.answer.txHash, failed.answer.txHash);
   const status = body(await session.call('topup_status', { planId: answer.plan.planId }));
   assert.equal(status.status, 'unknown', JSON.stringify(status));
   assert.match(status.broadcastNote, /too little BNB/);
+  assert.match(status.broadcastNote, /the node answered: .*insufficient funds/i);
   assert.match(failed.answer.message, /BNB/);
   assert.equal(await w.hotTxCount(), 0);
   assert.equal((await w.outgoing()).length, 0);
+});
+
+// Decision 10: a failure before the broadcast attempt (here the fee estimate) is reported in plain
+// words and nothing is sent; nothing is journaled, so the plan stays confirmable.
+test('gas: a failed fee estimate before the broadcast -> GAS_ESTIMATE_FAILED in plain words, nothing sent', async (t) => {
+  const w = await world(t, { rpcProxy: true });
+  const session = await w.open();
+  const { answer } = await prepare(session, { exchange: 'binance', amount: '2' });
+  const counter = countSignatures(session);
+  w.proxy.fault = 'estimateFails';
+  const failed = await confirm(session, answer.plan.planId);
+  assert.equal(failed.answer.error, 'GAS_ESTIMATE_FAILED', JSON.stringify(failed.answer));
+  assert.equal(failed.answer.nothingSent, true);
+  assert.match(failed.answer.message, /^Not sent: the hot wallet 0x[0-9a-fA-F]{40} has too little BNB/);
+  assert.equal(counter.signs, 0);
+  assert.equal(session.app.journal.load(answer.plan.planId).tx, undefined);
+  assert.equal(await w.hotTxCount(), 0);
+  w.proxy.fault = null;
+  const later = await confirm(session, answer.plan.planId);
+  assert.equal(later.answer.status, 'sent', JSON.stringify(later.answer));
+  assert.equal((await w.outgoing()).length, 1);
 });
 
 test('status: pending before mining, credited once the exchange reports the hash', async (t) => {

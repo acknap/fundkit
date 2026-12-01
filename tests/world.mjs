@@ -30,6 +30,7 @@ export const APPROVE = () => ({ action: 'accept', content: { decision: 'approve'
  * - 'drop': forwards eth_sendRawTransaction, then drops the connection without an answer;
  * - 'error': forwards it (anvil takes the transaction), then answers a JSON-RPC error -32603;
  * - 'swallow': does not forward it and answers a JSON-RPC error -32603 (the node never sees it);
+ * - 'estimateFails': answers eth_estimateGas with a JSON-RPC error "insufficient funds for gas * price + value";
  * - 'noReceipt': answers null to eth_getTransactionReceipt and eth_getTransactionByHash and forwards
  *   everything else (a load-balanced or pruned node that lacks the receipt and the transaction).
  */
@@ -47,6 +48,18 @@ async function faultyProxy(target, initialFault) {
         const { id } = JSON.parse(data);
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ jsonrpc: '2.0', id, result: null }));
+        return undefined;
+      }
+      if (fault === 'estimateFails' && data.includes('eth_estimateGas')) {
+        const { id } = JSON.parse(data);
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id,
+            error: { code: -32000, message: 'insufficient funds for gas * price + value' },
+          }),
+        );
         return undefined;
       }
       const rpcError = () => {
