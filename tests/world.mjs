@@ -35,6 +35,8 @@ export const APPROVE = () => ({ action: 'accept', content: { decision: 'approve'
  * - 'estimateFails': answers eth_estimateGas with a JSON-RPC error "insufficient funds for gas * price + value";
  * - 'noReceipt': answers null to eth_getTransactionReceipt and eth_getTransactionByHash and forwards
  *   everything else (a load-balanced or pruned node that lacks the receipt and the transaction);
+ * - 'receiptWithheld': answers null to eth_getTransactionReceipt only; eth_getTransactionByHash is
+ *   forwarded, so a mined transaction shows its block (a node that lacks the receipt of a block it has);
  * - 'receiptStatus': forwards eth_getTransactionReceipt and replaces the receipt's `status` with
  *   `proxy.receiptStatus` (undefined: the field is omitted). `proxy.rewritten` counts the rewrites.
  * - 'down': answers every request with a JSON-RPC error -32603 (an RPC node that cannot be read).
@@ -63,7 +65,10 @@ async function faultyProxy(target, initialFault) {
       if (proxy.onRequest) await proxy.onRequest(data);
       const { fault } = proxy;
       const isBroadcast = data.includes('eth_sendRawTransaction');
-      if (fault === 'noReceipt' && /eth_getTransaction(Receipt|ByHash)/.test(data)) {
+      const withheld =
+        (fault === 'noReceipt' && /eth_getTransaction(Receipt|ByHash)/.test(data)) ||
+        (fault === 'receiptWithheld' && data.includes('eth_getTransactionReceipt'));
+      if (withheld) {
         const { id } = JSON.parse(data);
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ jsonrpc: '2.0', id, result: null }));

@@ -925,14 +925,29 @@ export function createTopupTools({
           blockNumber,
         };
       } else {
-        // `mined: false` means only that this RPC node shows no receipt.
+        // No receipt from this node. The transaction lookup tells whether this node has it in a
+        // block (mined, receipt withheld: the outcome is unknown, never "not mined"), in its pool,
+        // or not at all. `mined: false` means only that this node shows it in no block.
         onChain = {
           mined: false,
           receiptVisible: false,
           seenByNode: null,
           nonce: parseTransaction(record.tx.raw).nonce,
         };
-        onChain.seenByNode = Boolean(await chain.transaction(record.tx.hash));
+        const transaction = await chain.transaction(record.tx.hash);
+        onChain.seenByNode = Boolean(transaction);
+        const minedIn = transaction?.blockNumber;
+        if (minedIn !== null && minedIn !== undefined) {
+          onChain = {
+            mined: true,
+            receiptVisible: false,
+            seenByNode: true,
+            success: null,
+            outcomeUnknown: true,
+            blockNumber: minedIn.toString(),
+            nonce: onChain.nonce,
+          };
+        }
       }
     } catch (chainError) {
       unreadable('rpc', chainError);
@@ -974,7 +989,8 @@ export function createTopupTools({
     if (!exchangeRead) {
       // The exchange could not be read: what the chain shows, and that the credit is not verified.
       return {
-        status: onChain && !onChain.receiptVisible && onChain.seenByNode ? 'pending' : 'unknown',
+        status:
+          onChain && !onChain.receiptVisible && onChain.seenByNode && !onChain.mined ? 'pending' : 'unknown',
         ...base,
         onChain,
         ...partial(),
@@ -1011,6 +1027,19 @@ export function createTopupTools({
           `this RPC node returned a receipt for the transaction (block ${onChain.blockNumber ?? 'not given'}) ` +
           'without a recognisable status, so fundkit cannot tell from it whether the transfer succeeded; ' +
           `${label} lists no deposit with this hash yet. Check the explorer link; fundkit never sends it again.`,
+      };
+    }
+    if (onChain.mined) {
+      // In a block on this node, but its receipt is not available here: the outcome is unknown.
+      return {
+        status: 'unknown',
+        ...base,
+        onChain,
+        ...partial(),
+        message:
+          `${chainWords(onChain).replace(/^On chain: /, 'this RPC node shows the transaction ')}; ` +
+          `${label} lists no deposit with this hash yet. Check the explorer link or call topup_status again ` +
+          'later; fundkit never sends this transaction again.',
       };
     }
     if (onChain.seenByNode) {
@@ -1102,7 +1131,15 @@ export function createTopupTools({
   function chainWords(onChain) {
     if (!onChain) return 'On chain: the RPC node could not be read now';
     if (onChain.reverted) {
-      return `On chain: mined in block ${onChain.blockNumber ?? 'not given'}, receipt status reverted (the transfer failed on-chain)`;
+      // One node's receipt alone is not proof that the transfer failed (README, topup_status);
+      // whether USDT moved is decided only together with the exchange's record.
+      return (
+        `On chain: this RPC node's receipt says the transaction reverted (block ${onChain.blockNumber ?? 'not given'}); ` +
+        "one node's receipt alone does not prove the outcome"
+      );
+    }
+    if (onChain.mined && !onChain.receiptVisible) {
+      return `On chain: mined in block ${onChain.blockNumber}, receipt not available from this node, execution outcome unknown`;
     }
     if (onChain.receiptVisible && onChain.success) {
       return `On chain: mined in block ${onChain.blockNumber}, receipt status success (the USDT left the hot wallet)`;
@@ -1151,7 +1188,7 @@ export function createTopupTools({
       ...(unavailable.length > 0 ? { unavailable } : {}),
       message:
         `The transfer's transaction ${record.tx.hash} is journaled (${record.state}); on chain: ${seen}. ` +
-        `The ${label} credit is not verified yet: ${needed.message}.`,
+        `The ${label} deposit record was not read, so the credit is not verified yet: ${needed.message}.`,
       awaiting: `the ${label} deposit record for this hash (the exchange credit); reading it needs ${label} API credentials in this session`,
       next:
         'Tell the owner the transaction hash, the explorer link and what the chain shows, and that the exchange ' +
