@@ -132,21 +132,16 @@ export class Journal {
   }
 
   /**
-   * Every journaled plan: [{id, record}], `record` null when the file is not readable JSON (never
-   * written by this version: every save is atomic).
+   * Every journaled plan, as Journal#read gives it: [{id, record, text, problem}], in file-name
+   * order. A file that cannot be read or parsed is listed with its `problem` (never skipped).
    */
   list() {
     const entries = [];
     for (const name of fs.readdirSync(this.#dir).sort()) {
       const match = PLAN_FILE.exec(name);
       if (!match) continue;
-      let record = null;
-      try {
-        record = JSON.parse(fs.readFileSync(path.join(this.#dir, name), 'utf8'));
-      } catch (error) {
-        if (error.code === 'ENOENT') continue;
-      }
-      entries.push({ id: match[1], record });
+      const entry = this.read(match[1]);
+      if (entry) entries.push(entry);
     }
     return entries;
   }
@@ -156,6 +151,30 @@ export class Journal {
     return path.join(this.#dir, `${id}.json`);
   }
 
+  /**
+   * One plan's journal file: null when there is none, else {id, record, text, problem}. `problem`
+   * is null when the file is readable JSON (`record` holds it), else why it is not ("is empty",
+   * "is not readable JSON", "could not be read (EACCES)"), with `record` null. Never throws for a
+   * damaged file: what such a record means is decided by src/record.mjs.
+   */
+  read(id) {
+    const file = this.#file(id);
+    let text;
+    try {
+      text = fs.readFileSync(file, 'utf8');
+    } catch (error) {
+      if (error.code === 'ENOENT') return null;
+      return { id, record: null, text: null, problem: `could not be read (${error.code ?? 'read error'})` };
+    }
+    if (text.trim() === '') return { id, record: null, text, problem: 'is empty' };
+    try {
+      return { id, record: JSON.parse(text), text, problem: null };
+    } catch {
+      return { id, record: null, text, problem: 'is not readable JSON' };
+    }
+  }
+
+  /** The parsed record, or null when there is none; throws when the file is not readable JSON. */
   load(id) {
     let text;
     try {

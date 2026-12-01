@@ -57,7 +57,8 @@ test('the hot-wallet key never appears in any tool result, MCP message, log line
   await call(session, 'topup_prepare', { exchange: 'binance', amount: '2' });
   const manual = await call(session, 'fundkit_credentials', { provider: 'manual', exchanges: ['binance'] });
   let step = manual.secretStep;
-  for (const value of [TEST_KEY, BARE]) {
+  // Wrapped keys too (review round 4, I4).
+  for (const value of [TEST_KEY, BARE, `"${TEST_KEY}",`, `HOT_WALLET_PRIVATE_KEY=${TEST_KEY}`]) {
     const refused = await call(session, 'fundkit_secret_submit', {
       stepId: step.stepId,
       file: deliverSecret(privateDir(), value),
@@ -166,6 +167,38 @@ test('the hot-wallet key never appears in any tool result, MCP message, log line
   );
   await call(session, 'topup_status', { planId: heldPlan.plan.planId });
 
+  // Review round 4, I2: the plan expires during the address re-read after approval (on Arbitrum: BSC
+  // is held by the gas plan above); nothing is signed.
+  const latePlan = await call(session, 'topup_prepare', {
+    exchange: 'binance',
+    amount: '1',
+    network: 'arbitrum',
+  });
+  const binanceClient = w.clients.binance;
+  const readAddress = binanceClient.fetchDepositAddress;
+  w.answers.elicit = () => {
+    binanceClient.fetchDepositAddress = async (...args) => {
+      w.clock.offsetMs = 16 * 60_000;
+      return readAddress.apply(binanceClient, args);
+    };
+    return APPROVE();
+  };
+  assert.equal(
+    (await call(session, 'topup_confirm', { planId: latePlan.plan.planId })).error,
+    'PLAN_EXPIRED',
+  );
+  binanceClient.fetchDepositAddress = readAddress;
+  w.clock.offsetMs = 0;
+  w.answers.elicit = APPROVE;
+
+  // Review round 4, I3: status with the exchange, then the RPC node, unreadable.
+  binanceClient.state.error = { message: 'binance is down' };
+  assert.ok((await call(session, 'topup_status', { planId: gasPlan.plan.planId })).unavailable);
+  delete binanceClient.state.error;
+  w.proxy.fault = 'down';
+  assert.ok((await call(session, 'topup_status', { planId: gasPlan.plan.planId })).unavailable);
+  w.proxy.fault = null;
+
   // A damaged journal record that holds a transaction (review round 3, D4).
   const planFile = path.join(w.stateDir, 'plans', `${planned.plan.planId}.json`);
   const damaged = JSON.parse(fs.readFileSync(planFile, 'utf8'));
@@ -173,6 +206,16 @@ test('the hot-wallet key never appears in any tool result, MCP message, log line
   fs.writeFileSync(planFile, JSON.stringify(damaged));
   assert.equal((await call(session, 'topup_confirm', { planId: planned.plan.planId })).error, 'PLAN_CORRUPT');
   assert.equal((await call(session, 'topup_status', { planId: planned.plan.planId })).error, 'PLAN_CORRUPT');
+  // A truncated record (review round 4, I1), and the hold it causes on a new plan.
+  fs.writeFileSync(planFile, `${JSON.stringify(damaged, null, 2)}`.slice(0, 900));
+  assert.equal((await call(session, 'topup_status', { planId: planned.plan.planId })).error, 'PLAN_CORRUPT');
+  assert.equal((await call(session, 'topup_confirm', { planId: planned.plan.planId })).error, 'PLAN_CORRUPT');
+  const arbitrumPlan = await call(session, 'topup_prepare', {
+    exchange: 'bybit',
+    amount: '1',
+    network: 'arbitrum',
+  });
+  await call(session, 'topup_confirm', { planId: arbitrumPlan.plan.planId });
 
   // A fresh session without exchange credentials asks for them with the chain's view (D3).
   const fresh = await w.open({ withDoppler: false });

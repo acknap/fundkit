@@ -17,13 +17,14 @@ import { exchangeLabel, normalizeExchange } from '../credentials/exchanges.mjs';
 import { hold, isHold } from '../errors.mjs';
 import { redact } from '../log.mjs';
 import { NETWORKS, explorerLink } from '../networks.mjs';
-import { buildPlan, isExpired, isPlanId, planHash } from '../plan.mjs';
+import { buildPlan, isExpired, isPlanId } from '../plan.mjs';
+import { inspectRecord } from '../record.mjs';
 import { chooseNetwork } from '../venues/choose.mjs';
 import { LOOKUP_MARGIN_MS, sameHash } from '../venues/common.mjs';
 
 const NOTHING_SENT = 'Nothing was sent.';
-/** Journal states at or after signing: the record's transaction may have been sent. */
-const SIGNED_STATES = new Set(['signed', 'broadcast', 'unknown', 'rejected']);
+/** Where the owner's procedure for a wallet held by an unresolved transaction is documented. */
+const UNBLOCK = 'README.md, section "Unblocking a held wallet"';
 
 /** How long a confirm waits for another confirm on the same wallet and chain (signing, broadcast). */
 const WALLET_LOCK_WAIT_MS = 30_000;
@@ -35,6 +36,7 @@ function holdBody(error, extra = {}) {
     message: error.message,
     nothingSent: true,
     ...(error.blockingPlan ? { blockingPlan: error.blockingPlan } : {}),
+    ...(error.unblock ? { unblock: error.unblock } : {}),
     ...extra,
   };
 }
@@ -214,60 +216,79 @@ export function createTopupTools({
     }
   }
 
-  function loadPlan(planId) {
+  /**
+   * The plan's journal record when it is intact ({record, info}); otherwise {error}: PLAN_UNKNOWN
+   * when there is none, PLAN_CORRUPT (possibly sent, never "nothing sent") when it is not intact.
+   */
+  async function loadPlan(planId) {
     if (!isPlanId(planId)) {
       return { error: { error: 'PLAN_UNKNOWN', message: 'that is not a fundkit plan id' } };
     }
-    const record = journal.load(planId);
-    if (!record) return { error: { error: 'PLAN_UNKNOWN', message: `no plan ${planId} in the journal` } };
-    if (!intact(record)) return { error: corrupt(record, planId, 'fails its hash check') };
-    return { record };
+    const entry = journal.read(planId);
+    if (!entry) return { error: { error: 'PLAN_UNKNOWN', message: `no plan ${planId} in the journal` } };
+    const info = await inspectRecord(entry);
+    if (!info.trusted) return { error: damaged(info) };
+    return { record: info.record, info };
   }
 
-  function intact(record) {
-    try {
-      return Boolean(record.plan) && record.plan.hash === planHash(record.plan);
-    } catch {
-      return false;
-    }
+  /** What is known about a record's transaction, wallet and chain, trusted or recovered. */
+  function hintsOf(info) {
+    if (!info.trusted) return info.hints;
+    return {
+      hash: info.hash,
+      hashSource: info.hash ? 'the journal record' : null,
+      recordedHash: null,
+      nonce: info.nonce,
+      wallet: info.wallet,
+      chainId: info.chainId,
+      network: info.network,
+      state: info.record.state,
+    };
+  }
+
+  /** In words, which wallets and chains a damaged record holds (see walletNonces). */
+  function heldScope(hints) {
+    const wallet = hints.wallet ? `the hot wallet ${hints.wallet}` : 'any wallet';
+    return hints.network ? `${wallet} on ${hints.network.label}` : `${wallet} on any chain`;
   }
 
   /**
-   * PLAN_CORRUPT for a journal record that fails its integrity check: never signed or sent again.
-   * When the record holds a transaction, or a state at or after signing, it may have been sent:
-   * its hash is reported as the damaged record gives it, and the payment status is unknown.
+   * PLAN_CORRUPT for a journal record that is not intact (src/record.mjs): it is never signed or
+   * sent again, and it may have been sent, whatever state it names. The answer gives the hash and
+   * explorer link that can be recovered (marked as from a damaged record) and the status unknown.
    */
-  function corrupt(record, planId, what) {
-    const holdsTx = Boolean(record?.tx) || SIGNED_STATES.has(record?.state);
-    if (!holdsTx) {
-      return {
-        error: 'PLAN_CORRUPT',
-        message: `the journaled plan ${planId} ${what}; it holds no transaction. ${NOTHING_SENT}`,
-        nothingSent: true,
-        planId,
-      };
-    }
-    const hash = typeof record.tx?.hash === 'string' ? record.tx.hash : null;
-    const key = record.plan?.network?.key;
-    const network = typeof key === 'string' && Object.hasOwn(NETWORKS, key) ? NETWORKS[key] : null;
+  function damaged(info, damage = info.damage) {
+    const planId = info.id;
+    const hints = hintsOf(info);
+    const { hash, network } = hints;
     return {
       error: 'PLAN_CORRUPT',
       status: 'unknown',
       planId,
+      damage,
       ...(hash
         ? {
             txHash: hash,
-            txHashSource: 'a damaged journal record (it fails its integrity check; not verified)',
+            txHashSource: info.trusted
+              ? 'a journal record that changed while the card was open (treated as damaged; not verified)'
+              : hints.hashSource,
           }
         : {}),
+      ...(hints.recordedHash ? { recordedTxHash: hints.recordedHash } : {}),
       ...(hash && network ? { explorer: explorerLink(network, hash) } : {}),
-      journalState: typeof record.state === 'string' ? record.state : null,
+      ...(hints.nonce === null ? {} : { nonce: hints.nonce }),
+      ...(hints.wallet ? { hotWallet: hints.wallet } : {}),
+      ...(network ? { network: network.key } : {}),
+      journalState: hints.state,
+      unblock: UNBLOCK,
       message:
-        `the journaled plan ${planId} ${what}, so fundkit signs and sends nothing more for it. The damaged ` +
-        `record holds a transaction${hash ? ` (${hash}, as the damaged record gives it)` : ''}, journaled as ` +
-        `${JSON.stringify(record.state ?? null)}: it may have been sent, and its payment status is unknown. ` +
-        `${hash ? 'Check the explorer link for that hash' : 'Check the hot wallet on a block explorer'}; ` +
-        'fundkit never signs or sends this plan again.',
+        `the journal record of plan ${planId} ${damage}, so fundkit cannot trust it and treats the plan as ` +
+        'possibly sent: its payment status is unknown, and fundkit never signs or sends this plan again. ' +
+        (hash
+          ? `The damaged record names transaction ${hash}${network ? '' : ' (its chain is unreadable)'}; check it with the explorer link. `
+          : `It names no readable transaction: check ${heldScope(hints)} on a block explorer for this plan's transfer. `) +
+        `Until fundkit can see that this transaction can no longer be mined, it signs nothing more from ${heldScope(hints)}. ` +
+        `What to do: ${UNBLOCK}.`,
     };
   }
 
@@ -315,7 +336,7 @@ export function createTopupTools({
   }
 
   async function confirm({ planId }) {
-    const loaded = loadPlan(planId);
+    const loaded = await loadPlan(planId);
     if (loaded.error) return loaded.error;
     const release = journal.lock(planId);
     if (!release) {
@@ -351,26 +372,17 @@ export function createTopupTools({
     }
   }
 
-  /** The answer for a record that is past `prepared` (a journaled transaction or a refusal), or null. */
+  /** The answer for an intact record past `prepared` (a journaled transaction or a refusal), or null. */
   function settled(record, planId) {
-    if (record.tx) return journaled(record, true);
+    if (record.state === 'prepared') return null;
     if (record.state === 'refused') {
       return { ...record.refusal, error: record.refusal.code, hold: true, nothingSent: true, planId };
     }
-    if (record.state !== 'prepared') {
-      return {
-        error: 'PLAN_STATE_UNKNOWN',
-        hold: true,
-        nothingSent: true,
-        planId,
-        message: `plan ${planId} is journaled as ${JSON.stringify(record.state)} without a transaction; fundkit does not sign it. ${NOTHING_SENT}`,
-      };
-    }
-    return null;
+    return journaled(record, true);
   }
 
   async function confirmLocked(planId, progress) {
-    const loaded = loadPlan(planId);
+    const loaded = await loadPlan(planId);
     if (loaded.error) return loaded.error;
     let { record } = loaded;
     const { plan } = record;
@@ -426,10 +438,10 @@ export function createTopupTools({
     log(`plan ${planId} approved on the card`);
     // The card may have been open for minutes: read the plan's journal record again (this confirm
     // still holds the plan's lock) and sign only if it is still `prepared`.
-    const reread = loadPlan(planId);
+    const reread = await loadPlan(planId);
     if (reread.error) return reread.error;
     if (reread.record.plan.hash !== plan.hash) {
-      return corrupt(reread.record, planId, 'changed while the card was open');
+      return damaged(reread.info, 'changed to another plan while the card was open');
     }
     record = reread.record;
     const changed = settled(record, planId);
@@ -498,57 +510,91 @@ export function createTopupTools({
   }
 
   /**
-   * The journaled transactions of other plans from this plan's hot wallet on this network. Holds
-   * EARLIER_TRANSFER_UNRESOLVED while any of them has a nonce the chain has not used yet (or an
-   * unreadable one), naming that plan; otherwise returns {next, others}: the lowest nonce above
-   * all of them (or null) and the list, for the duplicate check.
+   * The other journal records that may hold a transaction from this plan's hot wallet on this
+   * network: every intact record at or after signing, and every record that is not intact (it may
+   * have been sent, whatever it says) unless it can be attributed to another wallet or chain. A
+   * damaged record whose wallet or chain cannot be determined counts for every wallet or chain.
+   * Holds EARLIER_TRANSFER_UNRESOLVED while any of them is unresolved: its nonce is not used on
+   * chain yet, or (nonce unreadable) its hash shows no receipt, or it names no transaction at all.
+   * Otherwise returns {next, others}: the lowest nonce above all known ones (or null), and the
+   * list, for the duplicate check.
    */
   async function walletNonces(plan, network, chain) {
     const wallet = plan.hotWallet.toLowerCase();
     const others = [];
-    for (const { id, record } of journal.list()) {
-      if (id === plan.planId) continue;
-      if (!record) {
-        log(`journal file of ${id} is not readable JSON; ignored for the nonce check`);
-        continue;
+    for (const entry of journal.list()) {
+      if (entry.id === plan.planId) continue;
+      const info = await inspectRecord(entry);
+      if (info.trusted && info.preSigning) continue;
+      const hints = hintsOf(info);
+      if (hints.wallet && hints.wallet.toLowerCase() !== wallet) continue;
+      if (hints.chainId !== null && hints.chainId !== network.chainId) continue;
+      if (!info.trusted) {
+        log(`journal record of ${entry.id} ${info.damage}; it counts as a possibly sent transaction`);
       }
-      if (!record.tx) continue;
-      let tx = null;
-      try {
-        tx = parseTransaction(record.tx.raw);
-      } catch {
-        // An unreadable transaction: its nonce is unknown, so it counts as unresolved below.
-      }
-      const chainId = tx?.chainId ?? record.plan?.network?.chainId;
-      const from = typeof record.plan?.hotWallet === 'string' ? record.plan.hotWallet.toLowerCase() : null;
-      if (chainId !== network.chainId || from !== wallet) continue;
       others.push({
-        planId: id,
-        txHash: typeof record.tx.hash === 'string' ? record.tx.hash : null,
-        journalState: typeof record.state === 'string' ? record.state : null,
-        nonce: typeof tx?.nonce === 'number' ? tx.nonce : null,
+        planId: entry.id,
+        txHash: hints.hash,
+        journalState: hints.state,
+        nonce: hints.nonce,
+        ...(info.trusted ? {} : { damaged: true, damage: info.damage, holds: heldScope(hints) }),
       });
     }
     if (others.length === 0) return { next: null, others };
     await chain.checkChainId();
     const confirmed = await chain.confirmedNonce(plan.hotWallet);
-    const blocking = others.find((other) => other.nonce === null || other.nonce >= confirmed);
-    if (blocking) {
-      const explorer = blocking.txHash ? explorerLink(network, blocking.txHash) : null;
-      throw hold(
-        'EARLIER_TRANSFER_UNRESOLVED',
-        `plan ${blocking.planId} has a journaled transaction ${blocking.txHash ?? '(hash unreadable)'} ` +
-          `(nonce ${blocking.nonce ?? 'unreadable'}, journaled as ${JSON.stringify(blocking.journalState)}) from ` +
-          `this hot wallet on ${network.label} that the chain has not used yet (the wallet's confirmed nonce ` +
-          `is ${confirmed}). fundkit signs nothing more from this wallet on this chain until that nonce is ` +
-          `used on chain, so this plan was not signed. ${NOTHING_SENT} Check plan ${blocking.planId} with ` +
-          'topup_status and its explorer link; once that transaction is mined (or another transaction from ' +
-          `the wallet uses nonce ${blocking.nonce ?? 'it'}), call topup_confirm for this plan again before it ` +
-          `expires at ${plan.expiresAt}.`,
-        { blockingPlan: { ...blocking, ...(explorer ? { explorer } : {}) } },
-      );
+    let blocking = null;
+    for (const other of others) {
+      if (other.nonce !== null) {
+        if (other.nonce >= confirmed) blocking = other;
+      } else if (other.txHash) {
+        // No readable nonce, but a hash: a receipt from this wallet shows it was mined.
+        const receipt = await chain.receipt(other.txHash);
+        if (!receipt || typeof receipt.from !== 'string' || receipt.from.toLowerCase() !== wallet) {
+          blocking = other;
+        }
+      } else {
+        blocking = other;
+      }
+      if (blocking) break;
     }
-    return { next: Math.max(...others.map((other) => other.nonce)) + 1, others };
+    if (blocking) throw unresolvedHold(blocking, { plan, network, confirmed });
+    const nonces = others.map((other) => other.nonce).filter((nonce) => nonce !== null);
+    return { next: nonces.length > 0 ? Math.max(...nonces) + 1 : null, others };
+  }
+
+  /** EARLIER_TRANSFER_UNRESOLVED for this plan, naming the blocking record and what to do. */
+  function unresolvedHold(blocking, { plan, network, confirmed }) {
+    const explorer = blocking.txHash ? explorerLink(network, blocking.txHash) : null;
+    const retry = `call topup_confirm for this plan again before it expires at ${plan.expiresAt}`;
+    let message;
+    if (blocking.damaged) {
+      message =
+        `the journal record of plan ${blocking.planId} ${blocking.damage}, so fundkit cannot trust it: it may ` +
+        `hold a transaction from this hot wallet that was sent (it holds ${blocking.holds}). ` +
+        (blocking.nonce !== null
+          ? `Its transaction ${blocking.txHash} has nonce ${blocking.nonce}, which the chain has not used yet ` +
+            `(confirmed nonce ${confirmed}). `
+          : blocking.txHash
+            ? `Its transaction ${blocking.txHash} has no readable nonce and this RPC node shows no receipt for it. `
+            : 'It names no readable transaction or nonce. ') +
+        `fundkit signs nothing more from this wallet on ${network.label} while that record is unresolved, so ` +
+        `this plan was not signed. ${NOTHING_SENT} Check plan ${blocking.planId} with topup_status` +
+        `${explorer ? ' and its explorer link' : ''}; how to resolve it: ${UNBLOCK}. Then ${retry}.`;
+    } else {
+      message =
+        `plan ${blocking.planId} has a journaled transaction ${blocking.txHash} (nonce ${blocking.nonce}, ` +
+        `journaled as ${JSON.stringify(blocking.journalState)}) from this hot wallet on ${network.label} that ` +
+        `the chain has not used yet (the wallet's confirmed nonce is ${confirmed}). fundkit signs nothing more ` +
+        `from this wallet on this chain until that nonce is used on chain, so this plan was not signed. ` +
+        `${NOTHING_SENT} Check plan ${blocking.planId} with topup_status and its explorer link; once that ` +
+        `transaction is mined (or another transaction from the wallet uses nonce ${blocking.nonce}), ${retry}. ` +
+        `If it stays unmined (for example the node refused it for the network fee): ${UNBLOCK}.`;
+    }
+    return hold('EARLIER_TRANSFER_UNRESOLVED', message, {
+      blockingPlan: { ...blocking, ...(explorer ? { explorer } : {}) },
+      unblock: UNBLOCK,
+    });
   }
 
   async function signAndBroadcast({ record, plan, network, chain, signer, amountUnits, progress }) {
@@ -567,6 +613,8 @@ export function createTopupTools({
     } catch (estimateError) {
       throw gasHold('GAS_ESTIMATE_FAILED', 'the network fee estimate failed', estimateError, network, plan);
     }
+    // Expiry, checked after every read, wait and estimate and immediately before the signer call.
+    if (isExpired(plan, now())) return expiredBeforeSigning(record, plan, 'before it was signed');
     const signed = await signer.signTransfer({
       chainId: network.chainId,
       token: network.usdt,
@@ -577,6 +625,15 @@ export function createTopupTools({
       ...fees,
     });
     checkSigned(signed.raw, plan, network);
+    // And once more before the signed transaction is journaled: if the plan expired while it was
+    // being signed, the signature is dropped (never journaled, never broadcast).
+    if (isExpired(plan, now())) {
+      return expiredBeforeSigning(
+        record,
+        plan,
+        'while it was being signed; the signed transaction was discarded, never journaled or broadcast',
+      );
+    }
     const twin = others.find((other) => other.txHash === signed.hash);
     if (twin) {
       throw hold(
@@ -634,6 +691,15 @@ export function createTopupTools({
     return journaled(final, false);
   }
 
+  function expiredBeforeSigning(record, plan, when) {
+    log(`plan ${plan.planId} expired ${when.split(';')[0]}; not sent`);
+    return finalRefusal(
+      record,
+      'PLAN_EXPIRED',
+      `plan ${plan.planId} expired at ${plan.expiresAt} ${when}. ${NOTHING_SENT} Prepare a new one.`,
+    );
+  }
+
   /** The node's own words for a failed broadcast, and for an insufficient fee the plain meaning too. */
   function broadcastErrorText(error, network, plan) {
     const words = `the node answered: ${nodeText(error)}`;
@@ -675,10 +741,11 @@ export function createTopupTools({
   }
 
   async function status({ planId }) {
-    const { record, error } = loadPlan(planId);
+    const { record, error } = await loadPlan(planId);
     if (error) return error;
     const { plan } = record;
-    if (!record.tx) {
+    if (record.state === 'prepared' || record.state === 'refused') {
+      // An intact record before any signing attempt: the only kind that is ever "nothing sent".
       return {
         error: 'PLAN_NOT_SENT',
         message:
@@ -715,12 +782,25 @@ export function createTopupTools({
           'only; use topup_status with that plan id and the explorer link. This plan has no transfer of its own.',
       };
     }
+    // Every journaled transaction (sent, unknown, signed, or a legacy 'rejected') is looked up on
+    // chain by its hash and at the exchange. Each source is read on its own: a failure of one is
+    // named in `unavailable` and never hides what the other gave. Only a receipt that shows a
+    // revert is `failed`. A missing receipt proves nothing (a load-balanced or pruned node may lack
+    // it even for a mined transaction), so the exchange decides whenever it lists the hash, and
+    // without its record the answer is `pending` or `unknown`.
+    const unavailable = [];
+    const unreadable = (part, readError) => {
+      const message = redact(errorText(readError), credentials.values());
+      log(`status of ${planId}: the ${part} read failed: ${message}`);
+      unavailable.push({
+        part,
+        error: typeof readError?.code === 'string' ? readError.code : 'READ_FAILED',
+        message,
+      });
+    };
+    const chain = makeChain(network);
+    let onChain = null;
     try {
-      // Every journaled transaction (sent, unknown, signed, or a legacy 'rejected') is looked up on
-      // chain by its hash first. Only a receipt that shows a revert is `failed`. A missing receipt
-      // proves nothing (a load-balanced or pruned node may lack it even for a mined transaction), so
-      // then the exchange is asked too, and without its record the answer is `pending` or `unknown`.
-      const chain = makeChain(network);
       const receipt = await chain.receipt(record.tx.hash);
       // viem maps the receipt's status 0x1 to 'success' and 0x0 to 'reverted'; a missing status is
       // null and any other value undefined. Only an explicit revert proves the transfer failed.
@@ -733,90 +813,157 @@ export function createTopupTools({
           reason: 'the transaction reverted on-chain; no USDT moved',
         };
       }
-      const success = receipt?.status === 'success';
-      let onChain;
       if (receipt) {
-        onChain = { mined: true, receiptVisible: true, success: success ? true : null, blockNumber };
+        onChain = {
+          mined: true,
+          receiptVisible: true,
+          success: receipt.status === 'success' ? true : null,
+          blockNumber,
+        };
       } else {
         // `mined: false` means only that this RPC node shows no receipt.
-        const txNonce = parseTransaction(record.tx.raw).nonce;
-        const seenByNode = Boolean(await chain.transaction(record.tx.hash));
-        onChain = { mined: false, receiptVisible: false, seenByNode, nonce: txNonce };
+        onChain = {
+          mined: false,
+          receiptVisible: false,
+          seenByNode: null,
+          nonce: parseTransaction(record.tx.raw).nonce,
+        };
+        onChain.seenByNode = Boolean(await chain.transaction(record.tx.hash));
       }
+    } catch (chainError) {
+      unreadable('rpc', chainError);
+    }
+    let deposit = null;
+    let exchangeRead = false;
+    try {
       const { venue, needed } = await venueFor(plan.exchange, {
         tool: 'topup_status',
         arguments: { planId },
       });
-      if (needed) return awaitingCredit(needed, { record, base, onChain });
-      const deposit = await fromExchange(plan.exchangeLabel, 'read its deposit records', () =>
+      if (needed) return awaitingCredit(needed, { record, base, onChain, unavailable });
+      deposit = await fromExchange(plan.exchangeLabel, 'read its deposit records', () =>
         venue.findDeposit(network, record.tx.hash, {
           since: Date.parse(plan.createdAt) - LOOKUP_MARGIN_MS,
         }),
       );
-      if (receipt) {
-        if (deposit) return { ...depositAnswer(deposit), ...base, onChain };
-        if (success) {
-          return {
-            status: 'pending',
-            ...base,
-            onChain,
-            exchange: `${plan.exchangeLabel} lists no deposit with this transaction hash yet`,
-          };
-        }
-        return {
-          status: 'unknown',
-          ...base,
-          onChain,
-          message:
-            `this RPC node returned a receipt for the transaction (block ${blockNumber ?? 'not given'}) ` +
-            'without a recognisable status, so fundkit cannot tell from it whether the transfer succeeded; ' +
-            `${plan.exchangeLabel} lists no deposit with this hash yet. Check the explorer link; fundkit ` +
-            'never sends it again.',
-        };
-      }
-      if (deposit) {
-        // The exchange lists this hash, so the transaction is on chain whatever this node shows.
-        return {
-          ...depositAnswer(deposit),
-          ...base,
-          onChain,
-          note: `this RPC node shows no receipt for the transaction, but ${plan.exchangeLabel} lists it`,
-        };
-      }
-      if (onChain.seenByNode) {
+      exchangeRead = true;
+    } catch (exchangeError) {
+      unreadable('exchange', exchangeError);
+    }
+    const label = plan.exchangeLabel;
+    const partial = () => (unavailable.length > 0 ? { unavailable } : {});
+    if (deposit) {
+      // The exchange lists this hash, so the transaction is on chain whatever this node shows.
+      return {
+        ...depositAnswer(deposit),
+        ...base,
+        onChain,
+        ...partial(),
+        ...(onChain?.receiptVisible
+          ? {}
+          : {
+              note: `${onChain ? 'this RPC node shows no receipt for the transaction' : 'the RPC node could not be read'}, but ${label} lists it`,
+            }),
+      };
+    }
+    if (!exchangeRead) {
+      // The exchange could not be read: what the chain shows, and that the credit is not verified.
+      return {
+        status: onChain && !onChain.receiptVisible && onChain.seenByNode ? 'pending' : 'unknown',
+        ...base,
+        onChain,
+        ...partial(),
+        message:
+          `${chainWords(onChain)}. The ${label} deposit record could not be read now, so the credit is not ` +
+          'verified; call topup_status again later. fundkit never sends this transaction again.',
+      };
+    }
+    if (!onChain) {
+      return {
+        status: 'unknown',
+        ...base,
+        onChain,
+        ...partial(),
+        message:
+          `the RPC node could not be read now, and ${label} lists no deposit with this hash yet. Check the ` +
+          'explorer link or call topup_status again later; fundkit never sends this transaction again.',
+      };
+    }
+    if (onChain.receiptVisible) {
+      if (onChain.success) {
         return {
           status: 'pending',
           ...base,
           onChain,
-          exchange: 'the transaction is not mined yet, so the exchange cannot list it',
+          exchange: `${label} lists no deposit with this transaction hash yet`,
         };
       }
-      const txNonce = onChain.nonce;
-      const usedNonces = await chain.confirmedNonce(plan.hotWallet);
       return {
         status: 'unknown',
         ...base,
-        onChain: { ...onChain, confirmedNonce: usedNonces },
+        onChain,
         message:
-          usedNonces > txNonce
-            ? `this RPC node shows no receipt and no transaction for this hash, and the hot wallet's nonce ` +
-              `${txNonce} has moved on (confirmed nonce ${usedNonces}); ${plan.exchangeLabel} lists no deposit ` +
-              'with this hash. Some RPC nodes lack receipts of mined transactions, so fundkit cannot tell ' +
-              'whether it was mined or replaced: check the explorer link. fundkit never sends it again.'
-            : `this RPC node shows no receipt and no transaction for this hash, and nonce ${txNonce} is still ` +
-              'unused: it may not have reached the network, or not yet this node. Check the explorer link; ' +
-              'fundkit never sends it again.',
-      };
-    } catch (statusError) {
-      // A failed read says nothing about the transaction: never "nothing sent" here.
-      const message = redact(errorText(statusError), credentials.values());
-      if (!isHold(statusError)) log(`status read failed: ${message}`);
-      return {
-        error: typeof statusError?.code === 'string' ? statusError.code : 'STATUS_UNAVAILABLE',
-        message: `${message}. The transaction's state could not be read now; try topup_status again.`,
-        ...base,
+          `this RPC node returned a receipt for the transaction (block ${onChain.blockNumber ?? 'not given'}) ` +
+          'without a recognisable status, so fundkit cannot tell from it whether the transfer succeeded; ' +
+          `${label} lists no deposit with this hash yet. Check the explorer link; fundkit never sends it again.`,
       };
     }
+    if (onChain.seenByNode) {
+      return {
+        status: 'pending',
+        ...base,
+        onChain,
+        exchange: 'the transaction is not mined yet, so the exchange cannot list it',
+      };
+    }
+    const txNonce = onChain.nonce;
+    let usedNonces = null;
+    try {
+      usedNonces = await chain.confirmedNonce(plan.hotWallet);
+    } catch (nonceError) {
+      unreadable('rpc', nonceError);
+    }
+    let message;
+    if (usedNonces === null) {
+      message =
+        "this RPC node shows no receipt and no transaction for this hash, and the wallet's nonce could not " +
+        `be read now; ${label} lists no deposit with this hash. Check the explorer link; fundkit never ` +
+        'sends it again.';
+    } else if (usedNonces > txNonce) {
+      message =
+        `this RPC node shows no receipt and no transaction for this hash, and the hot wallet's nonce ` +
+        `${txNonce} has moved on (confirmed nonce ${usedNonces}); ${label} lists no deposit ` +
+        'with this hash. Some RPC nodes lack receipts of mined transactions, so fundkit cannot tell ' +
+        'whether it was mined or replaced: check the explorer link. fundkit never sends it again.';
+    } else {
+      message =
+        `this RPC node shows no receipt and no transaction for this hash, and nonce ${txNonce} is still ` +
+        'unused: it may not have reached the network, or not yet this node. Check the explorer link; ' +
+        `fundkit never sends it again. If it never arrives: ${UNBLOCK}.`;
+    }
+    return {
+      status: 'unknown',
+      ...base,
+      onChain: { ...onChain, ...(usedNonces === null ? {} : { confirmedNonce: usedNonces }) },
+      ...partial(),
+      message,
+    };
+  }
+
+  /** What the chain showed for a journaled transaction, in words (`onChain` null: not readable). */
+  function chainWords(onChain) {
+    if (!onChain) return 'On chain: the RPC node could not be read now';
+    if (onChain.receiptVisible && onChain.success) {
+      return `On chain: mined in block ${onChain.blockNumber}, receipt status success (the USDT left the hot wallet)`;
+    }
+    if (onChain.receiptVisible) {
+      return `On chain: this RPC node returned a receipt (block ${onChain.blockNumber ?? 'not given'}) without a recognisable status`;
+    }
+    if (onChain.seenByNode) return "On chain: in the node's pool, not mined yet";
+    if (onChain.seenByNode === null) {
+      return 'On chain: this RPC node shows no receipt, and whether it knows the transaction could not be read';
+    }
+    return 'On chain: this RPC node shows no receipt and no transaction for this hash yet';
   }
 
   /** The id of another plan whose journal holds the same transaction and signed it earlier, or null. */
@@ -838,22 +985,14 @@ export function createTopupTools({
    * what the chain shows, with the hash and explorer link, and the credential request for the one
    * part still unverified, the exchange credit. Never "nothing sent": the transaction is journaled.
    */
-  function awaitingCredit(needed, { record, base, onChain }) {
+  function awaitingCredit(needed, { record, base, onChain, unavailable }) {
     const label = record.plan.exchangeLabel;
-    let seen;
-    if (onChain.receiptVisible && onChain.success) {
-      seen = `mined in block ${onChain.blockNumber}, receipt status success`;
-    } else if (onChain.receiptVisible) {
-      seen = `this RPC node returned a receipt (block ${onChain.blockNumber ?? 'not given'}) without a recognisable status`;
-    } else if (onChain.seenByNode) {
-      seen = "in the node's pool, not mined yet";
-    } else {
-      seen = 'this RPC node shows no receipt and no transaction for this hash yet';
-    }
+    const seen = chainWords(onChain).replace(/^On chain: /, '');
     return {
       ...needed,
       ...base,
       onChain,
+      ...(unavailable.length > 0 ? { unavailable } : {}),
       message:
         `The transfer's transaction ${record.tx.hash} is journaled (${record.state}); on chain: ${seen}. ` +
         `The ${label} credit is not verified yet: ${needed.message}.`,

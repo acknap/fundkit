@@ -10,7 +10,7 @@ import { NETWORKS } from '../src/networks.mjs';
 import { planHash } from '../src/plan.mjs';
 import { binanceDeposit, bybitDeposit, DEPOSIT_ADDRESS } from './fakes.mjs';
 import { body, deliverSecret, FAKE_KEYS, privateDir, TEST_KEY_ADDRESS } from './helpers.mjs';
-import { APPROVE, confirm, prepare, UNITS, world } from './world.mjs';
+import { APPROVE, confirm, prepare, signedTransfer, UNITS, world } from './world.mjs';
 
 test('prepare: a complete, hashed plan', async (t) => {
   const w = await world(t);
@@ -606,14 +606,13 @@ test('confirm: the journal turns signed while the card is open -> no signature, 
   const { planId } = answer.plan;
   const { journal } = session.app;
   const counter = countSignatures(session);
-  const otherHash = `0x${'cd'.repeat(32)}`;
+  // An intact signed transaction of this plan (review round 4: a record whose transaction cannot be
+  // decoded is damaged, see tests/damaged-journal.test.mjs); nonce 7 is never used on the chain.
+  const tx = await signedTransfer(answer.plan, { nonce: 7 });
+  const otherHash = tx.hash;
   w.answers.elicit = () => {
     const record = journal.load(planId);
-    journal.save({
-      ...record,
-      state: 'signed',
-      tx: { raw: '0x02', hash: otherHash, signedAt: new Date().toISOString() },
-    });
+    journal.save({ ...record, state: 'signed', tx });
     return APPROVE();
   };
   const result = await confirm(session, planId);

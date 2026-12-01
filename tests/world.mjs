@@ -6,6 +6,8 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { encodeFunctionData, erc20Abi, keccak256 } from 'viem';
+import { privateKeyToAccount } from 'viem/accounts';
 import { NETWORKS } from '../src/networks.mjs';
 import { installUsdt, startAnvil } from './anvil.mjs';
 import { fakeBinanceClient, fakeBybitClient } from './fakes.mjs';
@@ -35,15 +37,26 @@ export const APPROVE = () => ({ action: 'accept', content: { decision: 'approve'
  *   everything else (a load-balanced or pruned node that lacks the receipt and the transaction);
  * - 'receiptStatus': forwards eth_getTransactionReceipt and replaces the receipt's `status` with
  *   `proxy.receiptStatus` (undefined: the field is omitted). `proxy.rewritten` counts the rewrites.
+ * - 'down': answers every request with a JSON-RPC error -32603 (an RPC node that cannot be read).
+ * `proxy.onRequest(body)` (optional, async) runs before each request is handled, for example to
+ * move the test clock while a particular call is in flight.
  */
 async function faultyProxy(target, initialFault) {
-  const proxy = { fault: initialFault, url: null, close: null, receiptStatus: undefined, rewritten: 0 };
+  const proxy = {
+    fault: initialFault,
+    url: null,
+    close: null,
+    receiptStatus: undefined,
+    rewritten: 0,
+    onRequest: null,
+  };
   const server = http.createServer((req, res) => {
     let data = '';
     req.on('data', (chunk) => {
       data += chunk;
     });
     req.on('end', async () => {
+      if (proxy.onRequest) await proxy.onRequest(data);
       const { fault } = proxy;
       const isBroadcast = data.includes('eth_sendRawTransaction');
       if (fault === 'noReceipt' && /eth_getTransaction(Receipt|ByHash)/.test(data)) {
@@ -69,7 +82,7 @@ async function faultyProxy(target, initialFault) {
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32603, message: 'internal error' } }));
       };
-      if (isBroadcast && fault === 'swallow') return rpcError();
+      if (fault === 'down' || (isBroadcast && fault === 'swallow')) return rpcError();
       const upstream = await fetch(target, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -232,4 +245,29 @@ export async function prepare(session, args) {
 export async function confirm(session, planId, options = undefined) {
   const result = await session.call('topup_confirm', { planId }, options);
   return { result, answer: body(result) };
+}
+
+/**
+ * A transaction signed with the test key that is exactly `plan`'s transfer (what fundkit's signer
+ * would produce), as the journal stores it: {raw, hash, signedAt}. For tests that write journal
+ * records by hand; nothing is broadcast.
+ */
+export async function signedTransfer(plan, { nonce = 0 } = {}) {
+  const network = NETWORKS[plan.network.key];
+  const raw = await privateKeyToAccount(TEST_KEY).signTransaction({
+    chainId: network.chainId,
+    type: 'eip1559',
+    nonce,
+    to: network.usdt,
+    value: 0n,
+    gas: 100_000n,
+    maxFeePerGas: 2_000_000_000n,
+    maxPriorityFeePerGas: 1_000_000_000n,
+    data: encodeFunctionData({
+      abi: erc20Abi,
+      functionName: 'transfer',
+      args: [plan.depositAddress.address, BigInt(plan.amountUnits)],
+    }),
+  });
+  return { raw, hash: keccak256(raw), signedAt: new Date().toISOString() };
 }

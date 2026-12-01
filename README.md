@@ -41,7 +41,8 @@ network fee); no spending limits; nothing is ever sent without your approval on 
 fails) is reported in plain words, and nothing is sent (`GAS_ESTIMATE_FAILED`, `nothingSent: true`). A refusal
 at or after the broadcast attempt (for example, the node answers that the wallet has too little BNB/ETH) is
 reported as `status: "unknown"` with the transaction hash and the node's own words ("the node answered: …");
-the plan is never re-signed or re-sent.
+the plan is never re-signed or re-sent. Until that transaction's nonce is used on chain, later plans from the
+same wallet on that chain hold `EARLIER_TRANSFER_UNRESOLVED`; see **Unblocking a held wallet** below.
 
 ## Networks
 
@@ -94,7 +95,16 @@ the Doppler Service Token, because the signer reads the hot-wallet key from Dopp
 
 Only the signer process ever fetches `HOT_WALLET_PRIVATE_KEY`; nobody is ever asked to paste it. If a wallet
 private key or seed phrase is pasted into a private card anyway (an exchange-key card or the Doppler Service
-Token card), only the intake process reads it: it checks the raw bytes before turning them into text, refuses
+Token card), only the intake process reads it: it checks the raw bytes before turning them into text and
+refuses any value that **contains** wallet-key material anywhere, whatever wraps it (quotes, `0x`,
+`HOT_WALLET_PRIVATE_KEY=…`, JSON, a trailing comma, spaces, newlines, other text around it): a run of 64 or more
+contiguous hex digits (a private key, any letter case), 12 or more consecutive words of letters separated by
+anything but letters and digits (a seed phrase of 12, 15, 18, 21 or 24 words, any letter case), an extended
+private key (`xprv…`) or a PEM private key block. Exchange keys never match these: Binance's documented HMAC
+key and secret are 64 letters and digits of mixed case, not hex
+([example](https://github.com/binance/binance-spot-api-docs/blob/master/rest-api.md#signed-endpoint-examples-for-post-apiv3order));
+Bybit's docs give no format (their placeholder is 18 characters), and its keys are one word of letters and
+digits. A Binance Ed25519/RSA or Bybit RSA private key (PEM) cannot be entered on a card. The intake refuses
 the value, overwrites its buffer with zeros and answers the MCP process with a refusal code and a fixed reason,
 never with any of the bytes. The value never reaches the MCP process, a result, a log line or an error. A file
 whose content is not the card's kind of value (a wallet secret, a non-token on the token card, anything that is
@@ -134,7 +144,13 @@ hash, its record decides (`pending`/`credited`/`held`/`failed`), whether or not 
 record yet: `pending`; with a receipt without a recognisable status and no record: `unknown`, pointing to the
 explorer link. With no receipt and no record: `pending` while the node still has the transaction,
 otherwise `unknown`, saying that this RPC node shows no receipt and whether the hot wallet's nonce has moved on,
-so the owner checks the explorer link. fundkit never infers `failed` or "moved no USDT" from the nonce.
+so the owner checks the explorer link. fundkit never infers `failed` or "moved no USDT" from the nonce. The RPC
+node and the exchange are read independently: when one of them cannot be read, the answer still carries the
+hash, the explorer link and what the other gave, and `unavailable` names the part that failed (`rpc` or
+`exchange`) with its error code and message. Its status is the most specific one what was read supports: the
+exchange's record if it lists the hash; `unknown` (with `onChain.success: true` when the receipt was read) when
+the exchange could not be read; `unknown` when the RPC node could not be read and the exchange lists nothing
+yet. It is never `failed` without a reverted receipt.
 
 **The card** stays open until the plan expires (not the MCP SDK's 60-second default). A card that gets no
 answer by then, or that the client fails to show, is `CARD_NO_ANSWER`: nothing sent, and the plan stays
@@ -160,10 +176,49 @@ reported credit is a transfer of its own: if two journal records hold the same t
 to commit `7fdef90` could write), `topup_status` reports its status for the plan that signed it first and
 `unknown` (`sharedWith`) for the other.
 
-**A damaged journal record** (it fails its hash check, or changed while the card was open) is `PLAN_CORRUPT`:
-fundkit signs and sends nothing more for it. If the record holds a transaction, or a state at or after signing,
-the answer never says that nothing was sent: it gives the hash as the damaged record has it (`txHashSource`),
-the explorer link and `status: "unknown"`.
+**A damaged journal record** is `PLAN_CORRUPT` with `status: "unknown"`: fundkit trusts a journal record only
+when it is intact, and treats every other one as possibly sent. Intact means: the file is readable JSON of
+version 1, its plan passes its hash check and names its own plan id, a known network, a hot wallet, a deposit
+address, an amount and an expiry, and its state is known; for `prepared` and `refused` it holds no transaction
+(and `refused` its refusal); for a state at or after signing (`signed`, `broadcast`, `unknown`, `rejected`) it
+holds a signed transaction that decodes, hashes to the journaled hash, was signed by the plan's hot wallet on
+the plan's chain and is exactly the plan's transfer. Only an intact `prepared` or `refused` record is ever
+answered "nothing sent". Any other record (an empty, truncated or unreadable file, a missing `tx` or `state`, an
+unknown state, a failed check, a record that changed while the card was open) is never signed or sent again,
+and `topup_confirm` and `topup_status` answer it with `status: "unknown"`, the reason (`damage`), and whatever
+can be recovered from it: the transaction hash (`txHashSource` says it comes from a damaged record; when the
+signed transaction decodes, its own hash), the explorer link, the nonce, the wallet and the network. Such a
+record also holds new signatures: on its wallet and chain, or, when they cannot be read from it, on every chain
+of that wallet or every wallet and chain. The hold ends by itself once its nonce is used on chain or its hash
+shows a receipt from the wallet; otherwise see **Unblocking a held wallet**.
+
+**Unblocking a held wallet.** fundkit never re-sends, re-signs or replaces a journaled transaction, so a
+transaction that was signed but never mined (for example the node refused it because the wallet had too little
+BNB/ETH for the fee) keeps its nonce unused, and every later plan from that wallet on that chain holds
+`EARLIER_TRANSFER_UNRESOLVED` (`blockingPlan` names the plan, hash, nonce and explorer link) until that nonce is
+used on chain. To unblock it, the owner:
+
+1. Calls `topup_status` for the blocking plan and opens its explorer link. If the transaction is mined, the hold
+   has already ended: call `topup_confirm` for the held plan again (or prepare a new one).
+2. Adds BNB (BSC) or ETH (Arbitrum) to the hot wallet if the fee was the problem.
+3. Uses the nonce, in one of two ways:
+   - **Send the approved transfer itself.** The signed transaction the owner approved is in the journal file
+     `$FUNDKIT_STATE_DIR/plans/<planId>.json`, field `tx.raw` (read the file; fundkit has no tool that sends
+     it). Check first that the exchange still shows the plan's deposit address for that network. Then submit
+     exactly that raw transaction, for example with `cast publish --rpc-url <the chain's RPC URL> <tx.raw>`
+     (Foundry) or a block explorer's "broadcast transaction" page. It sends the planned amount to the planned
+     address with the journaled nonce and hash, so `topup_status` of that plan then follows it to the credit.
+   - **Cancel it.** In the owner's wallet app, send any transaction from the hot wallet with that nonce (for
+     example 0 BNB/ETH to the wallet itself, with the nonce set by hand). The approved transfer can then never
+     be mined; `topup_status` of the old plan stays `unknown` (the nonce has moved on).
+4. Calls `topup_confirm` for the held plan again before it expires, or prepares a new plan.
+
+A hold caused by a **damaged** record (`blockingPlan.damaged: true`) ends by itself in the same way when the
+record still holds a decodable transaction (its nonce) or a hash (once it shows a receipt from the wallet). If
+it holds neither, fundkit cannot tell when it is resolved: after checking on the explorer that the wallet has no
+pending transaction left (its pending and latest nonce are equal) and that the plan's transfer either happened
+or not, move the file `$FUNDKIT_STATE_DIR/plans/<planId>.json` out of the `plans` directory (keep it, for
+example in `$FUNDKIT_STATE_DIR/quarantine/`). fundkit itself never deletes or rewrites a damaged record.
 
 **Exchange deposit status mapping.** Binance (`sapi/v1/capital/deposit/hisrec`, [docs](https://developers.binance.com/docs/wallet/capital/deposite-history)):
 `0` pending, `1` and `6` credited, `2` failed, `7` (Wrong Deposit) and `8` (Waiting User confirm) held; any
@@ -183,9 +238,9 @@ hash itself (case-insensitive, with or without `0x`).
 
 ### Hold and refusal codes
 
-Every hold says that nothing was sent (`nothingSent: true`) and gives a plain reason. A `topup_status` read
-error (for example `RPC_UNAVAILABLE`), its `CREDENTIALS_NEEDED` for a journaled transaction, and `PLAN_CORRUPT`
-for a record holding a transaction carry the hash and never say that nothing was sent.
+Every hold says that nothing was sent (`nothingSent: true`) and gives a plain reason. `topup_status` for a
+journaled transaction (including its `CREDENTIALS_NEEDED` and its `unavailable` read errors) and `PLAN_CORRUPT`
+carry the hash when it can be recovered and never say that nothing was sent.
 
 | Code | Meaning |
 | --- | --- |
@@ -194,23 +249,22 @@ for a record holding a transaction carry the hash and never say that nothing was
 | `AMOUNT_TOO_PRECISE` | more decimal places than the token has (18 on BSC, 6 on Arbitrum) |
 | `NETWORK_UNSUPPORTED` | the named network is not `bsc` or `arbitrum` |
 | `DEPOSIT_DISABLED` | the named network's USDT deposit is disabled or busy on the account |
-| `NO_NETWORK_ENABLED` | USDT deposits are disabled on every supported network (names each) |
+| `NO_NETWORK_ENABLED` | without a named network: no supported network is usable on the account (each is named with why: not listed, disabled or busy). A network the account does not list is skipped like a disabled one; a read failure or malformed data still holds |
 | `NETWORK_NOT_LISTED`, `AMBIGUOUS_ROWS`, `BAD_RESPONSE`, `WRONG_CHAIN`, `WRONG_COIN` | the exchange's answer is missing, ambiguous or for something else (Binance's deposit address list row must name the address space `ETH`, which Binance documents for every EVM network) |
 | `CONTRACT_MISMATCH` | the exchange's USDT contract for the network is not the table's |
 | `MEMO_REQUIRED`, `MEMO_FLAG_UNREADABLE` | the exchange requires a memo/tag on that network (Binance: the network row's `withdrawTag` is `true`, or the address row has a `tag`; Bybit: `tagDeposit` is set), or Binance's `withdrawTag` is not `true`/`false` |
 | `READS_DISAGREE` | the two deposit address reads disagree |
 | `ADDRESS_INVALID`, `ADDRESS_CHECKSUM`, `ADDRESS_ZERO`, `ADDRESS_IS_CONTRACT`, `ADDRESS_IS_HOT_WALLET` | the deposit address is not a usable EVM recipient |
-| `DEPOSIT_MINIMUM_UNREADABLE` | the exchange publishes a minimum that is not an exact decimal |
+| `DEPOSIT_MINIMUM_UNREADABLE` | the exchange publishes a minimum that is not a decimal string (a JSON number, which may have lost digits when the response was parsed, an exponent form, anything else); fundkit never converts it |
 | `BELOW_DEPOSIT_MINIMUM` | the amount is below the exchange's published deposit minimum (compared exactly, at any number of decimal places) |
-| `BELOW_DEPOSIT_DUST`, `DEPOSIT_DUST_UNREADABLE` | Binance publishes no `depositMin` but a `depositDust` on the network row: the amount is at or below it, or it is not an exact decimal. `depositDust` has no documented meaning, so it is never shown as the minimum; the plan and the card show it as the dust threshold |
+| `BELOW_DEPOSIT_DUST`, `DEPOSIT_DUST_UNREADABLE` | Binance publishes no `depositMin` but a `depositDust` on the network row: the amount is at or below it, or it is not a decimal string (a JSON number included). `depositDust` has no documented meaning, so it is never shown as the minimum; the plan and the card show it as the dust threshold |
 | `KEY_CANNOT_READ`, `KEY_NOT_MAIN_ACCOUNT`, `EXCHANGE_ERROR` | the exchange key cannot do the reads, or the exchange call failed |
 | `CREDENTIALS_NEEDED` | the exchange has no API credentials in this session (with `choiceStep`) |
 | `HOT_WALLET_LOCKED` | no Doppler session, or the signer is not running |
 | `RPC_UNAVAILABLE`, `RPC_WRONG_CHAIN` | the chain could not be read, or the RPC serves another chain |
 | `DECIMALS_MISMATCH` | the token's on-chain decimals differ from the table |
 | `INSUFFICIENT_BALANCE` | the amount is above the hot wallet's on-chain USDT balance |
-| `PLAN_UNKNOWN`, `PLAN_CORRUPT`, `PLAN_EXPIRED`, `PLAN_NOT_SENT` | no such plan, a journal entry failing its hash (or changing while the card was open; with a transaction: its hash and `status: "unknown"`, see **A damaged journal record**), an expired plan, a status query for a plan never sent (with its `state`) |
-| `PLAN_STATE_UNKNOWN` | the plan's journal record is in a state fundkit does not sign from; nothing sent |
+| `PLAN_UNKNOWN`, `PLAN_CORRUPT`, `PLAN_EXPIRED`, `PLAN_NOT_SENT` | no such plan; a journal record that is not intact (`status: "unknown"`, possibly sent, with what can be recovered; see **A damaged journal record**); an expired plan (also checked immediately before signing, after every read, wait and estimate); a status query for an intact plan never signed (with its `state`) |
 | `CARD_DECLINED` | the owner declined or dismissed the card (final for the plan) |
 | `CARD_NO_ANSWER` | the card got no answer before the plan expired, or the client could not show it (transport error); not a decline: the plan stays confirmable until it expires |
 | `ELICITATION_UNSUPPORTED` | the MCP client cannot show the card |
@@ -218,7 +272,7 @@ for a record holding a transaction carry the hash and never say that nothing was
 | `HOT_WALLET_CHANGED` | the signer's address is not the plan's hot wallet (final) |
 | `CONFIRM_IN_PROGRESS` | another confirm of the same plan is running |
 | `WALLET_BUSY` | another confirm held the hot wallet's lock on that chain for 30 s; nothing signed, the plan stays confirmable |
-| `EARLIER_TRANSFER_UNRESOLVED` | another plan's journaled transaction from the same wallet on the same chain has a nonce the chain has not used yet (`blockingPlan`: its plan id, hash, nonce, state, explorer link); nothing signed, the plan stays confirmable |
+| `EARLIER_TRANSFER_UNRESOLVED` | another plan's journaled transaction from the same wallet on the same chain has a nonce the chain has not used yet, or a damaged journal record may hold one (`blockingPlan`: its plan id, hash, nonce, state, explorer link; `damaged`, `damage` and `holds` for a damaged record); nothing signed, the plan stays confirmable; `unblock` points to **Unblocking a held wallet** |
 | `DUPLICATE_TRANSACTION` | the signed transaction is already journaled for another plan; not journaled or sent |
 | `GAS_ESTIMATE_FAILED` | not sent: the fee estimate failed before the broadcast attempt (e.g. too little BNB/ETH for the network fee), said in plain words. A refusal at or after the broadcast attempt is not a hold: it is `status: "unknown"` with the hash and the node's own words (see **Gas**) |
 | `SIGNED_TX_MISMATCH`, `UNEXPECTED_ERROR` | an internal check failed; nothing sent |
