@@ -9,7 +9,7 @@
 //          journaled transaction on the same wallet and chain has a nonce the chain has not used.
 // status   reads the receipt and the exchange's deposit record matched by transaction hash.
 
-import { parseTransaction, decodeFunctionData, erc20Abi } from 'viem';
+import { parseTransaction, decodeFunctionData, erc20Abi, keccak256 } from 'viem';
 import { compareDecimal, formatUnits, parseAmount } from '../amount.mjs';
 import { askApproval } from '../card.mjs';
 import { errorText, isInsufficientFunds, nodeText } from '../chain.mjs';
@@ -645,7 +645,7 @@ export function createTopupTools({
       gas: (gas * 12n) / 10n,
       ...fees,
     });
-    checkSigned(signed.raw, plan, network);
+    checkSigned(signed, plan, network);
     // And once more before the signed transaction is journaled: if the plan expired while it was
     // being signed, the signature is dropped (never journaled, never broadcast).
     if (isExpired(plan, now())) {
@@ -683,8 +683,21 @@ export function createTopupTools({
     log(`plan ${planId} signed: ${signed.hash}`);
     let outcome;
     try {
-      await chain.broadcast(signed.raw);
-      outcome = { state: 'broadcast', broadcastAt: new Date().toISOString() };
+      const acknowledged = await chain.broadcast(signed.raw);
+      // Accepted only when the node answers with this transaction's own hash (computed here from
+      // the signed bytes); any other answer (null, none, another hash, not a string) is unknown.
+      if (typeof acknowledged === 'string' && acknowledged.toLowerCase() === signed.hash.toLowerCase()) {
+        outcome = { state: 'broadcast', broadcastAt: new Date().toISOString() };
+      } else {
+        const said = acknowledged === undefined ? 'no result' : JSON.stringify(acknowledged);
+        outcome = {
+          state: 'unknown',
+          failure: {
+            code: 'BROADCAST_UNACKNOWLEDGED',
+            message: `the node acknowledged the broadcast with ${said} instead of the transaction hash ${signed.hash}`,
+          },
+        };
+      }
     } catch (broadcastError) {
       // Any error answer or failure of eth_sendRawTransaction: the node may still have taken the
       // transaction (or relayed it), so the outcome is unknown, never "not sent".
@@ -752,8 +765,15 @@ export function createTopupTools({
     return hold(code, `Not sent: ${what} (${errorText(error)}).`);
   }
 
-  /** Defense in depth: the signed transaction is exactly the plan's transfer. */
-  function checkSigned(raw, plan, network) {
+  /** Defense in depth: the signed transaction is exactly the plan's transfer, and its hash is its own. */
+  function checkSigned(signed, plan, network) {
+    const { raw } = signed;
+    if (typeof signed.hash !== 'string' || signed.hash.toLowerCase() !== keccak256(raw).toLowerCase()) {
+      throw hold(
+        'SIGNED_TX_MISMATCH',
+        `the signer's transaction hash is not the hash of its signed transaction. ${NOTHING_SENT}`,
+      );
+    }
     const tx = parseTransaction(raw);
     const call = decodeFunctionData({ abi: erc20Abi, data: tx.data });
     const ok =

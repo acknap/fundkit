@@ -38,6 +38,9 @@ export const APPROVE = () => ({ action: 'accept', content: { decision: 'approve'
  * - 'receiptStatus': forwards eth_getTransactionReceipt and replaces the receipt's `status` with
  *   `proxy.receiptStatus` (undefined: the field is omitted). `proxy.rewritten` counts the rewrites.
  * - 'down': answers every request with a JSON-RPC error -32603 (an RPC node that cannot be read).
+ * - 'ack': forwards eth_sendRawTransaction (the node takes the transaction), then answers it with
+ *   `proxy.ack(hash)` as the JSON-RPC result, where `hash` is the node's own answer (the function's
+ *   return value `undefined` omits the `result` field).
  * `proxy.onRequest(body)` (optional, async) runs before each request is handled, for example to
  * move the test clock while a particular call is in flight.
  */
@@ -49,6 +52,7 @@ async function faultyProxy(target, initialFault) {
     receiptStatus: undefined,
     rewritten: 0,
     onRequest: null,
+    ack: (hash) => hash,
   };
   const server = http.createServer((req, res) => {
     let data = '';
@@ -105,6 +109,15 @@ async function faultyProxy(target, initialFault) {
         return undefined;
       }
       if (isBroadcast && fault === 'error') return rpcError();
+      if (isBroadcast && fault === 'ack') {
+        const answer = JSON.parse(text);
+        const result = proxy.ack(answer.result);
+        const rewritten = { jsonrpc: '2.0', id: answer.id };
+        if (result !== undefined) rewritten.result = result;
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(rewritten));
+        return undefined;
+      }
       res.writeHead(upstream.status, { 'content-type': 'application/json' });
       res.end(text);
       return undefined;
