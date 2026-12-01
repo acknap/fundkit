@@ -854,14 +854,9 @@ export function createTopupTools({
       // null and any other value undefined. Only an explicit revert proves the transfer failed.
       const blockNumber = receipt?.blockNumber?.toString() ?? null;
       if (receipt && receipt.status === 'reverted') {
-        return {
-          status: 'failed',
-          ...base,
-          onChain: { mined: true, success: false, blockNumber },
-          reason: 'the transaction reverted on-chain; no USDT moved',
-        };
-      }
-      if (receipt) {
+        // A revert is decided only together with the exchange's record (below).
+        onChain = { mined: true, receiptVisible: true, success: false, reverted: true, blockNumber };
+      } else if (receipt) {
         onChain = {
           mined: true,
           receiptVisible: true,
@@ -900,10 +895,11 @@ export function createTopupTools({
     }
     const label = plan.exchangeLabel;
     const partial = () => (unavailable.length > 0 ? { unavailable } : {});
+    if (onChain?.reverted) return revertedAnswer({ base, onChain, deposit, exchangeRead, partial, label });
     if (deposit) {
       // The exchange lists this hash, so the transaction is on chain whatever this node shows.
       return {
-        ...depositAnswer(deposit),
+        ...depositAnswer(deposit, onChain, label),
         ...base,
         onChain,
         ...partial(),
@@ -998,9 +994,55 @@ export function createTopupTools({
     };
   }
 
+  /**
+   * topup_status when this RPC node's receipt says the transaction reverted. `failed` ("no USDT
+   * moved") only when the exchange was read and lists no deposit with the hash; a deposit record
+   * there contradicts the receipt (unknown, both shown); an unreadable exchange leaves it unknown.
+   */
+  function revertedAnswer({ base, onChain, deposit, exchangeRead, partial, label }) {
+    const receiptWords = `this RPC node's receipt says the transaction reverted on-chain (block ${onChain.blockNumber ?? 'not given'})`;
+    if (deposit) {
+      return {
+        status: 'unknown',
+        ...base,
+        onChain,
+        exchangeRecord: depositRecord(deposit),
+        ...partial(),
+        message:
+          `${receiptWords}, but ${label} lists a deposit with this hash as ${deposit.status} ` +
+          `("${deposit.exchangeStatus.text}"). The two contradict each other, so fundkit cannot tell whether ` +
+          `USDT moved: check the explorer link and the ${label} deposit history. fundkit never sends this ` +
+          'transaction again.',
+      };
+    }
+    if (!exchangeRead) {
+      return {
+        status: 'unknown',
+        ...base,
+        onChain,
+        ...partial(),
+        message:
+          `${receiptWords}, so the transfer should have moved no USDT, but the ${label} deposit record could ` +
+          'not be read now to confirm that nothing was credited; call topup_status again later. fundkit never ' +
+          'sends this transaction again.',
+      };
+    }
+    return {
+      status: 'failed',
+      ...base,
+      onChain,
+      exchange: `${label} lists no deposit with this transaction hash`,
+      ...partial(),
+      reason: 'the transaction reverted on-chain; no USDT moved',
+    };
+  }
+
   /** What the chain showed for a journaled transaction, in words (`onChain` null: not readable). */
   function chainWords(onChain) {
     if (!onChain) return 'On chain: the RPC node could not be read now';
+    if (onChain.reverted) {
+      return `On chain: mined in block ${onChain.blockNumber ?? 'not given'}, receipt status reverted (the transfer failed on-chain)`;
+    }
     if (onChain.receiptVisible && onChain.success) {
       return `On chain: mined in block ${onChain.blockNumber}, receipt status success (the USDT left the hot wallet)`;
     }
@@ -1058,12 +1100,42 @@ export function createTopupTools({
     };
   }
 
-  /** The exchange's deposit record as a status answer. */
-  function depositAnswer(deposit) {
+  /** The exchange's deposit record: status, amount (or why it is unavailable) and own status text. */
+  function depositRecord(deposit) {
     return {
       status: deposit.status,
-      ...(deposit.status === 'credited' ? { amount: deposit.amount } : { depositAmount: deposit.amount }),
+      amount: deposit.amount,
+      ...(deposit.amountUnavailable ? { amountUnavailable: deposit.amountUnavailable } : {}),
       exchangeStatus: deposit.exchangeStatus,
+    };
+  }
+
+  /**
+   * The exchange's deposit record as a status answer. An exchange-side failure (the exchange
+   * rejected or rolled back the deposit) is `held` with the exchange's own text and a plain note:
+   * `failed` is kept for a receipt that explicitly reverted (revertedAnswer).
+   */
+  function depositAnswer(deposit, onChain, label) {
+    const amount = deposit.amountUnavailable ? { amountUnavailable: deposit.amountUnavailable } : {};
+    const amounts =
+      deposit.status === 'credited'
+        ? { amount: deposit.amount, ...amount }
+        : { depositAmount: deposit.amount, ...amount };
+    if (deposit.status !== 'failed') {
+      return { status: deposit.status, ...amounts, exchangeStatus: deposit.exchangeStatus };
+    }
+    const said = `${label} reports this deposit as "${deposit.exchangeStatus.text}": ${label} rejected or rolled back the credit`;
+    return {
+      status: 'held',
+      ...amounts,
+      exchangeStatus: deposit.exchangeStatus,
+      exchangeRejected: true,
+      exchangeNote:
+        onChain?.receiptVisible && onChain.success
+          ? `The transfer's receipt shows success, so the USDT left the hot wallet on-chain, but ${said}. ` +
+            `The USDT is not credited to the account; contact ${label} support with the transaction hash.`
+          : `${said}. This RPC node shows no successful receipt for the transaction, so check the explorer link ` +
+            `to see whether the USDT left the hot wallet; if it did, contact ${label} support with the transaction hash.`,
     };
   }
 
