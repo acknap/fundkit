@@ -7,7 +7,8 @@ self-custody EVM hot wallet: you ask the assistant, fundkit reads the deposit ad
 account, shows you one confirmation card, sends the on-chain transfer only after you approve it, and reports
 when the exchange credits it.
 
-- **Phase A (this release, slice 1):** hot wallet → Binance and Bybit, USDT on BNB Smart Chain and Arbitrum One.
+- **Phase A (this release, slices 1 and 2):** hot wallet → Binance, Bybit, OKX, Gate, Bitget, KuCoin, MEXC and
+  WhiteBIT, USDT on BNB Smart Chain and Arbitrum One (OKX: Arbitrum One only).
 - **Phase B (planned):** exchange withdrawals (exchange → wallet → exchange).
 
 ## Support
@@ -22,17 +23,19 @@ Status per exchange and network. "supported": works in this release; "planned": 
 | Bybit | BSC (BEP20) | supported | planned |
 | Bybit | Arbitrum One | supported | planned |
 | OKX | BSC (BEP20) | no | no |
-| OKX | Arbitrum One | planned | planned |
-| Gate | BSC (BEP20) | planned | planned |
-| Gate | Arbitrum One | planned | planned |
-| Bitget | BSC (BEP20) | planned | planned |
-| Bitget | Arbitrum One | planned | planned |
-| KuCoin | BSC (BEP20) | planned | planned |
-| KuCoin | Arbitrum One | planned | planned |
-| MEXC | BSC (BEP20) | planned | planned |
-| MEXC | Arbitrum One | planned | planned |
-| WhiteBIT | BSC (BEP20) | planned | planned |
-| WhiteBIT | Arbitrum One | planned | planned |
+| OKX | Arbitrum One | supported | planned |
+| Gate | BSC (BEP20) | supported | planned |
+| Gate | Arbitrum One | supported | planned |
+| Bitget | BSC (BEP20) | supported | planned |
+| Bitget | Arbitrum One | supported | planned |
+| KuCoin | BSC (BEP20) | supported | planned |
+| KuCoin | Arbitrum One | supported | planned |
+| MEXC | BSC (BEP20) | supported | planned |
+| MEXC | Arbitrum One | supported | planned |
+| WhiteBIT | BSC (BEP20) | supported | planned |
+| WhiteBIT | Arbitrum One | supported | planned |
+
+Bitget and KuCoin: Classic accounts only (not the unified/UTA modes). No sub-accounts.
 
 Only USDT. No TRON, TON or Solana; no gas management (the hot wallet must hold some BNB or ETH for the
 network fee); no spending limits; nothing is ever sent without your approval on the card.
@@ -54,8 +57,11 @@ destination account (a live read). You may name one (`bsc` or `arbitrum`).
 | 1 | `bsc` | 56 | `0x55d398326f99059fF775485246999027B3197955` | 18 | `https://bsc-dataseed.bnbchain.org` (`FUNDKIT_RPC_BSC`) |
 | 2 | `arbitrum` | 42161 | `0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9` | 6 | `https://arb1.arbitrum.io/rpc` (`FUNDKIT_RPC_ARBITRUM`) |
 
-Exchange network ids (ccxt 4.5.95): Binance `BSC` / `ARBITRUM`, Bybit `BSC` / `ARBI`. Before every send fundkit
-reads the token's `decimals()` on-chain and holds if it differs from this table.
+Exchange network ids (BSC / Arbitrum One): Binance `BSC` / `ARBITRUM`, Bybit `BSC` / `ARBI` (ccxt 4.5.95); OKX
+none / `USDT-Arbitrum One` (OKX lists no USDT on BSC, so the default choice is Arbitrum One); Gate `BSC` /
+`ARBEVM`; Bitget `BEP20` / `ArbitrumOne`; KuCoin `bsc` / `arbitrum`; MEXC `netWork` `BSC` / `ARB` (the address row
+is matched by the network name of that currency-config row); WhiteBIT `BEP20` / `ARBITRUM`. Before every send
+fundkit reads the token's `decimals()` on-chain and holds if it differs from this table.
 
 ## Install
 
@@ -79,25 +85,36 @@ One Doppler config holds:
 | --- | --- | --- |
 | `BINANCE_APIKEY`, `BINANCE_SECRET` | Binance API key with reading enabled (deposit address, deposit history) | the intake process, which hands accepted values to the MCP process |
 | `BYBIT_APIKEY`, `BYBIT_SECRET` | Bybit **main-account** API key (Bybit gives deposit addresses only to main-account keys) | the intake process, which hands accepted values to the MCP process |
+| `OKX_APIKEY`, `OKX_SECRET`, `OKX_PASSWORD` | OKX API key with the **Read** permission, and its API passphrase | the intake process, which hands accepted values to the MCP process |
+| `GATE_APIKEY`, `GATE_SECRET` | Gate API v4 key with **Wallet** read permission | the intake process, which hands accepted values to the MCP process |
+| `BITGET_APIKEY`, `BITGET_SECRET`, `BITGET_PASSWORD` | Bitget (Classic account) API key with read-only permission, and its API passphrase | the intake process, which hands accepted values to the MCP process |
+| `KUCOIN_APIKEY`, `KUCOIN_SECRET`, `KUCOIN_PASSWORD` | KuCoin (Classic account) API key with the **General** permission, and its API passphrase | the intake process, which hands accepted values to the MCP process |
+| `MEXC_APIKEY`, `MEXC_SECRET` | MEXC API key with **SPOT_WITHDRAW_READ** (MEXC requires this read permission for the deposit address and deposit history reads; it does not allow withdrawals) | the intake process, which hands accepted values to the MCP process |
+| `WHITEBIT_APIKEY`, `WHITEBIT_SECRET` | WhiteBIT API key with `/api/v4/main-account/address` and `/api/v4/main-account/history` enabled | the intake process, which hands accepted values to the MCP process |
 | `WALLET_PRIVATE_KEY` | the hot wallet's EVM private key (64 hex characters, with or without `0x`) | only the signer process |
 | `WALLET_EVM_ADDRESS` | optional: the hot wallet's `0x` address. When the config holds the name (even with an empty or whitespace-only value, or one that is not a string), the signer checks it against the address derived from `WALLET_PRIVATE_KEY` (letter case ignored) and signs nothing while they differ (`WALLET_ADDRESS_MISMATCH`) | only the signer process |
 
-The exchange keys need read access only and are IP-bound to the server. fundkit asks for a read-only
+The exchange keys need read access only and are IP-bound to the server. The API passphrase of OKX, Bitget and
+KuCoin (`<EXCHANGE>_PASSWORD`, ccxt's `password`) is handled exactly like the key and the secret: from the same
+Doppler config, or one more private card in a manual entry; kept in memory for the session only, checked by the
+same wallet-secret refusal, redacted from every log line and error, and never part of a result or message. When
+a key lacks a permission, `topup_prepare` holds `KEY_CANNOT_READ` naming the permission in plain words. fundkit asks for a read-only
 **Doppler Service Token** (`dp.st.…`) through a private card (T3 Code `request_secret` with file delivery): the
 value never reaches the chat, an MCP message, argv, the environment or a log. A short-lived **intake** process,
 started for each delivered file, reads it once, checks it and deletes it only when it holds the card's kind of
 value; the MCP process never opens a card's file. The exchange keys are downloaded from Doppler by an intake
 process too (given the token over stdin, on connect and on every later read): it requests only the exchange
-names, and of those only the pair of an exchange a request needs, whichever exchanges were named when Doppler
+names, and of those only the names of an exchange a request needs, whichever exchanges were named when Doppler
 was connected (so a session connected for Binance reads `BYBIT_APIKEY`, `BYBIT_SECRET` for a Bybit plan; the
-Doppler option and the token card name all four names). It checks each value with the same checks as an exchange-key card (below) and answers the MCP process with
+Doppler option and the token card name every exchange secret above). It checks each value with the same checks as an exchange-key card (below) and answers the MCP process with
 the accepted values or a refusal (`DOPPLER_VALUE_REFUSED`, naming the secret and why, never its value), so a
 wallet key stored in Doppler under an exchange name never reaches the MCP process. The MCP process starts a separate **signer** process,
 hands it the token over stdin, and the signer alone requests `WALLET_PRIVATE_KEY` (with `WALLET_EVM_ADDRESS`). The MCP process never
 holds the key; tools only show the wallet address. When the MCP client goes away (stdin reaches end-of-file),
 fundkit stops the signer, forgets the credentials and exits.
 
-Instead of Doppler, the exchange keys can be entered manually, one private card per value. Sending still needs
+Instead of Doppler, the exchange keys can be entered manually, one private card per value (API key, API secret,
+and the API passphrase for OKX, Bitget and KuCoin). Sending still needs
 the Doppler Service Token, because the signer reads the hot-wallet key from Doppler.
 
 Only the signer process ever fetches `WALLET_PRIVATE_KEY`; nobody is ever asked to paste it. If a wallet
@@ -113,7 +130,7 @@ dashes) is not recognised, so never paste one. Exchange keys never match these: 
 and secret are 64 letters and digits of mixed case, not hex
 ([example](https://github.com/binance/binance-spot-api-docs/blob/master/rest-api.md#signed-endpoint-examples-for-post-apiv3order));
 Bybit's docs give no format (their placeholder is 18 characters), and its keys are one word of letters and
-digits. A Binance Ed25519/RSA or Bybit RSA private key (PEM) cannot be entered on a card. The intake refuses
+digits. A key or secret on a card is one word of 8 to 512 visible ASCII characters, a passphrase one of 4 to 512. A Binance Ed25519/RSA or Bybit RSA private key (PEM) cannot be entered on a card. The intake refuses
 the value, overwrites its buffer with zeros and answers the MCP process with a refusal code and a fixed reason,
 never with any of the bytes. The value never reaches the MCP process, a result, a log line or an error. A file
 whose content is not the card's kind of value (a wallet secret, a non-token on the token card, anything that is
@@ -125,7 +142,7 @@ it without opening it.
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
-| `topup_prepare` | `exchange` (`binance`/`bybit`), `amount` (exact decimal string, e.g. `"2"`), `network?` (`bsc`/`arbitrum`) | a plan: plan id, hot-wallet address, exchange, network and chain id, token contract, deposit address with its source and UTC read time, amount, hot-wallet USDT balance on the plan's network only (`hotWalletBalance`, with `hotWalletBalanceNetwork` naming the network key; the card shows `Hot-wallet USDT balance on BNB Smart Chain (BEP20): 5 USDT`), deposit minimum (or `Destination deposit minimum unknown.`), the Binance `depositDust` threshold when published, expiry (15 minutes), plan hash; or a hold with its code and reason |
+| `topup_prepare` | `exchange` (`binance`, `bybit`, `okx`, `gate`, `bitget`, `kucoin`, `mexc` or `whitebit`), `amount` (exact decimal string, e.g. `"2"`), `network?` (`bsc`/`arbitrum`) | a plan: plan id, hot-wallet address, exchange, network and chain id, token contract, deposit address with its source and UTC read time, amount, hot-wallet USDT balance on the plan's network only (`hotWalletBalance`, with `hotWalletBalanceNetwork` naming the network key; the card shows `Hot-wallet USDT balance on BNB Smart Chain (BEP20): 5 USDT`), deposit minimum (or `Destination deposit minimum unknown.`), the Binance `depositDust` threshold when published, `tokenContractNote` (`Token contract not confirmed by <Exchange>.`, also on the card) when the exchange publishes no USDT contract for the network, expiry (15 minutes), plan hash; or a hold with its code and reason |
 | `topup_confirm` | `planId` | opens exactly one confirmation card with every plan field; the card waits for the owner until the plan expires. Only on approval: checks the expiry, re-reads the deposit address (it must be identical), checks decimals and balance, signs, journals the signed transaction, broadcasts it once. Returns `status: "sent"`, the transaction hash and an explorer link. A repeated confirm returns the first hash and sends nothing |
 | `topup_status` | `planId` | the on-chain receipt (read by hash for every journaled transaction) and the exchange's deposit record matched by transaction hash: `pending`, `credited` (with `amount`, or `amount: null` and `amountUnavailable` when the exchange's amount is missing or not a decimal string), `held` (with the exchange's own status text; also when the exchange rejected or rolled back the deposit), `failed` (only when the receipt's status is explicitly reverted and the exchange lists no deposit with the hash), or `unknown` (no receipt, or a receipt without a recognisable status, on this RPC node and no deposit record at the exchange; a reverted receipt that the exchange contradicts or that could not be checked against the exchange; the answer points to the explorer link) |
 | `fundkit_credentials` | `provider` (`doppler`/`manual`), `exchanges`, `resume?` | the next private card to open |
@@ -338,6 +355,28 @@ review rejected) are held, with Bybit's own text in `exchangeStatus.text`. Any u
 `pending` with the raw value. The credited amount is taken only from a decimal string sent as a JSON string;
 otherwise the answer has `amount: null` and `amountUnavailable` with the reason.
 
+**Slice 2 exchanges** (status field; sources quoted in `src/venues/<exchange>.mjs`). OKX (`state`,
+[docs](https://www.okx.com/docs-v5/en/)): `1`, `2` credited; `0` pending; `8`, `11`, `12`, `13`, `14`, `17` held.
+Gate (`status`, [docs](https://www.gate.com/docs/developers/apiv4/en/)): `DONE`, `DEP_CREDITED` credited; `PEND`,
+`TRACK` pending; `REVIEW`, `BLOCKED`, `MANUAL` and any record with `refund_status` held; `INVALID` rejected. Bitget
+Classic (`status`): `success` credited, `pending` pending, `fail` rejected. KuCoin Classic (`status`, including the
+statuses of KuCoin's 2026-06-03 API upgrade): `SUCCESS`, `PRE_SUCCESS` credited; `PROCESSING`, `WALLET_PROCESSING`
+pending; `WAIT_TRM_MGT`, `TRM_MGT_REJECTED`, `WAIT_RISK_MGT`, `RISK_MGT_REJECTED`, `ROLLBACKING` held; `FAILURE`,
+`ROLLBACK` rejected. MEXC (`status`, [docs](https://mexcdevelop.github.io/apidocs/spot_v3_en/)): `5`, `9`, `12`
+credited; `2`, `3`, `4` pending; `1`, `6`, `8`, `11` held; `7`, `10` rejected. WhiteBIT (`status`,
+[docs](https://docs.whitebit.com/api-reference/account-wallet/get-deposit-withdraw-history.md)): `3`, `7`, `29`
+(credited, on hold until the network fully confirms) credited; `15`, `23` pending; `5` (unconfirmed by user), `21`,
+`22`, `26`, `27`, `28` held; `4`, `9` rejected. "Rejected" is `held` with `exchangeRejected: true`, as above. For
+these exchanges an undocumented status is `unknown` with the raw value. Deposit minimum: OKX `minDep`, Bitget
+`minDepositAmount`, KuCoin `depositMinSize`, WhiteBIT `limits.deposit[network].min`; Gate and MEXC publish none
+(`Destination deposit minimum unknown.`). Token contract: checked against OKX `ctAddr`, Gate `contract_address`,
+Bitget and KuCoin `contractAddress`, MEXC `contract`; WhiteBIT publishes none, and an empty contract confirms
+nothing: the plan and card then say `Token contract not confirmed by <Exchange>.` Deposit address: Gate's and
+WhiteBIT's reads create the owner's address on first use; on the others, an account without one holds
+`DEPOSIT_ADDRESS_MISSING` (open the exchange's deposit page for USDT on that network once). fundkit never calls an
+address-create endpoint. OKX uses the row marked `selected`; KuCoin the v3 endpoint; Bitget its own chain id
+`BEP20`; MEXC the row whose `network` is the currency-config row's.
+
 **Exchange field types.** Every exchange field fundkit decides on must have its documented JSON type on the
 wire, as recorded from the raw response (`src/venues/wire.mjs`), not as ccxt hands it over: ccxt re-quotes every
 number of a response that holds an integer above 2^53, so the JSON number `1` would otherwise pass as the string
@@ -346,13 +385,26 @@ number of a response that holds an integer above 2^53, so the JSON number `1` wo
 Binance `status`, `travelRuleStatus`, `isDefault`; an integer is read as a JSON number written on the wire
 without a fraction or an exponent (`1`, not `1.0` or `1.00000000000000001`, which parse to the same number), or
 as a JSON string of decimal digits only (`"0"`, `"03"`; not `"-1"`, `"1.0"`, `" 1"` or `"abc"`), which Bybit V5
-sends for documented integers such as `travelRuleStatus`. Booleans: Binance `depositEnable`, `busy`, `withdrawTag`. A
+sends for documented integers such as `travelRuleStatus`. Slice 2: integers Gate `is_disabled`,
+`is_deposit_disabled`, `obtain_failed`; MEXC and WhiteBIT `status`; OKX `state` (documented as a string of
+digits); strings Gate, Bitget and KuCoin `status`, contracts and minimums, every amount and hash; booleans OKX
+`canDep`, `selected`, KuCoin `isDepositEnabled`, `needTag`, MEXC `depositEnable`, WhiteBIT `can_deposit`; Bitget
+`rechargeable`/`needTag` as the JSON boolean or the string `"true"`/`"false"` it sends. Booleans: Binance `depositEnable`, `busy`, `withdrawTag`. A
 mismatch holds: `DEPOSIT_FLAG_UNREADABLE`, `MEMO_FLAG_UNREADABLE`, `CONTRACT_MISMATCH`,
 `DEPOSIT_MINIMUM_UNREADABLE`/`DEPOSIT_DUST_UNREADABLE`, or `BAD_RESPONSE` for a deposit record (then
 `topup_status` treats the exchange as unreadable). Every list read (coin info rows and chains, Binance
 `networkList` and address list, each deposit-history page: Bybit `result.rows`, Binance the top-level list) must
 be a list of records; a missing or malformed one is `BAD_RESPONSE`, never an empty history, so it can never
 make a reverted receipt `failed`.
+
+**Deposit lookup (slice 2).** The same three outcomes, with each exchange's limits: OKX the `txId` query, then
+pages of 100 back from the lookup time with `after` to the plan (20 pages at most); Gate windows of under 30 days,
+pages of 500 by `offset` (20 per window); Bitget windows of under 90 days, pages of 100 by `idLessThan`; KuCoin
+windows of under one day (KuCoin documents no limit), pages of 500 by `currentPage`; MEXC windows of under 7 days,
+only within the last 90 days (a plan older than that is `HISTORY_INCOMPLETE` unless found), one page of 1000 per
+window (a full page without the match is incomplete); WhiteBIT pages of 100, newest first, until a page ends the
+history or reaches records older than the plan (offset cap 10000). Hashes match case-insensitively, without the
+MEXC `:<digits>` and KuCoin `@…` suffixes.
 
 **Deposit lookup.** `topup_status` searches the exchange's deposit history from 10 minutes before the plan was
 created through the time of the lookup, in successive windows of just under each API's maximum (Binance 90 days,
@@ -383,7 +435,7 @@ sent.
 
 | Code | Meaning |
 | --- | --- |
-| `UNKNOWN_EXCHANGE` | the exchange is not `binance` or `bybit` |
+| `UNKNOWN_EXCHANGE` | the exchange is not one of `binance`, `bybit`, `okx`, `gate`, `bitget`, `kucoin`, `mexc`, `whitebit` |
 | `AMOUNT_INVALID`, `AMOUNT_NOT_POSITIVE` | the amount is not a plain positive decimal such as `2` or `10.5` |
 | `AMOUNT_TOO_PRECISE` | a non-zero digit beyond the decimal places the token has (18 on BSC, 6 on Arbitrum); trailing zeros are accepted |
 | `NETWORK_UNSUPPORTED` | the named network is not `bsc` or `arbitrum` |
@@ -394,11 +446,12 @@ sent.
 | `CONTRACT_MISMATCH` | the exchange's USDT contract for the network is not the table's |
 | `MEMO_REQUIRED`, `MEMO_FLAG_UNREADABLE` | the exchange requires a memo/tag on that network (Binance: the network row's `withdrawTag` is `true`, or the address row has a `tag`; Bybit: `tagDeposit` is set), or Binance's `withdrawTag` is not `true`/`false` |
 | `READS_DISAGREE` | the two deposit address reads disagree |
+| `DEPOSIT_ADDRESS_MISSING` | the account has no USDT deposit address on that network yet (OKX, Bitget, KuCoin, MEXC; also an address Gate failed to obtain): open the exchange's deposit page for USDT on that network once, then prepare again. fundkit never creates one through the API |
 | `ADDRESS_INVALID`, `ADDRESS_CHECKSUM`, `ADDRESS_ZERO`, `ADDRESS_IS_CONTRACT`, `ADDRESS_IS_HOT_WALLET` | the deposit address is not a usable EVM recipient |
 | `DEPOSIT_MINIMUM_UNREADABLE` | the exchange publishes a minimum that is not a decimal string (a JSON number, which may have lost digits when the response was parsed, an exponent form, anything else); fundkit never converts it. The JSON type is the one in the raw HTTP response: fundkit records it while ccxt parses the response, because ccxt turns every number of a response holding an integer above 2^53 into a string |
 | `BELOW_DEPOSIT_MINIMUM` | the amount is below the exchange's published deposit minimum (compared exactly, at any number of decimal places) |
 | `BELOW_DEPOSIT_DUST`, `DEPOSIT_DUST_UNREADABLE` | Binance publishes no `depositMin` but a `depositDust` on the network row: the amount is at or below it, or it is not a decimal string (a JSON number included). `depositDust` has no documented meaning, so it is never shown as the minimum; the plan and the card show it as the dust threshold |
-| `KEY_CANNOT_READ`, `KEY_NOT_MAIN_ACCOUNT`, `EXCHANGE_ERROR` | the exchange key cannot do the reads, or the exchange call failed |
+| `KEY_CANNOT_READ`, `KEY_NOT_MAIN_ACCOUNT`, `EXCHANGE_ERROR` | the exchange key cannot do the reads (the message names the permission it needs), or the exchange call failed |
 | `CREDENTIALS_NEEDED` | the exchange has no API credentials in this session (with `choiceStep`) |
 | `HOT_WALLET_LOCKED` | no Doppler session, or the signer is not running |
 | `RPC_UNAVAILABLE`, `RPC_WRONG_CHAIN` | the chain could not be read, or the RPC serves another chain |
@@ -457,6 +510,9 @@ The mock USDT (`tests/fixtures/MockUSDT.sol`) and its compiled artifact (`tests/
 0.8.30 via forge 1.10.1) are committed; tests do not compile. They copy its runtime code onto the real USDT
 address of the local chain, so the network table is used unchanged. No test contacts a real exchange, Doppler
 or a public RPC.
+
+The slice-2 venue tests (`tests/venue-<exchange>.test.mjs`) run the real pinned ccxt client with its HTTP
+transport answered locally (`tests/wired.mjs`), from the documented response shapes.
 
 Pinned dependencies: `ccxt` 4.5.95, `@modelcontextprotocol/sdk` 1.32.2, `zod` 3.25.76, `viem` 2.58.8.
 An npm `overrides` entry pins `ws` (used by ccxt and viem, which lock 8.21.0) to 8.23.1 for advisory

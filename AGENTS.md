@@ -1,7 +1,7 @@
 # AGENTS.md
 
-fundkit: an MCP server (Node.js >= 22, ES modules) that tops up the owner's Binance and Bybit accounts with
-USDT from one EVM hot wallet. See README.md for behaviour, secrets and tools.
+fundkit: an MCP server (Node.js >= 22, ES modules) that tops up the owner's Binance, Bybit, OKX, Gate, Bitget,
+KuCoin, MEXC and WhiteBIT accounts with USDT from one EVM hot wallet. See README.md for behaviour, secrets and tools.
 
 ## Commands
 
@@ -20,12 +20,14 @@ USDT from one EVM hot wallet. See README.md for behaviour, secrets and tools.
   `src/address.mjs`: recipient checks.
 - `src/credentials/`: Doppler client, private-card steps, the in-memory credential session, the three
   credential tools. The MCP process never downloads from Doppler itself: the exchange credentials
-  (`<EXCHANGE>_APIKEY`/`<EXCHANGE>_SECRET` only) are downloaded and checked in an intake process
+  (`<EXCHANGE>_APIKEY`/`<EXCHANGE>_SECRET`, and `<EXCHANGE>_PASSWORD` for OKX, Bitget and KuCoin, only;
+  `src/credentials/exchanges.mjs` is the registry) are downloaded and checked in an intake process
   (`intakeDoppler`, on connect and every later read), which returns only accepted values or a refusal code.
   `intake.mjs` (run by `intake-child.mjs`, started per card file by `intake-client.mjs`) is the only code that
   reads a card's file: it runs in its own short-lived process, refuses wallet secrets on the raw bytes, deletes
   the file only when it holds the card's value, and answers with the value or a refusal code.
-- `src/venues/`: Binance and Bybit deposit-side reads over an injected ccxt-like client; `choose.mjs` picks the
+- `src/venues/`: one module per exchange (deposit-side reads over an injected ccxt-like client; the slice-2
+  modules call the exchange's raw endpoints, each with its doc sources in a header comment); `choose.mjs` picks the
   network; `wire.mjs` records the JSON type each response field had on the wire (installed by `ccxtClient`).
 - `src/chain.mjs`: viem public client per network (reads, one broadcast, receipts), no retries.
 - `src/signer/child.mjs`: the only process that holds the hot-wallet key (`WALLET_PRIVATE_KEY` from Doppler,
@@ -83,5 +85,8 @@ USDT from one EVM hot wallet. See README.md for behaviour, secrets and tools.
   another plan's intact journaled transaction on that wallet and chain has an unused nonce. No two intact records
   hold the same `nonceReservation`: a confirm that ends without a journaled signed transaction clears its own, and
   nonce selection (under the wallet+chain lock and that plan's lock) clears another pre-signing record's first.
-- No test may contact a real exchange, Doppler or a public RPC; use the fakes in `tests/`.
+- No test may contact a real exchange, Doppler or a public RPC; use the fakes in `tests/`, or the real pinned
+  ccxt client on a local transport (`tests/wired.mjs`).
+- An API passphrase is a secret like the key and the secret: never in a result, log, error or message
+  (`tests/leak-passphrase.test.mjs`).
 - Pin dependencies exactly.
