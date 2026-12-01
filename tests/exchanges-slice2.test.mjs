@@ -37,3 +37,26 @@ test('slice 2: every exchange is accepted (CREDENTIALS_NEEDED without keys); an 
   assert.equal(refused.error, 'UNKNOWN_EXCHANGE');
   for (const exchange of ALL) assert.match(refused.message, new RegExp(exchange));
 });
+
+test('slice 2, decision 5: the card says "Token contract not confirmed by <Exchange>" only when the plan carries it', async () => {
+  const { buildPlan } = await import('../src/plan.mjs');
+  const { cardText } = await import('../src/card.mjs');
+  const { NETWORKS } = await import('../src/networks.mjs');
+  const base = {
+    exchange: 'whitebit',
+    exchangeLabel: 'WhiteBIT',
+    network: NETWORKS.bsc,
+    hotWallet: '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266',
+    deposit: { address: '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed', source: 'test', readAt: 'now' },
+    amount: '2',
+    amountUnits: 2n,
+    balance: '10',
+    minimum: { known: false, value: null, field: 'x' },
+    now: Date.now(),
+  };
+  const noted = buildPlan({ ...base, tokenContractNote: 'Token contract not confirmed by WhiteBIT.' });
+  assert.match(cardText(noted), /\nToken contract not confirmed by WhiteBIT\.\n/);
+  const plain = buildPlan(base);
+  assert.equal(Object.hasOwn(plain, 'tokenContractNote'), false);
+  assert.doesNotMatch(cardText(plain), /not confirmed/);
+});
