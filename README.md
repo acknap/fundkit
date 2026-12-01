@@ -277,7 +277,7 @@ nothing was sent.
 | --- | --- |
 | `UNKNOWN_EXCHANGE` | the exchange is not `binance` or `bybit` |
 | `AMOUNT_INVALID`, `AMOUNT_NOT_POSITIVE` | the amount is not a plain positive decimal such as `2` or `10.5` |
-| `AMOUNT_TOO_PRECISE` | more decimal places than the token has (18 on BSC, 6 on Arbitrum) |
+| `AMOUNT_TOO_PRECISE` | a non-zero digit beyond the decimal places the token has (18 on BSC, 6 on Arbitrum); trailing zeros are accepted |
 | `NETWORK_UNSUPPORTED` | the named network is not `bsc` or `arbitrum` |
 | `DEPOSIT_DISABLED` | the named network's USDT deposit is disabled or busy on the account |
 | `DEPOSIT_FLAG_UNREADABLE` | the exchange's deposit flag for a network is unreadable (Binance `depositEnable` or `busy` not `true`/`false`; Bybit `chainDeposit` not `"0"`/`"1"`); it names the network and the field. Only the documented disabled value skips a network in the default choice |

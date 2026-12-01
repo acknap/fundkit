@@ -7,7 +7,8 @@ const DECIMAL = /^(\d+)(?:\.(\d+))?$/;
 /**
  * Convert the owner's decimal amount ("2", "10.5") to token units for a token with `decimals`.
  * Refuses anything but a plain positive decimal string (AMOUNT_INVALID, AMOUNT_NOT_POSITIVE) and
- * more fractional digits than the token has (AMOUNT_TOO_PRECISE).
+ * a non-zero digit beyond the token's decimals (AMOUNT_TOO_PRECISE). Trailing zeros are not
+ * precision: "0.0000010" on a 6-decimal token is exactly 0.000001.
  */
 export function parseAmount(text, decimals) {
   const match = typeof text === 'string' ? DECIMAL.exec(text) : null;
@@ -17,11 +18,12 @@ export function parseAmount(text, decimals) {
       `the amount ${JSON.stringify(text ?? null)} is not a plain decimal number such as "2" or "10.5"`,
     );
   }
-  const [, whole, fraction = ''] = match;
+  const [, whole, written = ''] = match;
+  const fraction = written.replace(/0+$/, '');
   if (fraction.length > decimals) {
     throw hold(
       'AMOUNT_TOO_PRECISE',
-      `the amount ${text} has ${fraction.length} decimal places; this token allows at most ${decimals}`,
+      `the amount ${text} has a non-zero digit at decimal place ${fraction.length}; this token allows at most ${decimals}`,
     );
   }
   const units = BigInt(whole) * 10n ** BigInt(decimals) + BigInt(fraction.padEnd(decimals, '0') || '0');

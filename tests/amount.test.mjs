@@ -28,8 +28,35 @@ test('more decimals than the token allows is refused, never rounded', () => {
     'AMOUNT_TOO_PRECISE',
   );
   assert.equal(
-    code(() => parseAmount('1.0000000', 6)),
+    code(() => parseAmount('1.0000001', 6)),
     'AMOUNT_TOO_PRECISE',
+  );
+});
+
+// Repair round 6 (R1-c): trailing zeros are not precision. On ed50302 "0.0000010" on a 6-decimal
+// token was refused as AMOUNT_TOO_PRECISE.
+test('trailing zeros beyond the token decimals are accepted; any non-zero digit beyond them is refused', () => {
+  assert.equal(parseAmount('0.0000010', 6), 1n);
+  assert.equal(parseAmount('1.0000000', 6), 1_000_000n);
+  assert.equal(parseAmount('2.50000000000000000000000000', 6), 2_500_000n);
+  assert.equal(parseAmount('0.0000000000000000010', 18), 1n);
+  assert.equal(parseAmount('3.000000000000000000000', 18), 3n * 10n ** 18n);
+  for (const [text, decimals] of [
+    ['0.0000011', 6],
+    ['0.00000100001', 6],
+    ['1.0000000000000000001', 18],
+    ['0.0000001', 6],
+  ]) {
+    assert.equal(
+      code(() => parseAmount(text, decimals)),
+      'AMOUNT_TOO_PRECISE',
+      text,
+    );
+  }
+  // Zero stays zero, whatever its trailing zeros.
+  assert.equal(
+    code(() => parseAmount('0.0000000', 6)),
+    'AMOUNT_NOT_POSITIVE',
   );
 });
 
