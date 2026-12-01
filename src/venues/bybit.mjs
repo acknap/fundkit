@@ -10,6 +10,7 @@ import {
   creditedAmount,
   historyIncomplete,
   historySearch,
+  integerOf,
   lookupWindows,
   minimumFrom,
   noMemo,
@@ -84,13 +85,13 @@ const TRAVEL_RULE_HOLD = Object.freeze({
 
 export function bybitDepositStatus(row) {
   const raw = row.status;
-  const known = DEPOSIT_STATUS[String(raw)] ?? [
+  const known = DEPOSIT_STATUS[integerOf(raw)] ?? [
     'pending',
     `undocumented Bybit status ${JSON.stringify(raw)}`,
   ];
   const holds = [
     DEPOSIT_TYPE_HOLD[String(row.depositType)],
-    TRAVEL_RULE_HOLD[String(row.travelRuleStatus)],
+    TRAVEL_RULE_HOLD[integerOf(row.travelRuleStatus)],
   ].filter(Boolean);
   if (holds.length > 0) return { status: 'held', text: `${known[1]}; ${holds.join('; ')}`, raw };
   return { status: known[0], text: known[1], raw };
@@ -100,9 +101,10 @@ export function createBybitVenue(client) {
   const tracked = tracksWireTypes(client);
 
   /**
-   * The `result` object of a Bybit answer with retCode 0. retCode is a JSON integer on the wire:
+   * The `result` object of a Bybit answer with retCode 0. retCode is documented as a JSON integer:
    * ccxt hands it over as the string "0" when it re-quoted the response's numbers (a response holding
-   * an integer above 2^53; see wire.mjs), which is accepted only because the wire type was a number.
+   * an integer above 2^53; see wire.mjs). Like every integer-documented code, a JSON string of
+   * digits is read too (round 13); anything else (0.0, "abc") is not.
    */
   function ok(response, what) {
     const code = response?.retCode;
@@ -110,7 +112,7 @@ export function createBybitVenue(client) {
       response !== null &&
       typeof response === 'object' &&
       !typeProblem(response, 'retCode', 'integer', { tracked });
-    if (!typed || String(code) !== '0') {
+    if (!typed || integerOf(code) !== 0) {
       throw hold(
         'BAD_RESPONSE',
         `Bybit ${what} answered retCode ${JSON.stringify(code ?? null)}` +
@@ -306,7 +308,8 @@ export function createBybitVenue(client) {
         return null;
       }
       // The codes decided on, by their documented wire types (deposit record docs): status and
-      // travelRuleStatus integers, depositType a string; any other type fails the read.
+      // travelRuleStatus integers (a JSON integer or, as Bybit V5 sends them live, a string of
+      // digits: round 13), depositType a string; anything else fails the read.
       const what = 'the Bybit deposit record';
       requireType(row, 'status', 'integer', { tracked, what });
       requireType(row, 'depositType', 'string', { tracked, optional: true, what });

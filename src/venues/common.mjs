@@ -5,6 +5,8 @@ import { wireIntegerSyntax, wireType } from './wire.mjs';
 
 export const COIN = 'USDT';
 export const DECIMAL = /^\d+(?:\.\d+)?$/;
+/** An integer-documented code sent as a JSON string: decimal digits only. */
+const DIGITS = /^\d+$/;
 
 export function only(rows, what) {
   if (rows.length === 0) throw hold('NETWORK_NOT_LISTED', `no ${what}`);
@@ -103,15 +105,22 @@ const IN_WORDS = {
 
 /**
  * Why `row[key]` is not of its documented JSON type, or null. `documented`: 'string', 'boolean' or
- * 'integer' (a JSON number without fraction or exponent; ccxt may hand it over re-quoted as a
- * string of digits). `optional`: an absent field passes. The wire type decides, never the type ccxt
- * handed over: a JSON number 1 that ccxt re-quoted to "1" is not the documented string "1".
+ * 'integer'. An integer-documented code reads as a JSON number without fraction or exponent (ccxt
+ * may hand it over re-quoted as a string of digits) or, since round 13, as a JSON string of decimal
+ * digits only (no sign, no space, no fraction; a safe integer): Bybit V5 sends documented integers
+ * such as the deposit record's `travelRuleStatus` as strings (live check, criterion 7). Read its
+ * value with `integerOf`. `optional`: an absent field passes. The wire type decides, never the type
+ * ccxt handed over: a JSON number 1 that ccxt re-quoted to "1" is not the documented string "1".
  */
 export function typeProblem(row, key, documented, { tracked = false, optional = false } = {}) {
   const sent = sentType(row, key, tracked);
   if (sent === 'absent' && optional) return null;
   const value = row?.[key];
   if (documented === 'integer') {
+    if (sent === 'string') {
+      if (DIGITS.test(value) && Number.isSafeInteger(Number(value))) return null;
+      return `the JSON string ${JSON.stringify(value)}, neither the documented JSON integer nor a string of decimal digits`;
+    }
     const digits = typeof value === 'number' ? Number.isSafeInteger(value) : /^-?\d+$/.test(String(value));
     // For a tracked response the token as sent decides: `1.00000000000000001` or `1.0` parses to
     // the number 1, but it is not the documented integer (wire.mjs records the token's syntax).
@@ -127,6 +136,18 @@ export function typeProblem(row, key, documented, { tracked = false, optional = 
   const what =
     sent === 'number' ? `a JSON number (${JSON.stringify(value)} as ccxt handed it over)` : IN_WORDS[sent];
   return `${what}, not the documented JSON ${documented}`;
+}
+
+/**
+ * The integer value of an integer-documented code that passed `typeProblem` (a JSON number, or a
+ * string of digits as sent or as ccxt re-quoted a number), or undefined for anything else. Lookups
+ * by code use this value, so the string "03" means 3.
+ */
+export function integerOf(value) {
+  if (typeof value === 'number') return Number.isSafeInteger(value) ? value : undefined;
+  if (typeof value !== 'string' || !/^-?\d+$/.test(value)) return undefined;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) ? parsed : undefined;
 }
 
 /** Whether `row[field]` is absent: not on the wire (when known), else undefined in the row. */

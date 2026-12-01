@@ -341,8 +341,10 @@ wire, as recorded from the raw response (`src/venues/wire.mjs`), not as ccxt han
 number of a response that holds an integer above 2^53, so the JSON number `1` would otherwise pass as the string
 `"1"`. Strings: Bybit `chainDeposit`, `depositMin`, `contractAddress`, `depositType`; Binance `depositMin`,
 `depositDust`, `contractAddress`; credited amounts. Integers: Bybit `retCode`, `status`, `travelRuleStatus`;
-Binance `status`, `travelRuleStatus`, `isDefault`; an integer must be written on the wire without a fraction or
-an exponent (`1`, not `1.0` or `1.00000000000000001`, which parse to the same number). Booleans: Binance `depositEnable`, `busy`, `withdrawTag`. A
+Binance `status`, `travelRuleStatus`, `isDefault`; an integer is read as a JSON number written on the wire
+without a fraction or an exponent (`1`, not `1.0` or `1.00000000000000001`, which parse to the same number), or
+as a JSON string of decimal digits only (`"0"`, `"03"`; not `"-1"`, `"1.0"`, `" 1"` or `"abc"`), which Bybit V5
+sends for documented integers such as `travelRuleStatus`. Booleans: Binance `depositEnable`, `busy`, `withdrawTag`. A
 mismatch holds: `DEPOSIT_FLAG_UNREADABLE`, `MEMO_FLAG_UNREADABLE`, `CONTRACT_MISMATCH`,
 `DEPOSIT_MINIMUM_UNREADABLE`/`DEPOSIT_DUST_UNREADABLE`, or `BAD_RESPONSE` for a deposit record (then
 `topup_status` treats the exchange as unreadable). Every list read (coin info rows and chains, Binance

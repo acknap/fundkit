@@ -74,7 +74,9 @@ USDT from one EVM hot wallet. See README.md for behaviour, secrets and tools.
 - A broadcast is `sent` only when the node answers with the transaction's own hash; `failed` only for a reverted
   receipt whose `transactionHash` is the journaled hash, with a completed exchange history search (not
   `HISTORY_INCOMPLETE`) that lists no matching record. Never say that no USDT moved.
-- Integer-documented exchange codes must have integer syntax on the wire (`wireIntegerSyntax`). A transaction in a block
+- Integer-documented exchange codes are a JSON number with integer syntax on the wire (`wireIntegerSyntax`) or
+  a JSON string of decimal digits (Bybit V5 sends documented integers as strings); read their value with
+  `integerOf`, never `String()`/`Number()`. A transaction in a block
   without a receipt from this node is "mined, outcome unknown", never "not mined".
 - A card whose `topup_confirm` request is cancelled (its abort signal) before the answer is unanswered.
 - Nonces: hold the wallet+chain lock from the nonce choice through the broadcast attempt, and never sign while

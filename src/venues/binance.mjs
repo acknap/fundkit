@@ -9,6 +9,7 @@ import {
   creditedAmount,
   historyIncomplete,
   historySearch,
+  integerOf,
   lookupWindows,
   minimumFrom,
   noMemo,
@@ -67,13 +68,13 @@ const DEPOSIT_STATUS = Object.freeze({
 
 export function binanceDepositStatus(row) {
   const raw = row.status;
-  const known = DEPOSIT_STATUS[String(raw)] ?? [
+  const known = DEPOSIT_STATUS[integerOf(raw)] ?? [
     'pending',
     `undocumented Binance status ${JSON.stringify(raw)}`,
   ];
   const [status, text] = known;
   // travelRuleStatus 1 needs the account owner to provide information: held whatever the status.
-  if (Number(row.travelRuleStatus) === 1) {
+  if (integerOf(row.travelRuleStatus) === 1) {
     return { status: 'held', text: `${text}; travel rule required to provide deposit info`, raw };
   }
   return { status, text, raw };
@@ -188,11 +189,12 @@ export function createBinanceVenue(client) {
         coin: COIN,
         network: network.ids.binance,
       });
-      // `isDefault` is a JSON integer (1 for the default address); ccxt may hand it over re-quoted.
+      // `isDefault` is a JSON integer (1 for the default address); ccxt may hand it over re-quoted,
+      // and a string of digits reads too (round 13).
       const current = only(
         rowsOf(list, 'the Binance address list').filter(
           (entry) =>
-            !typeProblem(entry, 'isDefault', 'integer', { tracked }) && String(entry.isDefault) === '1',
+            !typeProblem(entry, 'isDefault', 'integer', { tracked }) && integerOf(entry.isDefault) === 1,
         ),
         'default Binance deposit address (isDefault: 1)',
       );
@@ -268,7 +270,8 @@ export function createBinanceVenue(client) {
         return null;
       }
       // The codes decided on, by their documented wire types (deposit history docs): status and
-      // travelRuleStatus integers; any other type fails the read.
+      // travelRuleStatus integers (a JSON integer or a string of digits: round 13); anything else
+      // fails the read.
       const what = 'the Binance deposit record';
       requireType(row, 'status', 'integer', { tracked, what });
       requireType(row, 'travelRuleStatus', 'integer', { tracked, optional: true, what });

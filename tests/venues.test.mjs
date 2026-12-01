@@ -387,15 +387,17 @@ test('bybit: depositType 0 and travelRuleStatus 0 keep the status mapping', asyn
 });
 
 // Repair round 6 (E4): a code in another JSON type than documented fails the read (BAD_RESPONSE),
-// whether it would hold or not: depositType as a number, travelRuleStatus or status as a string.
+// whether it would hold or not: depositType as a number. Round 13 (live check): an integer code
+// (travelRuleStatus, status) sent as a string of digits reads, as Bybit V5 sends it; a
+// non-numeric, signed or fractional string still fails the read.
 test('bybit: a deposit record code of the wrong JSON type fails the read (BAD_RESPONSE)', async () => {
   for (const fields of [
     { depositType: 20, status: 3 },
     { depositType: 10, status: 3 },
     { depositType: 0, status: 3 },
-    { travelRuleStatus: '1', status: 2 },
-    { travelRuleStatus: '0', status: 3 },
-    { status: '3' },
+    { travelRuleStatus: 'abc', status: 2 },
+    { travelRuleStatus: '-1', status: 3 },
+    { status: '3.0' },
   ]) {
     const client = fakeBybitClient({ deposits: [bybitDeposit({ txID: HASH, ...fields })] });
     await assert.rejects(
@@ -403,6 +405,40 @@ test('bybit: a deposit record code of the wrong JSON type fails the read (BAD_RE
       (error) => error.code === 'BAD_RESPONSE' && error.hold === true,
       JSON.stringify(fields),
     );
+  }
+});
+
+test('bybit: integer codes sent as strings of digits keep their meaning (round 13)', async () => {
+  for (const [fields, expected] of [
+    [{ travelRuleStatus: '1', status: 2 }, 'held'],
+    [{ travelRuleStatus: '0', status: 3 }, 'credited'],
+    [{ status: '3' }, 'credited'],
+  ]) {
+    const client = fakeBybitClient({ deposits: [bybitDeposit({ txID: HASH, ...fields })] });
+    const found = await createVenue('bybit', client).findDeposit(NETWORKS.bsc, HASH);
+    assert.equal(found.status, expected, JSON.stringify(fields));
+  }
+});
+
+test('bybit: retCode "abc" fails the read (BAD_RESPONSE); "0" reads (round 13)', async () => {
+  for (const [retCode, ok] of [
+    ['0', true],
+    ['abc', false],
+    ['0.0', false],
+    [false, false],
+  ]) {
+    const client = fakeBybitClient({ deposits: [bybitDeposit({ txID: HASH, status: 3 })] });
+    const call = client.privateGetV5AssetDepositQueryRecord.bind(client);
+    client.privateGetV5AssetDepositQueryRecord = async (params) => ({ ...(await call(params)), retCode });
+    const read = createVenue('bybit', client).findDeposit(NETWORKS.bsc, HASH);
+    if (ok) assert.equal((await read).status, 'credited');
+    else {
+      await assert.rejects(
+        read,
+        (error) => error.code === 'BAD_RESPONSE' && /retCode/.test(error.message),
+        String(retCode),
+      );
+    }
   }
 });
 

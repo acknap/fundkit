@@ -227,7 +227,10 @@ test('E4: a contract address sent as a JSON number is never matched, even when i
 
 // --- E4: deposit record codes -----------------------------------------------------------------
 
-test('E4: Bybit deposit record codes through the real parser: integer status and travelRuleStatus, string depositType; any other wire type fails the read', async () => {
+// Round 13 (live check): an integer-documented code sent as a JSON string of digits reads (Bybit V5
+// sends travelRuleStatus as "0"); the cases below that refused one now read it, and a
+// non-numeric or fractional string still fails the read.
+test('E4: Bybit deposit record codes through the real parser: integer status and travelRuleStatus (or strings of digits), string depositType; any other wire type fails the read', async () => {
   const cases = {
     'status 3, depositType "0"': { fields: {}, status: 'credited' },
     'depositType "20"': { fields: { depositType: '"20"' }, status: 'held' },
@@ -235,9 +238,11 @@ test('E4: Bybit deposit record codes through the real parser: integer status and
     'travelRuleStatus 0': { fields: { travelRuleStatus: '0' }, status: 'credited' },
     'depositType the number 0': { fields: { depositType: '0' }, field: 'depositType' },
     'depositType the number 20': { fields: { depositType: '20' }, field: 'depositType' },
-    'status the string "3"': { fields: { status: '"3"' }, field: 'status' },
+    'status the string "3"': { fields: { status: '"3"' }, status: 'credited' },
+    'status the string "3.0"': { fields: { status: '"3.0"' }, field: 'status' },
     'status 3.5': { fields: { status: '3.5' }, field: 'status' },
-    'travelRuleStatus the string "0"': { fields: { travelRuleStatus: '"0"' }, field: 'travelRuleStatus' },
+    'travelRuleStatus the string "0"': { fields: { travelRuleStatus: '"0"' }, status: 'credited' },
+    'travelRuleStatus the string "abc"': { fields: { travelRuleStatus: '"abc"' }, field: 'travelRuleStatus' },
     'status missing': { fields: { status: undefined }, field: 'status' },
   };
   const wrong = [];
@@ -263,12 +268,14 @@ test('E4: Bybit deposit record codes through the real parser: integer status and
   assert.deepEqual(wrong, []);
 });
 
-test('E4: Binance deposit history codes through the real parser: integer status and travelRuleStatus; any other wire type fails the read', async () => {
+test('E4: Binance deposit history codes through the real parser: integer status and travelRuleStatus (or strings of digits); any other wire type fails the read', async () => {
   const cases = {
     'status 1': { fields: {}, status: 'credited' },
     'travelRuleStatus 1': { fields: { travelRuleStatus: '1' }, status: 'held' },
-    'status the string "1"': { fields: { status: '"1"' }, field: 'status' },
-    'travelRuleStatus the string "0"': { fields: { travelRuleStatus: '"0"' }, field: 'travelRuleStatus' },
+    'status the string "1"': { fields: { status: '"1"' }, status: 'credited' },
+    'travelRuleStatus the string "0"': { fields: { travelRuleStatus: '"0"' }, status: 'credited' },
+    'status the string "abc"': { fields: { status: '"abc"' }, field: 'status' },
+    'travelRuleStatus the string "1.0"': { fields: { travelRuleStatus: '"1.0"' }, field: 'travelRuleStatus' },
     'status true': { fields: { status: 'true' }, field: 'status' },
   };
   const wrong = [];
@@ -292,7 +299,7 @@ test('E4: Binance deposit history codes through the real parser: integer status 
   assert.deepEqual(wrong, []);
 });
 
-test('E4: Bybit retCode is an integer on the wire: 0 (re-quoted or not) reads, the string "0" does not', async () => {
+test('E4: Bybit retCode is an integer on the wire: 0 (re-quoted or not) and, since round 13, the string "0" read; "abc" does not', async () => {
   for (const bigId of [true, false]) {
     const ok = createVenue(
       'bybit',
@@ -300,10 +307,14 @@ test('E4: Bybit retCode is an integer on the wire: 0 (re-quoted or not) reads, t
     );
     assert.equal((await ok.findDeposit(NETWORKS.bsc, HASH)).status, 'credited');
     const quoted = bybitRecords({}, { bigId }).replace('"retCode":0', '"retCode":"0"');
-    const venue = createVenue('bybit', await wiredClient('bybit', { [BYBIT_RECORDS]: quoted }));
-    const error = await holdOf(venue.findDeposit(NETWORKS.bsc, HASH));
-    assert.equal(error?.code, 'BAD_RESPONSE', `bigId ${bigId}: ${error?.message ?? 'accepted'}`);
-    assert.match(error.message, /retCode/);
+    const digits = createVenue('bybit', await wiredClient('bybit', { [BYBIT_RECORDS]: quoted }));
+    assert.equal((await digits.findDeposit(NETWORKS.bsc, HASH)).status, 'credited');
+    // ccxt's own error check fails every retCode but "0" before fundkit reads the response (its
+    // error names the body); fundkit's own BAD_RESPONSE for "abc" is tested on the fake client in
+    // venues.test.mjs.
+    const word = bybitRecords({}, { bigId }).replace('"retCode":0', '"retCode":"abc"');
+    const venue = createVenue('bybit', await wiredClient('bybit', { [BYBIT_RECORDS]: word }));
+    await assert.rejects(venue.findDeposit(NETWORKS.bsc, HASH), /retCode/, `bigId ${bigId}`);
   }
 });
 
