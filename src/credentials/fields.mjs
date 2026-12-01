@@ -35,13 +35,21 @@ const isBase58 = (b) =>
 
 const isAlphanumeric = (b) => isLetter(b) || isDigit(b);
 
-/** Contiguous hex digits that make a 32-byte private key (with or without 0x before them). */
-const KEY_HEX_DIGITS = 64;
+/**
+ * Contiguous hex digits refused as a private key. A 32-byte key is 64 hex digits; the threshold is
+ * 60 so that a key pasted with a few digits missing (63 or 62 digits, a truncated copy) is still
+ * refused. Exchange credentials never come near it: Binance's documented HMAC key and secret are 64
+ * letters and digits of mixed case, not hex (a random one holds a 60-digit hex run with probability
+ * below (22/62)^60); Bybit keys are 18 and secrets 36 letters and digits; a Doppler Service Token's
+ * tail is 40 to 44 characters. Hex split into groups (spaces, dashes) or other encodings (base64)
+ * are still not detected (README, "Secrets").
+ */
+const KEY_HEX_DIGITS = 60;
 /** The shortest BIP-39 seed phrase, in words; any longer run contains one. */
 const SEED_WORDS = 12;
 
 /**
- * A run of 64 or more contiguous hex digits anywhere in the value: a raw private key, however it
+ * A run of 60 or more contiguous hex digits anywhere in the value: a raw private key, however it
  * is wrapped (`0x…`, quotes, `NAME=…`, JSON, whitespace, other text around it). Binance and Bybit
  * API keys and secrets never contain one (see README, "Exchange keys").
  */

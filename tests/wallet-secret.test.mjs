@@ -1,5 +1,5 @@
 // Review round 4, invariant I4: card input that contains wallet-key material is refused in the
-// intake process, whatever wraps it: a run of 64 or more contiguous hex digits (a private key, with
+// intake process, whatever wraps it: a run of 60 or more contiguous hex digits (a private key, with
 // or without 0x) or 12 or more consecutive alphabetic words (a seed phrase) anywhere in the value.
 // Such bytes never reach the MCP process. On 8cc130c a manual exchange-key card refused a wallet
 // key only when the whole value was exactly 64 hex digits (optionally 0x): quoted, `NAME=0x…`,
@@ -36,6 +36,11 @@ export const WRAPPED_SECRETS = {
   'key embedded in longer text': `my wallet key is ${TEST_KEY} please keep it safe`,
   'key glued to a label': `key:${BARE}end`,
   'longer hex run': `${BARE}${BARE.slice(0, 10)}`,
+  // Repair round 6 (R1-b): a key pasted with a digit or two missing is still a key. On ed50302 63 hex
+  // digits passed (the threshold was 64).
+  '63 hex digits (a key missing one digit)': BARE.slice(0, 63),
+  '0x and 62 hex digits': `0x${BARE.slice(0, 62)}`,
+  '60 hex digits in quotes': `"${BARE.slice(4)}"`,
   'quoted seed phrase': `"${MNEMONIC}"`,
   'JSON-wrapped seed phrase': JSON.stringify({ mnemonic: MNEMONIC }),
   'JSON array of words': JSON.stringify(MNEMONIC.split(' ')),
@@ -57,7 +62,8 @@ const ACCEPTED = {
   'Binance docs example secret': 'NhqPtmdSJYdKjVHjA7PZj4Mge3R5YNiP1e3UZjInClVN65XAbvqqM6A7H5fATj0j',
   'Bybit-shaped key (18 alphanumerics)': 'XXXXXXXXXXXXXXXXXX'.replace(/X/g, (_, i) => 'aB3'[i % 3]),
   'Bybit-shaped secret (36 alphanumerics)': 'q1W2e3R4t5Y6u7I8o9P0a1S2d3F4g5H6j7K8',
-  '63 hex digits (one short of a key)': BARE.slice(0, 63),
+  // 59 contiguous hex digits are not refused (the threshold is 60; see src/credentials/fields.mjs).
+  '59 hex digits': BARE.slice(0, 59),
 };
 
 test('walletSecretProblem: wallet-key material is found anywhere, whatever wraps it; exchange keys and tokens still pass', () => {
