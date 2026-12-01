@@ -145,22 +145,7 @@ export function createTopupTools({
         chooseNetwork(venue, args.network),
       );
       const amountUnits = parseAmount(args.amount, network.decimals);
-      if (networkStatus.minimum.known && compareDecimal(args.amount, networkStatus.minimum.value) < 0) {
-        throw hold(
-          'BELOW_DEPOSIT_MINIMUM',
-          `${label} credits USDT deposits on ${network.label} from ${networkStatus.minimum.value} USDT ` +
-            `(${networkStatus.minimum.field}); ${args.amount} USDT is below it`,
-        );
-      }
-      const dust = networkStatus.dust ?? null;
-      if (dust && compareDecimal(args.amount, dust.value) <= 0) {
-        throw hold(
-          'BELOW_DEPOSIT_DUST',
-          `${label} reports ${dust.field} ${dust.value} USDT on ${network.label}; ${args.amount} USDT is at ` +
-            `or below it. ${label} documents no meaning for that field, so it is not the minimum, but ` +
-            'fundkit does not send at or below it',
-        );
-      }
+      const dust = depositRules(label, network, networkStatus, args.amount);
       const deposit = await fromExchange(label, 'read the deposit address', () =>
         venue.depositAddress(network),
       );
@@ -206,6 +191,54 @@ export function createTopupTools({
       };
     } catch (error) {
       return refusal(error);
+    }
+  }
+
+  /**
+   * The exchange's published deposit rules for `amount` on `network` (exact decimals): a hold below
+   * the minimum or at or below the dust threshold. Returns the dust threshold (or null).
+   */
+  function depositRules(label, network, networkStatus, amount) {
+    if (networkStatus.minimum.known && compareDecimal(amount, networkStatus.minimum.value) < 0) {
+      throw hold(
+        'BELOW_DEPOSIT_MINIMUM',
+        `${label} credits USDT deposits on ${network.label} from ${networkStatus.minimum.value} USDT ` +
+          `(${networkStatus.minimum.field}); ${amount} USDT is below it`,
+      );
+    }
+    const dust = networkStatus.dust ?? null;
+    if (dust && compareDecimal(amount, dust.value) <= 0) {
+      throw hold(
+        'BELOW_DEPOSIT_DUST',
+        `${label} reports ${dust.field} ${dust.value} USDT on ${network.label}; ${amount} USDT is at ` +
+          `or below it. ${label} documents no meaning for that field, so it is not the minimum, but ` +
+          'fundkit does not send at or below it',
+      );
+    }
+    return dust;
+  }
+
+  /**
+   * After approval: the network's deposit status read again (enabled, minimum, dust, memo flag) with
+   * the rules of topup_prepare. Any change that would now hold holds (nothing signed); the plan is
+   * not journaled as refused, so it stays confirmable until it expires.
+   */
+  async function recheckNetwork(venue, plan, network) {
+    const label = plan.exchangeLabel;
+    try {
+      const current = await fromExchange(label, `read its USDT status on ${network.label} again`, () =>
+        venue.networkStatus(network),
+      );
+      if (!current.enabled) throw hold('DEPOSIT_DISABLED', current.reason);
+      depositRules(label, network, current, plan.amount);
+    } catch (error) {
+      if (!isHold(error)) throw error;
+      throw hold(
+        error.code,
+        `${error.message}. Read again after the card was approved: plan ${plan.planId} was not signed. ` +
+          `${NOTHING_SENT} The plan stays valid until ${plan.expiresAt}; call topup_confirm again once ` +
+          `${label} accepts it, or prepare a new plan.`,
+      );
     }
   }
 
@@ -486,6 +519,7 @@ export function createTopupTools({
       );
     }
     const label = plan.exchangeLabel;
+    await recheckNetwork(venue, plan, network);
     const deposit = await fromExchange(label, 'read the deposit address again', () =>
       venue.depositAddress(network),
     );
