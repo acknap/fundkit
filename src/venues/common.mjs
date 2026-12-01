@@ -47,8 +47,17 @@ export function noMemo(raw, { venue, field, network }) {
   );
 }
 
+/** A transaction hash without surrounding spaces, without a 0x prefix, lower case; '' if not a string. */
+function bareHash(value) {
+  if (typeof value !== 'string') return '';
+  const text = value.trim().toLowerCase();
+  return text.startsWith('0x') ? text.slice(2) : text;
+}
+
+/** Whether two transaction hashes are equal: case-insensitive, `0x` optional on either side. */
 export function sameHash(a, b) {
-  return typeof a === 'string' && typeof b === 'string' && a.trim().toLowerCase() === b.toLowerCase();
+  const left = bareHash(a);
+  return left.length > 0 && left === bareHash(b);
 }
 
 export function nowIso() {
