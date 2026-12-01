@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { choiceStep } from '../src/credentials/steps.mjs';
+import { choiceStep, tokenSecretStep } from '../src/credentials/steps.mjs';
 import {
   body,
   connect,
@@ -30,6 +30,26 @@ test('choiceStep: one question, Doppler Service Token first and default, manual 
   assert.equal(step.options[1].then.arguments.provider, 'manual');
   assert.match(step.question, /Binance, Bybit are not connected/);
   assert.match(step.options[0].description, /BINANCE_APIKEY, BINANCE_SECRET, BYBIT_APIKEY, BYBIT_SECRET/);
+});
+
+// Round 13 (live check): the owner connected Doppler with exchanges ["binance"], and the option and
+// the card said fundkit "reads only BINANCE_APIKEY, BINANCE_SECRET"; a Bybit plan then read the Bybit
+// pair from the same config without asking. A Doppler session reads any exchange's pair when a
+// request needs it, so the texts name every exchange secret fundkit reads from the config.
+test('Doppler option and token card name every exchange secret fundkit reads, whatever exchanges were requested', () => {
+  const all = /BINANCE_APIKEY, BINANCE_SECRET, BYBIT_APIKEY, BYBIT_SECRET/;
+  for (const exchanges of [['binance'], ['bybit'], ['binance', 'bybit']]) {
+    const option = choiceStep({ exchanges }).options[0];
+    assert.equal(option.id, 'doppler');
+    assert.match(option.description, all, exchanges.join(','));
+    assert.match(option.description, /reads only the exchange API credentials/);
+    assert.match(option.description, /an exchange's pair when a request needs that exchange/);
+    assert.match(option.description, /WALLET_PRIVATE_KEY/);
+    const card = tokenSecretStep({ id: 'step', expiresAt: Date.now() + 60_000, exchanges });
+    assert.match(card.request.reason, all, exchanges.join(','));
+    assert.match(card.request.reason, /reads from it only/);
+    assert.match(card.request.reason, /WALLET_PRIVATE_KEY/);
+  }
 });
 
 test('Doppler: one token card; the fetch names only the exchange secrets; the file is read once and deleted', async (t) => {

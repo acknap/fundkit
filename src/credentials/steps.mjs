@@ -11,7 +11,13 @@
 //               fundkit reads the file once and deletes it. The value never reaches the model, an
 //               MCP message, argv, the environment or a log.
 
-import { dopplerNames, exchangeLabel, WALLET_ADDRESS_SECRET, WALLET_KEY_SECRET } from './exchanges.mjs';
+import {
+  dopplerNames,
+  EXCHANGES,
+  exchangeLabel,
+  WALLET_ADDRESS_SECRET,
+  WALLET_KEY_SECRET,
+} from './exchanges.mjs';
 import { fieldLabel, manualFields } from './fields.mjs';
 
 export const FILE_PLACEHOLDER = '<FILE>';
@@ -33,11 +39,17 @@ function names(exchanges) {
   return exchanges.map(exchangeLabel).join(', ');
 }
 
+/**
+ * Every exchange secret fundkit may read from a connected Doppler config. A Doppler session reads
+ * an exchange's pair when a request needs that exchange, whichever exchanges were named when it
+ * was connected (round 13, live check), so the option and the card name all of them.
+ */
+const ALL_EXCHANGE_SECRETS = Object.keys(EXCHANGES).flatMap(dopplerNames).join(', ');
+
 /** The one question before any secret card. `exchanges` are the exchanges that lack credentials. */
 export function choiceStep({ exchanges, resume = null, why = null }) {
   const venues = names(exchanges);
   const base = { exchanges, ...(resume ? { resume } : {}) };
-  const dopplerNameList = exchanges.flatMap(dopplerNames).join(', ');
   const manualFieldsText = exchanges
     .flatMap((exchange) => manualFields(exchange).map((field) => fieldLabel(exchange, field)))
     .join(', ');
@@ -54,8 +66,9 @@ export function choiceStep({ exchanges, resume = null, why = null }) {
         label: 'Doppler Service Token',
         default: true,
         description:
-          `Recommended. One private card for a read-only Doppler Service Token; fundkit then reads only ` +
-          `${dopplerNameList} from that Doppler config, and its separate signer process reads only ` +
+          `Recommended. One private card for a read-only Doppler Service Token; from that Doppler config ` +
+          `fundkit then reads only the exchange API credentials ${ALL_EXCHANGE_SECRETS} (an exchange's ` +
+          `pair when a request needs that exchange), and its separate signer process reads only ` +
           `${WALLET_KEY_SECRET} (and ${WALLET_ADDRESS_SECRET}, if set, to check it).`,
         then: { tool: 'fundkit_credentials', arguments: { provider: 'doppler', ...base } },
       },
@@ -108,8 +121,10 @@ export function tokenSecretStep(step) {
   return secretStep(step, {
     label: 'Doppler Service Token',
     reason:
-      `Read-only Doppler Service Token (dp.st.…) for the config that holds ${wanted}. It goes straight to ` +
-      'fundkit on this machine; the assistant never sees it.',
+      `Read-only Doppler Service Token (dp.st.…) for the config that holds ${wanted}. fundkit reads from ` +
+      `it only ${ALL_EXCHANGE_SECRETS} (an exchange's pair when a request needs it) and, in its signer ` +
+      `process, ${WALLET_KEY_SECRET} (and ${WALLET_ADDRESS_SECRET}, if set). It goes straight to fundkit ` +
+      'on this machine; the assistant never sees it.',
     placeholder: 'dp.st.…',
   });
 }

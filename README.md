@@ -88,7 +88,9 @@ value never reaches the chat, an MCP message, argv, the environment or a log. A 
 started for each delivered file, reads it once, checks it and deletes it only when it holds the card's kind of
 value; the MCP process never opens a card's file. The exchange keys are downloaded from Doppler by an intake
 process too (given the token over stdin, on connect and on every later read): it requests only the exchange
-names, checks each value with the same checks as an exchange-key card (below) and answers the MCP process with
+names, and of those only the pair of an exchange a request needs, whichever exchanges were named when Doppler
+was connected (so a session connected for Binance reads `BYBIT_APIKEY`, `BYBIT_SECRET` for a Bybit plan; the
+Doppler option and the token card name all four names). It checks each value with the same checks as an exchange-key card (below) and answers the MCP process with
 the accepted values or a refusal (`DOPPLER_VALUE_REFUSED`, naming the secret and why, never its value), so a
 wallet key stored in Doppler under an exchange name never reaches the MCP process. The MCP process starts a separate **signer** process,
 hands it the token over stdin, and the signer alone requests `WALLET_PRIVATE_KEY` (with `WALLET_EVM_ADDRESS`). The MCP process never
