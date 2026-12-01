@@ -1074,15 +1074,17 @@ export function createTopupTools({
       } else {
         // No receipt from this node. The transaction lookup tells whether this node has it in a
         // block (mined, receipt withheld: the outcome is unknown, never "not mined"), in its pool,
-        // or not at all. `mined: false` means only that this node shows it in no block.
+        // or not at all. `mined: false` means only that this node shows it in no block; until the
+        // lookup answers (and when it fails) the mining state is unknown: `mined: null` (H5).
         onChain = {
-          mined: false,
+          mined: null,
           receiptVisible: false,
           seenByNode: null,
           nonce: parseTransaction(record.tx.raw).nonce,
         };
         const transaction = await chain.transaction(record.tx.hash);
         onChain.seenByNode = Boolean(transaction);
+        onChain.mined = false;
         const minedIn = transaction?.blockNumber;
         if (minedIn !== null && minedIn !== undefined) {
           onChain = {
@@ -1207,7 +1209,15 @@ export function createTopupTools({
       unreadable('rpc', nonceError);
     }
     let message;
-    if (usedNonces === null) {
+    if (onChain.seenByNode === null) {
+      // The transaction lookup failed (under `unavailable`): whether this node has it, in a block
+      // or in its pool, is not known.
+      message =
+        'this RPC node shows no receipt for this hash, and the transaction could not be looked up now, so ' +
+        `whether it was mined is unknown${usedNonces === null ? '' : ` (the hot wallet's confirmed nonce is ${usedNonces}; this transaction's is ${txNonce})`}; ` +
+        `${label} lists no deposit with this hash. Check the explorer link or call topup_status again later; ` +
+        'fundkit never sends it again.';
+    } else if (usedNonces === null) {
       message =
         "this RPC node shows no receipt and no transaction for this hash, and the wallet's nonce could not " +
         `be read now; ${label} lists no deposit with this hash. Check the explorer link; fundkit never ` +
