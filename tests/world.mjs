@@ -182,7 +182,7 @@ export async function world(
   const settled = async (key) => {
     const { client } = chains[key].anvil;
     const count = (blockTag) => client.getTransactionCount({ address: TEST_KEY_ADDRESS, blockTag });
-    for (const deadline = Date.now() + 5_000; Date.now() < deadline; ) {
+    for (const deadline = Date.now() + 5_000; Date.now() < deadline;) {
       const [latest, pending] = await Promise.all([count('latest'), count('pending')]);
       if (latest === pending) return;
       await new Promise((resolve) => setTimeout(resolve, 20));
