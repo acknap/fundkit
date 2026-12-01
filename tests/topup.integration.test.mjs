@@ -562,6 +562,70 @@ test('status: a mined transfer seen through a node without its receipt is credit
   assert.equal(await w.hotTxCount(), 1, 'nothing was sent again');
 });
 
+// Review round 2, N2: the journal record is read again after the card is approved; a record that
+// is no longer `prepared` is answered as it stands, without signing.
+function countSignatures(session) {
+  const signer = session.app.credentials.signer();
+  const counter = { signs: 0 };
+  const sign = signer.signTransfer.bind(signer);
+  signer.signTransfer = (...args) => {
+    counter.signs += 1;
+    return sign(...args);
+  };
+  return counter;
+}
+
+test('confirm: the journal turns signed while the card is open -> no signature, no transfer, the journaled state', async (t) => {
+  const w = await world(t);
+  const session = await w.open();
+  const { answer } = await prepare(session, { exchange: 'binance', amount: '2' });
+  const { planId } = answer.plan;
+  const { journal } = session.app;
+  const counter = countSignatures(session);
+  const otherHash = `0x${'cd'.repeat(32)}`;
+  w.answers.elicit = () => {
+    const record = journal.load(planId);
+    journal.save({
+      ...record,
+      state: 'signed',
+      tx: { raw: '0x02', hash: otherHash, signedAt: new Date().toISOString() },
+    });
+    return APPROVE();
+  };
+  const result = await confirm(session, planId);
+  assert.equal(result.answer.status, 'unknown', JSON.stringify(result.answer));
+  assert.equal(result.answer.txHash, otherHash);
+  assert.equal(result.answer.already, true);
+  assert.equal(counter.signs, 0, 'no second signature');
+  assert.equal(journal.load(planId).tx.hash, otherHash, 'the journaled transaction is kept');
+  assert.equal(await w.hotTxCount(), 0);
+  assert.equal((await w.outgoing()).length, 0);
+});
+
+test('confirm: the journal turns refused while the card is open -> that refusal, nothing signed or sent', async (t) => {
+  const w = await world(t);
+  const session = await w.open();
+  const { answer } = await prepare(session, { exchange: 'binance', amount: '2' });
+  const { planId } = answer.plan;
+  const { journal } = session.app;
+  const counter = countSignatures(session);
+  w.answers.elicit = () => {
+    const record = journal.load(planId);
+    journal.save({
+      ...record,
+      state: 'refused',
+      refusal: { code: 'CARD_DECLINED', message: 'The owner declined the card. Nothing was sent.' },
+    });
+    return APPROVE();
+  };
+  const result = await confirm(session, planId);
+  assert.equal(result.answer.error, 'CARD_DECLINED', JSON.stringify(result.answer));
+  assert.equal(result.answer.nothingSent, true);
+  assert.equal(counter.signs, 0);
+  assert.equal(journal.load(planId).state, 'refused');
+  assert.equal(await w.hotTxCount(), 0);
+});
+
 test('without elicitation support the client gets a refusal and nothing is sent', async (t) => {
   const w = await world(t);
   const session = await w.open({ elicitation: false });

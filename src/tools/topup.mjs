@@ -296,14 +296,31 @@ export function createTopupTools({ server, credentials, journal, makeVenue, make
     }
   }
 
-  async function confirmLocked(planId, progress) {
-    const { record, error } = loadPlan(planId);
-    if (error) return error;
-    const { plan } = record;
+  /** The answer for a record that is past `prepared` (a journaled transaction or a refusal), or null. */
+  function settled(record, planId) {
     if (record.tx) return journaled(record, true);
     if (record.state === 'refused') {
       return { ...record.refusal, error: record.refusal.code, hold: true, nothingSent: true, planId };
     }
+    if (record.state !== 'prepared') {
+      return {
+        error: 'PLAN_STATE_UNKNOWN',
+        hold: true,
+        nothingSent: true,
+        planId,
+        message: `plan ${planId} is journaled as ${JSON.stringify(record.state)} without a transaction; fundkit does not sign it. ${NOTHING_SENT}`,
+      };
+    }
+    return null;
+  }
+
+  async function confirmLocked(planId, progress) {
+    const loaded = loadPlan(planId);
+    if (loaded.error) return loaded.error;
+    let { record } = loaded;
+    const { plan } = record;
+    const early = settled(record, planId);
+    if (early) return early;
     if (isExpired(plan, now())) {
       return finalRefusal(
         record,
@@ -349,6 +366,24 @@ export function createTopupTools({ server, credentials, journal, makeVenue, make
       );
     }
     log(`plan ${planId} approved on the card`);
+    // The card may have been open for minutes: read the plan's journal record again (this confirm
+    // still holds the plan's lock) and sign only if it is still `prepared`.
+    const reread = loadPlan(planId);
+    if (reread.error) return reread.error;
+    if (reread.record.plan.hash !== plan.hash) {
+      return {
+        error: 'PLAN_CORRUPT',
+        message: `the journaled plan ${planId} changed while the card was open. ${NOTHING_SENT}`,
+        nothingSent: true,
+        planId,
+      };
+    }
+    record = reread.record;
+    const changed = settled(record, planId);
+    if (changed) {
+      log(`plan ${planId} is no longer prepared after approval (${record.state}); not signed`);
+      return changed;
+    }
     if (isExpired(plan, now())) {
       return finalRefusal(
         record,

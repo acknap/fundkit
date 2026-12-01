@@ -126,7 +126,9 @@ confirmable until it expires. Only an explicit decline or dismissal ends the pla
 **One confirm at a time.** A confirm holds the plan's lock file, exclusive between processes on the host: it
 appears atomically with its owner (pid and a random nonce, written to a temporary file and hard-linked into
 place), and a lock left by a dead process is reclaimed only by the one process that creates the reclaim
-marker for that owner, while the lock still names that owner.
+marker for that owner, while the lock still names that owner. After the card is approved, the confirm reads the
+plan's journal record again and signs only if it is still `prepared`; a record that is already signed, sent,
+unknown or refused is answered as it stands.
 
 **Exchange deposit status mapping.** Binance (`sapi/v1/capital/deposit/hisrec`, [docs](https://developers.binance.com/docs/wallet/capital/deposite-history)):
 `0` pending, `1` and `6` credited, `2` failed, `7` (Wrong Deposit) and `8` (Waiting User confirm) held; any
@@ -171,7 +173,8 @@ error (for example `RPC_UNAVAILABLE`) carries the hash and never says that nothi
 | `RPC_UNAVAILABLE`, `RPC_WRONG_CHAIN` | the chain could not be read, or the RPC serves another chain |
 | `DECIMALS_MISMATCH` | the token's on-chain decimals differ from the table |
 | `INSUFFICIENT_BALANCE` | the amount is above the hot wallet's on-chain USDT balance |
-| `PLAN_UNKNOWN`, `PLAN_CORRUPT`, `PLAN_EXPIRED`, `PLAN_NOT_SENT` | no such plan, a journal entry failing its hash, an expired plan, a status query for a plan never sent |
+| `PLAN_UNKNOWN`, `PLAN_CORRUPT`, `PLAN_EXPIRED`, `PLAN_NOT_SENT` | no such plan, a journal entry failing its hash (or changing while the card was open), an expired plan, a status query for a plan never sent |
+| `PLAN_STATE_UNKNOWN` | the plan's journal record is in a state fundkit does not sign from; nothing sent |
 | `CARD_DECLINED` | the owner declined or dismissed the card (final for the plan) |
 | `CARD_NO_ANSWER` | the card got no answer before the plan expired, or the client could not show it (transport error); not a decline: the plan stays confirmable until it expires |
 | `ELICITATION_UNSUPPORTED` | the MCP client cannot show the card |
