@@ -343,10 +343,14 @@ incomplete one is reported under `unavailable` like an unreadable exchange.
 
 ### Hold and refusal codes
 
-Every hold says that nothing was sent (`nothingSent: true`) and gives a plain reason. `topup_status` for a
-journaled transaction (including its `CREDENTIALS_NEEDED` and its `unavailable` read errors) and `PLAN_CORRUPT`
-carry the transaction hash (for `PLAN_CORRUPT`: as journaled, unverified, when it is readable) and never say that
-nothing was sent.
+Every hold gives a plain reason. A hold before anything was signed, or after a signature was discarded unjournaled,
+says that nothing was sent (`nothingSent: true`). One hold does not: when the signed transaction could not be
+journaled intact (`JOURNAL_WRITE_FAILED` or `JOURNAL_VERIFY_FAILED` once the record no longer reads back as the
+plan's intact `prepared` record), the answer carries its `txHash` and `broadcastAttempted: false`, and no
+`nothingSent`: fundkit never broadcast it and never signs that plan again. `topup_status` for a journaled
+transaction (including its `CREDENTIALS_NEEDED` and its `unavailable` read errors) and `PLAN_CORRUPT` carry the
+transaction hash (for `PLAN_CORRUPT`: as journaled, unverified, when it is readable) and never say that nothing was
+sent.
 
 | Code | Meaning |
 | --- | --- |
@@ -383,9 +387,15 @@ nothing was sent.
 | `JOURNAL_DAMAGED` | a journal record in `plans/` is damaged (`damagedRecords`: each file, plan id, damage, damaged fields, recorded hash): fundkit signs nothing on any wallet or chain until the owner resolves it; nothing signed, the plan stays confirmable; `unblock` points to **A damaged journal record halts all signing** |
 | `DUPLICATE_TRANSACTION` | the signed transaction is already journaled for another plan; not journaled or sent |
 | `GAS_ESTIMATE_FAILED` | not sent: the fee estimate failed before the broadcast attempt (e.g. too little BNB/ETH for the network fee), said in plain words. A refusal at or after the broadcast attempt is not a hold: it is `status: "unknown"` with the hash and the node's own words (see **Gas**) |
-| `SIGNED_TX_MISMATCH`, `UNEXPECTED_ERROR` | an internal check failed; nothing sent |
-| `TOKEN_FORMAT`, `TOKEN_REJECTED`, `MISSING_SECRETS`, `KEY_MALFORMED`, `DOPPLER_*` | the Doppler Service Token or a Doppler secret could not be used |
-| `VALUE_REFUSED`, `FILE_*`, `STEP_*`, `INTAKE_FAILED` | a private card's value or file was refused (a refused value's file is left in place), the card is no longer open, or the intake process failed |
+| `PLAN_CHANGED` | when the signed transaction was about to be journaled, the plan's record no longer held the nonce this confirm reserved: the signature was discarded (never journaled or broadcast), nothing sent; call `topup_confirm` again before the plan expires |
+| `JOURNAL_WRITE_FAILED`, `JOURNAL_VERIFY_FAILED` | a journal record could not be written durably (write, fsync or rename failed), or did not read back exactly as written. Before signing, or when the record still reads back as the plan's intact `prepared` record: nothing sent (`nothingSent: true`). After signing otherwise: the signed transaction was never broadcast (`broadcastAttempted: false`, its `txHash`, no `nothingSent`), the plan is never signed again, and a damaged record halts all signing (`unblock`) |
+| `BROADCAST_UNKNOWN`, `BROADCAST_UNACKNOWLEDGED` | not holds: the journaled `failure.code` of a broadcast whose outcome is unknown (the node answered an error or the connection failed; the node answered something other than the transaction's own hash). The answer is `status: "unknown"` with the hash, never "nothing sent" |
+| `READ_FAILED`, `RPC_RECEIPT_MISMATCH`, `RPC_TRANSACTION_MISMATCH`, `HISTORY_INCOMPLETE` | under `unavailable` in `topup_status`: a read failed without a code of its own; this node's receipt or transaction for the hash carries another or a malformed hash (its evidence is not used); the exchange deposit history search did not complete (see **Deposit lookup**) |
+| `SIGNED_TX_MISMATCH`, `UNEXPECTED_ERROR` | an internal check failed; nothing sent (after the signed transaction was journaled, `UNEXPECTED_ERROR` is its journaled `failure.code` and the answer is `status: "unknown"` with the hash) |
+| `SIGNER_EXITED`, `SIGNER_TIMEOUT`, `SIGNER_FAILED`, `SIGN_FAILED`, `CHAIN_NOT_CONFIGURED`, `TOKEN_NOT_CONFIGURED` | the signer process exited, did not answer in time, or refused (a chain id or token it is not configured for, a signing failure); nothing signed is kept, nothing sent |
+| `BAD_REQUEST`, `BAD_WALLET` | a malformed request (to the signer, the intake process or `fundkit_credentials`), or a wallet lock asked for without a chain id and address (a fundkit bug); nothing sent |
+| `TOKEN_FORMAT`, `TOKEN_REJECTED`, `TOKEN_DROPPED`, `MISSING_SECRETS`, `KEY_MALFORMED`, `DOPPLER_UNAVAILABLE`, `DOPPLER_TIMEOUT`, `DOPPLER_RATE_LIMITED`, `DOPPLER_BAD_RESPONSE`, `DOPPLER_UNEXPECTED_SECRETS`, `DOPPLER_API_REFUSED`, `DOPPLER_VALUE_REFUSED`, `DOPPLER_ERROR` | the Doppler Service Token or a Doppler secret could not be used: the token is malformed, rejected or no longer held; a secret is missing, malformed, unexpected or refused (a wallet secret where an exchange key belongs, named, never its value); Doppler is unreachable, slow, rate-limited or answered something unusable; `FUNDKIT_DOPPLER_API` is not a loopback test server; or another Doppler failure |
+| `VALUE_REFUSED`, `FILE_PATH`, `FILE_MISSING`, `FILE_STALE`, `FILE_UNSAFE`, `FILE_EMPTY`, `FILE_NOT_CONSUMED`, `STEP_UNKNOWN`, `STEP_USED`, `STEP_CANCELLED`, `STEP_EXPIRED`, `INTAKE_FAILED` | a private card's value or file was refused (a refused value's file is left in place: a path that is not the host's absolute path, a missing, older-than-the-step, unsafe or empty file, a file that changed or disappeared before fundkit could remove it), the card is unknown, already used, cancelled or expired, or the intake process failed |
 
 ## Environment
 
