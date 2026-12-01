@@ -166,7 +166,10 @@ test('manual entry refuses seed phrases and private keys as exchange keys', asyn
     assert.equal(answer.error, 'VALUE_REFUSED', bad);
     assert.match(answer.message, /seed phrase|private key/);
     assert.ok(!JSON.stringify(answer).includes(bad));
-    assert.equal(fs.existsSync(file), false);
+    // Review round 3, D6: a file whose content is not the card's value is left in place.
+    assert.equal(fs.existsSync(file), true);
+    assert.match(answer.message, /left in place/);
+    fs.unlinkSync(file);
     step = answer.retry;
     assert.equal(step.request.label, 'Binance API key');
   }

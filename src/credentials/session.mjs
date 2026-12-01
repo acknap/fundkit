@@ -8,22 +8,22 @@
 // exchange. No value is ever returned, logged or put into an error message.
 
 import crypto from 'node:crypto';
-import { consumeSecretFile } from './handoff.mjs';
 import { DopplerClient } from './doppler.mjs';
 import { dopplerNames, exchangeLabel, exchangeList } from './exchanges.mjs';
-import {
-  fieldBytesProblem,
-  fieldLabel,
-  isServiceTokenBytes,
-  manualFields,
-  walletSecretProblem,
-} from './fields.mjs';
+import { fieldLabel, manualFields } from './fields.mjs';
+import { CONTENT_REFUSALS } from './intake.mjs';
+import { runIntake } from './intake-client.mjs';
 import { choiceStep, manualSecretStep, tokenSecretStep } from './steps.mjs';
 
 const STEP_TTL_MS = 10 * 60_000;
 const RESUME_LIMIT = 2048;
 const RETIRED_LIMIT = 256;
 const STEP_ID = /^st-[0-9a-f]{32}$/;
+/** What a refusal says about a file whose content is not the card's value (review round 3, D6). */
+const LEFT_IN_PLACE =
+  "The file was left in place and nothing was kept: fundkit deletes a card's file only when it holds " +
+  "that card's value, and its content never reached fundkit's MCP process. If the file was delivered " +
+  'for this card, delete it without opening it.';
 
 /** A non-secret resume call, kept with a step so the last answer can name it; null if unusable. */
 export function boundedResume(resume) {
@@ -37,7 +37,7 @@ export class CredentialSession {
   #startSigner;
   #log;
   #stepTtlMs;
-  #consume;
+  #intake;
   /** @type {DopplerClient|null} */
   #doppler = null;
   #signer = null;
@@ -53,16 +53,17 @@ export class CredentialSession {
    * @param {object} options.env              environment (FUNDKIT_DOPPLER_API)
    * @param {Function|null} options.startSigner  (token) => Promise<signer>; null: no signer
    * @param {Function} options.log            (line) => void
-   * @param {Function} [options.consume]     reads a delivered secret file (tests observe the buffer)
+   * @param {Function} [options.intake]      (request) => Promise<answer>: reads a delivered secret
+   *   file in the intake process (intake-client.mjs); tests may run intake.mjs in-process
    */
   constructor({
     env = process.env,
     startSigner = null,
     log = () => {},
     stepTtlMs = STEP_TTL_MS,
-    consume = consumeSecretFile,
+    intake = runIntake,
   } = {}) {
-    this.#consume = consume;
+    this.#intake = intake;
     this.#env = env;
     this.#startSigner = startSigner;
     this.#log = log;
@@ -184,52 +185,54 @@ export class CredentialSession {
   }
 
   /**
-   * fundkit_secret_submit: read the delivered file once, delete it, and use the value. The value
-   * is checked on its raw bytes first: a wallet secret, or anything that cannot be this card's
-   * value, is refused without ever being decoded into a string. Only an acceptable value is
-   * decoded. The buffer is zeroed on every path.
+   * fundkit_secret_submit: the intake process (never this one) reads the delivered file, checks the
+   * value on its raw bytes and deletes the file only when it holds this card's kind of value. A
+   * wallet secret, or anything that cannot be this card's value, is refused there and the file is
+   * left in place; this process receives only the accepted value or a refusal code.
    */
   async submit({ stepId, file }) {
     const step = this.#peek(stepId);
     if (!step) return this.#lateFile(stepId, file);
-    let buffer;
-    try {
-      buffer = this.#consume(file, { delivery: { notBefore: step.issuedAt } });
-    } catch (error) {
-      // The step stays open: the agent may submit the right file for it.
-      return { error: error.code ?? 'FILE_UNSAFE', message: error.message, retry: this.#present(step) };
+    const answer = await this.#intake(this.#intakeRequest(step, file));
+    if (this.#peek(stepId) !== step) {
+      // The card was used, cancelled or expired while its file was being read.
+      return this.#retiredAnswer(stepId, answer);
+    }
+    if (!answer.ok && !CONTENT_REFUSALS.includes(answer.code)) {
+      // Not read, or not consumable: the step stays open for the right file.
+      return {
+        error: answer.code,
+        message: answer.message ?? 'the file could not be used',
+        retry: this.#present(step),
+      };
     }
     this.#take(step, 'used');
-    try {
-      if (Date.now() >= step.expiresAt) {
-        if (step.kind === 'manual') this.#partial.delete(step.exchange);
-        return this.#retryChoice(
-          step,
-          'STEP_EXPIRED',
-          'this card expired before its value arrived; it was deleted unused',
-        );
-      }
-      if (step.kind === 'doppler-token') {
-        const wallet = walletSecretProblem(buffer);
-        if (wallet || !isServiceTokenBytes(buffer)) {
-          buffer.fill(0);
-          return this.#retryChoice(
-            step,
-            'TOKEN_FORMAT',
-            `${wallet ?? 'the value is not a Doppler Service Token (dp.st.…)'}; it was wiped, deleted and not sent anywhere`,
-          );
-        }
-        return await this.#acceptToken(step, buffer.toString('utf8'));
-      }
-      const problem = fieldBytesProblem(step.field, buffer);
-      if (problem) {
-        buffer.fill(0);
-        return this.#refuseField(step, problem);
-      }
-      return this.#acceptField(step, buffer.toString('utf8'));
-    } finally {
-      buffer.fill(0);
+    if (Date.now() >= step.expiresAt) {
+      if (step.kind === 'manual') this.#partial.delete(step.exchange);
+      return this.#retryChoice(
+        step,
+        'STEP_EXPIRED',
+        `this card expired before its value arrived; ${answer.ok ? 'the file was deleted unused' : LEFT_IN_PLACE}`,
+      );
     }
+    if (!answer.ok) {
+      if (step.kind === 'doppler-token') {
+        return this.#retryChoice(step, 'TOKEN_FORMAT', `${answer.problem}. ${LEFT_IN_PLACE}`);
+      }
+      return this.#refuseField(step, answer.problem, { deleted: false });
+    }
+    if (step.kind === 'doppler-token') return this.#acceptToken(step, answer.value);
+    return this.#acceptField(step, answer.value);
+  }
+
+  #intakeRequest(step, file, discard = false) {
+    return {
+      file,
+      card: step.kind === 'doppler-token' ? 'token' : 'field',
+      field: step.kind === 'doppler-token' ? null : step.field,
+      notBefore: step.issuedAt,
+      discard,
+    };
   }
 
   /** fundkit_secret_cancel: the card was dismissed. A manual entry in progress keeps nothing. */
@@ -300,14 +303,17 @@ export class CredentialSession {
     values.clear();
   }
 
-  /** A manual card's value refused: the same card again. `problem` never contains the value. */
-  #refuseField(step, problem) {
+  /**
+   * A manual card's value refused: the same card again. `problem` never contains the value;
+   * `deleted` says whether the intake deleted the file (it held an acceptable-looking value).
+   */
+  #refuseField(step, problem, { deleted }) {
     const label = fieldLabel(step.exchange, step.field);
     const again = this.#issue({ ...step });
     this.#log(`manual entry: ${label} refused`);
     return {
       error: 'VALUE_REFUSED',
-      message: `${label}: ${problem}. The file was deleted, the value wiped, and nothing was kept for it.`,
+      message: `${label}: ${problem}. ${deleted ? 'The file was deleted and nothing was kept for it.' : LEFT_IN_PLACE}`,
       retry: manualSecretStep(again, { remaining: this.#remaining(step.exchanges) }),
       next:
         'Tell the user in one sentence why it was refused. Then open retry.request once more and submit ' +
@@ -321,7 +327,7 @@ export class CredentialSession {
     const label = fieldLabel(exchange, field);
     const fields = this.#partial.get(exchange) ?? new Map();
     if ([...fields.values()].includes(value)) {
-      return this.#refuseField(step, 'the value repeats another field of this exchange');
+      return this.#refuseField(step, 'the value repeats another field of this exchange', { deleted: true });
     }
     fields.set(field, value);
     this.#partial.set(exchange, fields);
@@ -446,8 +452,11 @@ export class CredentialSession {
     this.#log(`card expired (${step.kind})`);
   }
 
-  /** A file for a used, cancelled or expired step: deleted unused when it is a delivery for it. */
-  #lateFile(stepId, file) {
+  /**
+   * A file for a used, cancelled or expired step: the intake deletes it unused when it is a
+   * delivery for that card holding its kind of value; anything else is left in place.
+   */
+  async #lateFile(stepId, file) {
     const retired = this.#retiredStep(stepId);
     if (!retired) {
       return {
@@ -456,17 +465,18 @@ export class CredentialSession {
           'this process never issued that step (it may have restarted); the file was not read or removed',
       };
     }
-    let wiped = false;
-    try {
-      this.#consume(file, { delivery: { notBefore: retired.step.issuedAt } }).fill(0);
-      wiped = true;
-    } catch {
-      // Not a delivery for this step: leave it alone.
-    }
-    const code = { used: 'STEP_USED', cancelled: 'STEP_CANCELLED', expired: 'STEP_EXPIRED' }[retired.why];
-    return {
-      error: code,
-      message: `this card is ${retired.why}; ${wiped ? 'the file was deleted unused' : 'nothing was read'}`,
-    };
+    return this.#retiredAnswer(stepId, await this.#intake(this.#intakeRequest(retired.step, file, true)));
+  }
+
+  /** The answer for a retired step, given what the intake did with the file. */
+  #retiredAnswer(stepId, answer) {
+    const retired = this.#retiredStep(stepId);
+    const why = retired?.why ?? 'used';
+    const code = { used: 'STEP_USED', cancelled: 'STEP_CANCELLED', expired: 'STEP_EXPIRED' }[why];
+    let fate;
+    if (answer.ok) fate = 'the file was deleted unused';
+    else if (CONTENT_REFUSALS.includes(answer.code)) fate = LEFT_IN_PLACE;
+    else fate = 'the file was not read or removed';
+    return { error: code, message: `this card is ${why}; ${fate}` };
   }
 }

@@ -1,10 +1,12 @@
 // Review finding 4: a wallet secret submitted into a private card is refused on the raw bytes,
-// never decoded into a JS string, and the buffer that held it is zeroed on every path.
+// never decoded into a JS string, and the buffer that held it is zeroed on every path. Since
+// review round 3 (D5) that code runs in the intake process; here it runs in-process
+// (intakeSecretFile), so the test can watch the buffer. tests/intake.test.mjs covers the boundary.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CredentialSession } from '../src/credentials/session.mjs';
-import { consumeSecretFile } from '../src/credentials/handoff.mjs';
+import { intakeSecretFile } from '../src/credentials/intake.mjs';
 import { deliverSecret, FAKE_KEYS, privateDir, testToken } from './helpers.mjs';
 
 const HEX = 'ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
@@ -48,11 +50,7 @@ function session(t, options = {}) {
   const credentials = new CredentialSession({
     env: {},
     startSigner: null,
-    consume: (file, opts) => {
-      const buffer = consumeSecretFile(file, opts);
-      read.push(buffer);
-      return buffer;
-    },
+    intake: async (request) => intakeSecretFile(request, { observe: (buffer) => read.push(buffer) }),
     ...options,
   });
   t.after(() => credentials.close());

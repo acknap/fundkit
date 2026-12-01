@@ -112,6 +112,10 @@ test('the hot-wallet key never appears in any tool result, MCP message, log line
   assert.equal((await call(session, 'topup_status', { planId: planned.plan.planId })).status, 'unknown');
   w.clients.binance.state.deposits = [binanceDeposit({ txId: sent.txHash, status: 1, amount: '2' })];
   assert.equal((await call(session, 'topup_status', { planId: planned.plan.planId })).status, 'credited');
+  // A receipt without its status field (review round 3, D2).
+  w.clients.binance.state.deposits = [];
+  w.proxy.fault = 'receiptStatus';
+  assert.equal((await call(session, 'topup_status', { planId: planned.plan.planId })).status, 'unknown');
   w.proxy.fault = null;
 
   for (const args of [
@@ -161,6 +165,23 @@ test('the hot-wallet key never appears in any tool result, MCP message, log line
     'EARLIER_TRANSFER_UNRESOLVED',
   );
   await call(session, 'topup_status', { planId: heldPlan.plan.planId });
+
+  // A damaged journal record that holds a transaction (review round 3, D4).
+  const planFile = path.join(w.stateDir, 'plans', `${planned.plan.planId}.json`);
+  const damaged = JSON.parse(fs.readFileSync(planFile, 'utf8'));
+  damaged.plan.hotWalletBalance = '1000000';
+  fs.writeFileSync(planFile, JSON.stringify(damaged));
+  assert.equal((await call(session, 'topup_confirm', { planId: planned.plan.planId })).error, 'PLAN_CORRUPT');
+  assert.equal((await call(session, 'topup_status', { planId: planned.plan.planId })).error, 'PLAN_CORRUPT');
+
+  // A fresh session without exchange credentials asks for them with the chain's view (D3).
+  const fresh = await w.open({ withDoppler: false });
+  assert.equal(
+    (await call(fresh, 'topup_status', { planId: gasPlan.plan.planId })).error,
+    'CREDENTIALS_NEEDED',
+  );
+  await fresh.close();
+  assertClean(fresh.messages, 'an MCP message of the fresh session');
 
   // The signer stops: the next call restarts it (or holds) without leaking anything.
   await session.app.credentials.signer().close();

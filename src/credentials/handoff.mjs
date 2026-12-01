@@ -1,9 +1,9 @@
-// Single-use consumption of a secret the host delivered as a file (T3 Code's `request_secret`
-// with `delivery: "file"` writes a 0600 regular file in a 0700 directory and returns its path).
+// Reading a secret the host delivered as a file (T3 Code's `request_secret` with
+// `delivery: "file"` writes a 0600 regular file in a 0700 directory and returns its path).
 //
-// The value is read once and the file is unlinked before the value is used. A file that is not
-// a private regular file of the current user, or that cannot be removed, is refused, so the
-// value never stays behind on disk because of fundkit. The path is the only thing that ever
+// Only the intake process (intake.mjs) calls these: it reads the file once, checks the value, and
+// deletes the file only when it holds an acceptable value. A file that is not a private regular
+// file of the current user is refused before it is opened. The path is the only thing that ever
 // appears in argv; the value never does.
 
 import fs from 'node:fs';
@@ -75,14 +75,13 @@ function checkPath(file, delivery) {
 }
 
 /**
- * Read the secret in `file` once and delete the file. Returns a Buffer the caller must wipe
- * (`buffer.fill(0)`) after use. Surrounding whitespace (a trailing newline) is not part of
- * the value; with `keepSpaces` (API passphrases may contain spaces) only line breaks at the
- * ends are removed. `delivery` ({notBefore: ms}) adds the host-delivery checks of checkPath.
- * Rejects with FILE_PATH, FILE_MISSING, FILE_UNSAFE, FILE_STALE, FILE_EMPTY or
- * FILE_NOT_CONSUMED; on every rejection after the read the value is wiped and not returned.
+ * Read the secret in `file` once, without deleting it. Returns {buffer, stat}: the value without
+ * surrounding whitespace (with `keepSpaces` only line breaks at the ends are removed) in a Buffer
+ * the caller must wipe (`buffer.fill(0)`), and the file's identity for removeSecretFile.
+ * `delivery` ({notBefore: ms}) adds the host-delivery checks of checkPath. Rejects with FILE_PATH,
+ * FILE_MISSING, FILE_UNSAFE or FILE_STALE, always before any byte is read.
  */
-export function consumeSecretFile(file, { keepSpaces = false, delivery = null } = {}) {
+export function readSecretFile(file, { keepSpaces = false, delivery = null } = {}) {
   const expected = checkPath(file, delivery);
   let fd;
   try {
@@ -90,34 +89,49 @@ export function consumeSecretFile(file, { keepSpaces = false, delivery = null } 
   } catch {
     throw unsafe('the file could not be opened safely');
   }
-  let raw;
   try {
     const opened = fs.fstatSync(fd);
     if (!opened.isFile() || opened.ino !== expected.ino || opened.dev !== expected.dev) {
       throw unsafe('the file changed while it was opened');
     }
-    raw = Buffer.alloc(Math.min(opened.size, MAX_SECRET_FILE_BYTES));
+    const raw = Buffer.alloc(Math.min(opened.size, MAX_SECRET_FILE_BYTES));
     let offset = 0;
     while (offset < raw.length) {
       const read = fs.readSync(fd, raw, offset, raw.length - offset, offset);
       if (read === 0) break;
       offset += read;
     }
-    raw = trimmed(raw, offset, keepSpaces);
+    return { buffer: trimmed(raw, offset, keepSpaces), stat: opened };
   } finally {
     fs.closeSync(fd);
+  }
+}
+
+/**
+ * Delete the file read by readSecretFile, only if the path still names that same file. Rejects
+ * with FILE_NOT_CONSUMED when it changed or cannot be removed.
+ */
+export function removeSecretFile(file, stat) {
+  let now;
+  try {
+    now = fs.lstatSync(file);
+  } catch {
+    throw codedError('FILE_NOT_CONSUMED', 'the secret file disappeared before fundkit could delete it');
+  }
+  if (!now.isFile() || now.ino !== stat.ino || now.dev !== stat.dev) {
+    throw codedError(
+      'FILE_NOT_CONSUMED',
+      'the path names another file than the one read, so nothing was deleted or used',
+    );
   }
   try {
     fs.unlinkSync(file);
   } catch {
-    raw.fill(0);
     throw codedError(
       'FILE_NOT_CONSUMED',
-      'the secret file could not be deleted after reading, so it was not used; nothing was sent',
+      'the secret file could not be deleted after reading, so its value was not used',
     );
   }
-  if (raw.length === 0) throw codedError('FILE_EMPTY', 'the secret file was empty; nothing was sent');
-  return raw;
 }
 
 /** A copy of `buffer[0, length)` without surrounding ASCII whitespace; the original is wiped. */
