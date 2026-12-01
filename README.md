@@ -341,7 +341,9 @@ matches the hash itself (case-insensitive, with or without `0x`), at most 20 pag
 page in each window of over seven (Binance) or almost five (Bybit) years of sparse history. The search has three
 outcomes: the matching record; a completed search without it ("no deposit"); or an incomplete search
 (`HISTORY_INCOMPLETE`): a row whose hash field (`txId`, `txID`) is not a JSON string, a Bybit `nextPageCursor` that
-is not a string, a window's page cap reached while more pages remain (a cursor left, a full last Binance page), or
+is not a string, a full Bybit page (50 records) without the match whose `nextPageCursor` is missing or `null`
+(neither a cursor to the next page nor Bybit's end of history, an empty string), a window's page cap reached while
+more pages remain (a cursor left, a full last Binance page), or
 the request budget used up before every window was searched. Only a completed search is a valid negative; an
 incomplete one is reported under `unavailable` like an unreadable exchange.
 

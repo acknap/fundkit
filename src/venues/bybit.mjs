@@ -246,7 +246,9 @@ export function createBybitVenue(client) {
      * that finds nothing, every window is paged through and matched here (at most
      * RECORDS_MAX_PAGES pages per window). The search is incomplete (HISTORY_INCOMPLETE, never
      * null) when a row's `txID` is not a readable string, a page's `nextPageCursor` is not a
-     * string, the page cap of a window is reached while a cursor is left, or the request budget
+     * string, a full page without a match has no `nextPageCursor` (missing or null: neither a
+     * cursor nor the documented end-of-history value ""), the page cap of a window is reached while
+     * a cursor is left, or the request budget
      * (RECORDS_MAX_REQUESTS) runs out first.
      */
     async findDeposit(network, txHash, { since, until } = {}) {
@@ -282,6 +284,15 @@ export function createBybitVenue(client) {
           const next = result.nextPageCursor;
           if (next !== undefined && next !== null && typeof next !== 'string') {
             throw historyIncomplete(VENUE, `nextPageCursor is ${JSON.stringify(next)}, not a string`);
+          }
+          // H3 (repair round 9): a full page may be followed by more. Without a cursor to go on and
+          // without Bybit's documented end of history (an empty string), the rest is unread.
+          if (!row && (next === undefined || next === null) && result.rows.length >= RECORDS_PAGE) {
+            throw historyIncomplete(
+              VENUE,
+              `${of(i)}: a full page of ${result.rows.length} records came with nextPageCursor ` +
+                `${next === undefined ? 'missing' : 'null'}, neither a cursor to the next page nor the end of the history ("")`,
+            );
           }
           cursor = next ?? '';
           if (!cursor) break;
