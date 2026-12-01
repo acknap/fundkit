@@ -131,8 +131,9 @@ row with `travelRuleStatus` 1 (travel rule information required) is held whateve
 (`/v5/asset/deposit/query-record`, [status docs](https://bybit-exchange.github.io/docs/v5/enum#depositstatus),
 [record docs](https://bybit-exchange.github.io/docs/v5/asset/deposit/deposit-record)): `3`, `10012`, `70012`
 credited; `4`, `70011` failed; `0`, `1`, `2`, `7`, `10011`, `70013` pending; whatever the status, `depositType`
-20 (AML check, materials required) or 50 (blocked deposit) and `travelRuleStatus` 1 (counterparty information
-required) are held, with the exchange's meaning in `exchangeStatus.text`. Any undocumented value is reported as
+10 (daily deposit limit reached), 20 (AML check, materials required) or 50 (blocked deposit) and
+`travelRuleStatus` 1 (counterparty information required), 2 (travel-rule review pending) or 3 (travel-rule
+review rejected) are held, with Bybit's own text in `exchangeStatus.text`. Any undocumented value is reported as
 `pending` with the raw value.
 
 **Deposit lookup.** `topup_status` queries the exchange's deposit history filtered by the transaction hash

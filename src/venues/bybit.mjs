@@ -51,19 +51,21 @@ const DEPOSIT_STATUS = Object.freeze({
 });
 
 /**
- * Compliance fields of a deposit record, from the official docs:
+ * Compliance fields of a deposit record, quoted from the official docs:
  * https://bybit-exchange.github.io/docs/v5/asset/deposit/deposit-record
- * depositType 20: "the deposit hit AML checks, the user must submit materials on the web";
- * depositType 50: "blocked due to account or compliance restriction, withdraw via the web";
- * travelRuleStatus 1: "CollectInfo: counterparty info required, re-submit the questionnaire".
- * Each needs the account owner to act, so the deposit is held whatever its `status` says.
+ * depositType 10, 20, 50 and travelRuleStatus 1, 2, 3 each stop or delay the credit until Bybit or
+ * the account owner acts, so the deposit is held whatever its `status` says, with Bybit's own text.
+ * depositType 0 ("normal deposit") and travelRuleStatus 0 ("Approved") keep the status mapping.
  */
 const DEPOSIT_TYPE_HOLD = Object.freeze({
-  20: 'depositType 20: AML check hit; Bybit asks you to submit materials on the web',
-  50: 'depositType 50: deposit blocked by an account or compliance restriction; Bybit asks you to act on the web',
+  10: 'depositType 10: "the deposit reaches daily deposit limit"',
+  20: 'depositType 20: "hit AML deposit, please go to web to submit materials"',
+  50: 'depositType 50: "The deposit has been blocked due to an account or compliance restriction, pls go to web to withdraw the funds"',
 });
 const TRAVEL_RULE_HOLD = Object.freeze({
-  1: 'travelRuleStatus 1 (CollectInfo): counterparty information required; Bybit asks you to submit the travel-rule questionnaire',
+  1: 'travelRuleStatus 1: "CollectInfo — counterparty info required, re-submit questionnaire"',
+  2: 'travelRuleStatus 2: "Pending — under review, poll the deposit query endpoint"',
+  3: 'travelRuleStatus 3: "Rejected — rejected or failed (including cancelled)"',
 });
 
 export function bybitDepositStatus(row) {

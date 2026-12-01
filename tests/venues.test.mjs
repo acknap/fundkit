@@ -352,11 +352,32 @@ for (const [fields, text] of BYBIT_HOLDS) {
   });
 }
 
-test('bybit: depositType 0 / 10 and travelRuleStatus 0 / 2 keep the status mapping', async () => {
+// Repair round 2, N4: depositType 10 (daily deposit limit) and travelRuleStatus 2 (Pending) / 3
+// (Rejected) are held too, with Bybit's own text
+// (https://bybit-exchange.github.io/docs/v5/asset/deposit/deposit-record).
+const BYBIT_MORE_HOLDS = [
+  [{ depositType: '10', status: 2 }, /depositType 10.*the deposit reaches daily deposit limit/],
+  [{ depositType: 10, status: 3 }, /depositType 10.*the deposit reaches daily deposit limit/],
+  [{ travelRuleStatus: '2', status: 2 }, /travelRuleStatus 2.*Pending.*under review/],
+  [{ travelRuleStatus: 2, status: 3 }, /travelRuleStatus 2.*Pending.*under review/],
+  [{ travelRuleStatus: '3', status: 2 }, /travelRuleStatus 3.*Rejected.*rejected or failed/],
+  [{ travelRuleStatus: 3, status: 3 }, /travelRuleStatus 3.*Rejected.*rejected or failed/],
+];
+
+for (const [fields, text] of BYBIT_MORE_HOLDS) {
+  test(`bybit: ${JSON.stringify(fields)} -> held with Bybit's text`, async () => {
+    const client = fakeBybitClient({ deposits: [bybitDeposit({ txID: HASH, ...fields })] });
+    const found = await createVenue('bybit', client).findDeposit(NETWORKS.bsc, HASH);
+    assert.equal(found.status, 'held');
+    assert.match(found.exchangeStatus.text, text);
+  });
+}
+
+test('bybit: depositType 0 and travelRuleStatus 0 keep the status mapping', async () => {
   for (const fields of [
     { depositType: '0', travelRuleStatus: '0', status: 3, expected: 'credited' },
-    { depositType: '10', status: 2, expected: 'pending' },
-    { travelRuleStatus: '2', status: 2, expected: 'pending' },
+    { depositType: 0, travelRuleStatus: 0, status: 2, expected: 'pending' },
+    { depositType: '0', status: 4, expected: 'failed' },
   ]) {
     const { expected, ...row } = fields;
     const client = fakeBybitClient({ deposits: [bybitDeposit({ txID: HASH, ...row })] });
