@@ -378,7 +378,9 @@ nothing: the plan and card then say `Token contract not confirmed by <Exchange>.
 WhiteBIT's reads create the owner's address on first use; on the others, an account without one holds
 `DEPOSIT_ADDRESS_MISSING` (open the exchange's deposit page for USDT on that network once). fundkit never calls an
 address-create endpoint. OKX uses the row marked `selected`; KuCoin the v3 endpoint; Bitget its own chain id
-`BEP20`; MEXC the row whose `network` is the currency-config row's.
+`BEP20`; MEXC the row whose `network` is the currency-config row's. A MEXC deposit record's `coin` is `USDT`, or
+`USDT-<network>` with the plan's `netWork` id or config-row network name (any case); anything else is
+`BAD_RESPONSE`.
 
 **Exchange field types.** Every exchange field fundkit decides on must have its documented JSON type on the
 wire, as recorded from the raw response (`src/venues/wire.mjs`), not as ccxt hands it over: ccxt re-quotes every

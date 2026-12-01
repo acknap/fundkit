@@ -224,3 +224,29 @@ test('mexc: keyCheck names SPOT_WITHDRAW_READ', async () => {
   assert.equal(got.error.code, 'KEY_CANNOT_READ');
   assert.match(got.error.message, /SPOT_WITHDRAW_READ/);
 });
+
+// Repair round 1, item 5: ccxt 4.5.95's recorded MEXC history rows carry `coin` as
+// `<COIN>-<network>` ("USDC-TRX"). "USDT", or "USDT-<suffix>" whose suffix is the plan's netWork id
+// or its config row's network name (case-insensitive), is USDT on the plan's chain.
+test('mexc: history coin "USDT" or "USDT-<plan network>"; another coin or network is BAD_RESPONSE', async () => {
+  const cases = [
+    ['USDT', bsc, 'credited'],
+    ['USDT-BSC', bsc, 'credited'],
+    ['USDT-bsc', bsc, 'credited'],
+    [`USDT-${NAMES.bsc}`, bsc, 'credited'],
+    ['USDT-ARB', arbitrum, 'credited'],
+    ['USDT-TRX', bsc, 'BAD_RESPONSE'],
+    ['USDT-ARB', bsc, 'BAD_RESPONSE'],
+    ['USDC-BSC', bsc, 'BAD_RESPONSE'],
+    ['USDT-', bsc, 'BAD_RESPONSE'],
+    ['USDTX', bsc, 'BAD_RESPONSE'],
+  ];
+  for (const [coin, network, expected] of cases) {
+    const { venue } = await wiredVenue(
+      'mexc',
+      mexc({ records: [record({ coin, network: network.ids.mexc })] }),
+    );
+    const got = await outcome(venue.findDeposit(network, HASH, { since: since() }));
+    assert.equal(got.value?.status ?? got.error?.code, expected, `${coin}: ${got.error?.message}`);
+  }
+});

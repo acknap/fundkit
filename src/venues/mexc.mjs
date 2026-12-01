@@ -87,6 +87,22 @@ export function createMexcVenue(client) {
     );
   }
 
+  /**
+   * Whether a history record's `coin` names USDT on the plan's chain (repair round 1, item 5): the
+   * history rows ccxt 4.5.95 records carry `<COIN>-<network>` ("USDC-TRX"), so "USDT", or
+   * "USDT-<suffix>" whose suffix is the plan's `netWork` id or its config row's `network` name
+   * (case-insensitive). The config row is read only when the suffix is not the id.
+   */
+  async function usdtOnPlanChain(coin, network) {
+    if (coin === COIN) return true;
+    if (!coin.startsWith(`${COIN}-`)) return false;
+    const suffix = coin.slice(COIN.length + 1).toLowerCase();
+    if (suffix === '') return false;
+    if (suffix === network.ids.mexc.toLowerCase()) return true;
+    const config = await configRow(network);
+    return typeof config.network === 'string' && suffix === config.network.toLowerCase();
+  }
+
   return {
     exchange: 'mexc',
     label: VENUE,
@@ -190,8 +206,11 @@ export function createMexcVenue(client) {
       requireType(row, 'status', 'integer', { tracked, what });
       requireType(row, 'coin', 'string', { tracked, what });
       requireType(row, 'network', 'string', { tracked, what });
-      if (row.coin !== COIN) {
-        throw hold('BAD_RESPONSE', `${what} is for ${JSON.stringify(row.coin)}, not USDT`);
+      if (!(await usdtOnPlanChain(row.coin, network))) {
+        throw hold(
+          'BAD_RESPONSE',
+          `${what} is for ${JSON.stringify(row.coin)}, not USDT or USDT-<${network.ids.mexc}> (${network.label})`,
+        );
       }
       const { status, text, raw } = statusFrom(DEPOSIT_STATUS, integerOf(row.status), row.status, VENUE);
       return {
