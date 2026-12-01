@@ -18,7 +18,7 @@ import { parseTransaction, decodeFunctionData, erc20Abi, keccak256 } from 'viem'
 import { compareDecimal, formatUnits, parseAmount } from '../amount.mjs';
 import { askApproval } from '../card.mjs';
 import { errorText, isInsufficientFunds, nodeText } from '../chain.mjs';
-import { exchangeLabel, normalizeExchange } from '../credentials/exchanges.mjs';
+import { EXCHANGE_CHOICES, exchangeLabel, normalizeExchange } from '../credentials/exchanges.mjs';
 import { hold, isHold } from '../errors.mjs';
 import { redact } from '../log.mjs';
 import { NETWORKS, explorerLink } from '../networks.mjs';
@@ -135,7 +135,7 @@ export function createTopupTools({
       return {
         error: 'UNKNOWN_EXCHANGE',
         hold: true,
-        message: 'exchange must be binance or bybit',
+        message: `exchange must be one of: ${EXCHANGE_CHOICES}`,
         nothingSent: true,
       };
     }
