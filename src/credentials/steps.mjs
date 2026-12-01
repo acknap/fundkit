@@ -138,6 +138,7 @@ export function manualSecretStep(step, { remaining }) {
   const what = {
     apiKey: `The API key of your own ${label} account`,
     secret: `The API secret of that same ${label} API key`,
+    password: `The API passphrase you chose when you created that same ${label} API key`,
   }[step.field];
   return secretStep(
     step,

@@ -1,16 +1,20 @@
 // Exchange API credentials entered by hand: the fields of one exchange, their labels, and the
 // checks a value must pass. Nothing here ever accepts a wallet private key or a seed phrase.
 
-import { exchangeLabel } from './exchanges.mjs';
+import { exchangeLabel, needsPassphrase } from './exchanges.mjs';
 
 export const FIELDS = Object.freeze({
   apiKey: { label: 'API key' },
   secret: { label: 'API secret' },
+  password: { label: 'API passphrase' },
 });
 
-/** The fields of one exchange, in the order they are asked: API key, then API secret. */
-export function manualFields() {
-  return ['apiKey', 'secret'];
+/**
+ * The fields of one exchange, in the order they are asked: API key, API secret, then (OKX, Bitget,
+ * KuCoin) the API passphrase.
+ */
+export function manualFields(exchange) {
+  return ['apiKey', 'secret', ...(exchange && needsPassphrase(exchange) ? ['password'] : [])];
 }
 
 export function fieldLabel(exchange, field) {
@@ -19,6 +23,8 @@ export function fieldLabel(exchange, field) {
 
 const MIN_KEY_LENGTH = 8;
 const MAX_KEY_LENGTH = 512;
+/** An API passphrase is chosen by the owner when the key is created; it may be shorter than a key. */
+const MIN_PASSPHRASE_LENGTH = 4;
 
 // Every check below reads the raw bytes of a delivered value; none decodes them into a string,
 // so a refused value never exists as a JS string (which could not be wiped).
@@ -128,14 +134,17 @@ export function walletSecretProblem(bytes) {
 
 /**
  * Why the raw `bytes` cannot be this field, or null when they can. API keys and secrets are one
- * visible ASCII word of 8 to 512 characters; a wallet secret is refused for every field.
+ * visible ASCII word of 8 to 512 characters, an API passphrase one of 4 to 512; a wallet secret is
+ * refused for every field.
  */
 export function fieldBytesProblem(field, bytes) {
   if (bytes.length === 0) return 'the value is empty';
   const wallet = walletSecretProblem(bytes);
   if (wallet) return wallet;
-  if (bytes.length < MIN_KEY_LENGTH || bytes.length > MAX_KEY_LENGTH || !bytes.every(isVisibleAscii)) {
-    return `an API ${field === 'apiKey' ? 'key' : 'secret'} is one word of 8 to 512 visible ASCII characters`;
+  const min = field === 'password' ? MIN_PASSPHRASE_LENGTH : MIN_KEY_LENGTH;
+  if (bytes.length < min || bytes.length > MAX_KEY_LENGTH || !bytes.every(isVisibleAscii)) {
+    const what = { apiKey: 'key', secret: 'secret', password: 'passphrase' }[field] ?? 'secret';
+    return `an API ${what} is one word of ${min} to ${MAX_KEY_LENGTH} visible ASCII characters`;
   }
   return null;
 }

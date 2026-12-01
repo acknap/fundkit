@@ -3,14 +3,15 @@
 // signer started with the Doppler token, and the pending private cards.
 //
 // A secret step is one private card the agent opens: a Doppler Service Token, or one field of a
-// manual entry (API key, then API secret, per exchange). Each step is single use and expires; a
+// manual entry (API key, then API secret, then the API passphrase where the exchange has one, per
+// exchange). Each step is single use and expires; a
 // manual entry that is cancelled, expires or fails part-way keeps none of its fields for that
 // exchange. No value is ever returned, logged or put into an error message.
 
 import crypto from 'node:crypto';
 import { DopplerClient, dopplerApiBase } from './doppler.mjs';
 import { codedError } from '../errors.mjs';
-import { dopplerNames, exchangeLabel, exchangeList } from './exchanges.mjs';
+import { dopplerNames, EXCHANGE_CHOICES, exchangeLabel, exchangeList } from './exchanges.mjs';
 import { fieldLabel, manualFields } from './fields.mjs';
 import { CONTENT_REFUSALS } from './intake.mjs';
 import { runIntake } from './intake-client.mjs';
@@ -43,7 +44,7 @@ export class CredentialSession {
   /** @type {DopplerClient|null} */
   #doppler = null;
   #signer = null;
-  /** exchange -> {apiKey, secret, source} */
+  /** exchange -> {apiKey, secret, password?, source} (`password`: OKX, Bitget, KuCoin passphrase) */
   #keys = new Map();
   /** exchange -> Map(field -> value), a manual entry in progress */
   #partial = new Map();
@@ -115,7 +116,7 @@ export class CredentialSession {
 
   /**
    * The API credentials for one exchange: the manual entry, else the Doppler session's (read once
-   * from Doppler and kept). Returns {apiKey, secret, source} or null; a Doppler read that fails
+   * from Doppler and kept). Returns {apiKey, secret, password?, source} or null; a Doppler read that fails
    * returns null and records the reason for `missingReason`.
    */
   async keysFor(exchange) {
@@ -149,7 +150,7 @@ export class CredentialSession {
   values() {
     const values = [];
     if (this.#doppler?.token()) values.push(this.#doppler.token());
-    for (const keys of this.#keys.values()) values.push(keys.apiKey, keys.secret);
+    for (const keys of this.#keys.values()) values.push(keys.apiKey, keys.secret, keys.password);
     for (const fields of this.#partial.values()) values.push(...fields.values());
     return values.filter((value) => typeof value === 'string' && value.length > 0);
   }
@@ -174,7 +175,9 @@ export class CredentialSession {
   /** fundkit_credentials: the operator chose a provider; open its first card. */
   async start({ provider, exchanges, resume }) {
     const list = exchangeList(exchanges);
-    if (!list) return { error: 'UNKNOWN_EXCHANGE', message: 'name the exchanges: binance and/or bybit' };
+    if (!list) {
+      return { error: 'UNKNOWN_EXCHANGE', message: `name the exchanges, each one of: ${EXCHANGE_CHOICES}` };
+    }
     const kept = boundedResume(resume);
     if (provider === 'doppler') {
       if (this.#doppler) return this.#ready({ provider, already: true, resume: kept });
@@ -322,11 +325,12 @@ export class CredentialSession {
       throw codedError('DOPPLER_BAD_RESPONSE', 'the Doppler read returned an incomplete answer');
     }
     for (const exchange of exchanges) {
-      const [keyName, secretName] = dopplerNames(exchange);
+      const [keyName, secretName, passwordName] = dopplerNames(exchange);
       if (this.#keys.get(exchange)?.source === 'manual') continue;
       this.#keys.set(exchange, {
         apiKey: values[keyName],
         secret: values[secretName],
+        ...(passwordName ? { password: values[passwordName] } : {}),
         source: 'doppler',
       });
     }
@@ -364,6 +368,7 @@ export class CredentialSession {
       this.#keys.set(exchange, {
         apiKey: fields.get('apiKey'),
         secret: fields.get('secret'),
+        ...(fields.has('password') ? { password: fields.get('password') } : {}),
         source: 'manual',
       });
       this.#partial.delete(exchange);
