@@ -176,8 +176,22 @@ export async function world(
   };
   const hotTxCount = async (key = 'bsc') =>
     chains[key].anvil.client.getTransactionCount({ address: TEST_KEY_ADDRESS });
-  const outgoing = async (key = 'bsc') =>
-    (await chains[key].usdt.transfers()).filter((event) => event.args.from === TEST_KEY_ADDRESS);
+  // anvil answers eth_sendRawTransaction before the automined block's logs can be read (an
+  // immediate log read missed the transfer 61 times in 300 on anvil 1.10.1), so wait (at most 5 s)
+  // until the hot wallet has no pending transaction left, then read the Transfer events.
+  const settled = async (key) => {
+    const { client } = chains[key].anvil;
+    const count = (blockTag) => client.getTransactionCount({ address: TEST_KEY_ADDRESS, blockTag });
+    for (const deadline = Date.now() + 5_000; Date.now() < deadline; ) {
+      const [latest, pending] = await Promise.all([count('latest'), count('pending')]);
+      if (latest === pending) return;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  };
+  const outgoing = async (key = 'bsc') => {
+    await settled(key);
+    return (await chains[key].usdt.transfers()).filter((event) => event.args.from === TEST_KEY_ADDRESS);
+  };
   return {
     chains,
     proxy,
