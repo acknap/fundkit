@@ -285,7 +285,7 @@ export function createTopupTools({
         `the journal record of plan ${planId} ${damage}, so fundkit cannot trust it and treats the plan as ` +
         'possibly sent: its payment status is unknown, and fundkit never signs or sends this plan again. ' +
         (hash
-          ? `The damaged record names transaction ${hash}${network ? '' : ' (its chain is unreadable)'}; check it with the explorer link. `
+          ? `The damaged record names transaction ${hash}; ${network ? 'check it with the explorer link' : 'its chain is unreadable, so look it up on the BSC and Arbitrum One explorers'}. `
           : `It names no readable transaction: check ${heldScope(hints)} on a block explorer for this plan's transfer. `) +
         `Until fundkit can see that this transaction can no longer be mined, it signs nothing more from ${heldScope(hints)}. ` +
         `What to do: ${UNBLOCK}.`,
