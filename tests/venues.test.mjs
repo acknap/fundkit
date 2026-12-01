@@ -71,7 +71,7 @@ for (const [exchange, f] of Object.entries(FACTORIES)) {
   test(`${exchange}: memo required holds`, async () => {
     const client =
       exchange === 'binance'
-        ? f.fake({ networks: { bsc: { sameAddress: true } } })
+        ? f.fake({ networks: { bsc: { withdrawTag: true } } })
         : f.fake({ tag: '123456' });
     const venue = createVenue(exchange, client);
     const code =
@@ -208,6 +208,34 @@ test('binance: of several address rows the isDefault 1 row is used; it must matc
     await holdCode(createVenue('binance', noDefault).depositAddress(NETWORKS.bsc)),
     'NETWORK_NOT_LISTED',
   );
+});
+
+// Repair round 2, N5: Binance marks `sameAddress` "Obsoleted, recomment to use withdrawTag";
+// `withdrawTag` is "If the coin needs to provide memo to withdraw"
+// (https://developers.binance.com/docs/wallet/capital, All Coins' Information).
+test('binance: the memo flag is withdrawTag, not the obsolete sameAddress', async () => {
+  const flagged = fakeBinanceClient({ networks: { bsc: { withdrawTag: true, sameAddress: false } } });
+  assert.equal(await holdCode(createVenue('binance', flagged).networkStatus(NETWORKS.bsc)), 'MEMO_REQUIRED');
+  const obsolete = fakeBinanceClient({ networks: { bsc: { withdrawTag: false, sameAddress: true } } });
+  assert.equal((await createVenue('binance', obsolete).networkStatus(NETWORKS.bsc)).enabled, true);
+});
+
+for (const bad of [undefined, null, 'false', 0, 1, 'true']) {
+  test(`binance: an unreadable withdrawTag (${JSON.stringify(bad)}) holds`, async () => {
+    const networks = { bsc: { withdrawTag: bad }, arbitrum: { depositEnable: true } };
+    const client = fakeBinanceClient({ networks });
+    assert.equal(
+      await holdCode(createVenue('binance', client).networkStatus(NETWORKS.bsc)),
+      'MEMO_FLAG_UNREADABLE',
+    );
+  });
+}
+
+test('binance: withdrawTag false and a non-empty address-row tag still holds', async () => {
+  const client = fakeBinanceClient({ networks: { bsc: { withdrawTag: false } }, tag: '42' });
+  const venue = createVenue('binance', client);
+  assert.equal((await venue.networkStatus(NETWORKS.bsc)).enabled, true);
+  assert.equal(await holdCode(venue.depositAddress(NETWORKS.bsc)), 'MEMO_REQUIRED');
 });
 
 test('binance: depositDust is never taken as the minimum', async () => {

@@ -83,7 +83,18 @@ export function createBinanceVenue(client) {
         `Binance ${network.ids.binance} USDT contract is not ${network.usdt} (${network.label})`,
       );
     }
-    if (row.sameAddress === true) noMemo('required', { venue: VENUE, field: 'sameAddress', network });
+    // The memo flag of the network row (All Coins' Information,
+    // https://developers.binance.com/docs/wallet/capital): `withdrawTag` "If the coin needs to provide
+    // memo to withdraw"; `sameAddress` is "Obsoleted, recomment to use withdrawTag" and is not read.
+    // Only a boolean is readable; anything else holds. The address row's `tag` is checked as well.
+    if (typeof row.withdrawTag !== 'boolean') {
+      throw hold(
+        'MEMO_FLAG_UNREADABLE',
+        `Binance withdrawTag for USDT on ${network.label} is not true or false ` +
+          `(${JSON.stringify(row.withdrawTag ?? null)}), so fundkit cannot tell whether a memo is required`,
+      );
+    }
+    if (row.withdrawTag) noMemo('required', { venue: VENUE, field: 'withdrawTag', network });
     return row;
   }
 

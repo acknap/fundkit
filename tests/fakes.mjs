@@ -12,7 +12,7 @@ function failing(error) {
 
 /**
  * A fake Binance client. `state` fields (all optional) change its answers:
- * networks: {bsc: {depositEnable, contractAddress, sameAddress, busy, depositMin?}, arbitrum: ...}
+ * networks: {bsc: {depositEnable, contractAddress, withdrawTag, busy, depositMin?}, arbitrum: ...}
  * address: the deposit address (both reads), addressListAddress / gatedAddress: override one read
  * addressListCoin: the address row's `coin` (default 'ETH'); addressRows: the whole address list
  * tag: the address tag; deposits: rows for sapiGetCapitalDepositHisrec; restrictions: key check.
@@ -38,6 +38,7 @@ export function fakeBinanceClient(state = {}) {
       withdrawEnable: true,
       contractAddress: network.usdt.toLowerCase(),
       sameAddress: false,
+      withdrawTag: false,
       memoRegex: '',
       depositDust: '0.01',
       busy: false,

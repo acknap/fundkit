@@ -153,9 +153,9 @@ error (for example `RPC_UNAVAILABLE`) carries the hash and never says that nothi
 | `NETWORK_UNSUPPORTED` | the named network is not `bsc` or `arbitrum` |
 | `DEPOSIT_DISABLED` | the named network's USDT deposit is disabled or busy on the account |
 | `NO_NETWORK_ENABLED` | USDT deposits are disabled on every supported network (names each) |
-| `NETWORK_NOT_LISTED`, `AMBIGUOUS_ROWS`, `BAD_RESPONSE`, `WRONG_CHAIN`, `WRONG_COIN` | the exchange's answer is missing, ambiguous or for something else |
+| `NETWORK_NOT_LISTED`, `AMBIGUOUS_ROWS`, `BAD_RESPONSE`, `WRONG_CHAIN`, `WRONG_COIN` | the exchange's answer is missing, ambiguous or for something else (Binance's deposit address list row must name the address space `ETH`, which Binance documents for every EVM network) |
 | `CONTRACT_MISMATCH` | the exchange's USDT contract for the network is not the table's |
-| `MEMO_REQUIRED` | the exchange requires a memo/tag on that network |
+| `MEMO_REQUIRED`, `MEMO_FLAG_UNREADABLE` | the exchange requires a memo/tag on that network (Binance: the network row's `withdrawTag` is `true`, or the address row has a `tag`; Bybit: `tagDeposit` is set), or Binance's `withdrawTag` is not `true`/`false` |
 | `READS_DISAGREE` | the two deposit address reads disagree |
 | `ADDRESS_INVALID`, `ADDRESS_CHECKSUM`, `ADDRESS_ZERO`, `ADDRESS_IS_CONTRACT`, `ADDRESS_IS_HOT_WALLET` | the deposit address is not a usable EVM recipient |
 | `DEPOSIT_MINIMUM_UNREADABLE` | the exchange publishes a minimum that is not an exact decimal |
