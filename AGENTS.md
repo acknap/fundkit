@@ -54,8 +54,13 @@ USDT from one EVM hot wallet. See README.md for behaviour, secrets and tools.
 - Exchange amounts (minimum, dust, credited amount) come only from decimal strings that were JSON strings on the
   wire (`src/venues/wire.mjs`); never convert a number. An unreadable deposit-enable flag holds; only the
   documented disabled value skips a network.
+- Every other exchange field fundkit decides on (flags, contract, status codes, retCode) is checked against its
+  documented JSON type on the wire with `typeProblem`/`requireType` in `src/venues/common.mjs`; every list read
+  goes through `rowsOf` (a missing or malformed list is `BAD_RESPONSE`, never empty).
 - A broadcast is `sent` only when the node answers with the transaction's own hash; `failed` only for a reverted
-  receipt with no matching exchange record.
+  receipt with no matching exchange record that was read from a well-formed history. A transaction in a block
+  without a receipt from this node is "mined, outcome unknown", never "not mined".
+- A card whose `topup_confirm` request is cancelled (its abort signal) before the answer is unanswered.
 - Nonces: hold the wallet+chain lock from the nonce choice through the broadcast attempt, and never sign while
   another plan's journaled transaction on that wallet and chain has an unused nonce.
 - No test may contact a real exchange, Doppler or a public RPC; use the fakes in `tests/`.

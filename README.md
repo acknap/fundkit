@@ -101,9 +101,9 @@ refuses any value that **contains** wallet-key material anywhere, whatever wraps
 contiguous hex digits (a private key, any letter case, also with a few of its 64 digits missing), 12 or more
 consecutive words of letters separated by anything but letters and digits (a seed phrase of 12, 15, 18, 21 or
 24 words, any letter case), an extended private key (`xprv…`) or a PEM private key block. Only these forms are
-detected: a wallet key in any other encoding (for example base64, or hex split into groups by spaces or dashes) is not recognised, so never paste
-one. Exchange keys never match these: Binance's documented HMAC
-key and secret are 64 letters and digits of mixed case, not hex
+detected: a wallet key in any other encoding (for example base64, or hex split into groups by spaces or
+dashes) is not recognised, so never paste one. Exchange keys never match these: Binance's documented HMAC key
+and secret are 64 letters and digits of mixed case, not hex
 ([example](https://github.com/binance/binance-spot-api-docs/blob/master/rest-api.md#signed-endpoint-examples-for-post-apiv3order));
 Bybit's docs give no format (their placeholder is 18 characters), and its keys are one word of letters and
 digits. A Binance Ed25519/RSA or Bybit RSA private key (PEM) cannot be entered on a card. The intake refuses
@@ -153,8 +153,10 @@ back the deposit (Binance `2`, Bybit `4` and `70011`) is `held` with its own tex
 and a plain note (`exchangeNote`): with a successful receipt, the USDT left the hot wallet on-chain and the
 exchange rejected or rolled back the credit, so the owner contacts the exchange with the hash. With a successful receipt and no
 record yet: `pending`; with a receipt without a recognisable status and no record: `unknown`, pointing to the
-explorer link. With no receipt and no record: `pending` while the node still has the transaction,
-otherwise `unknown`, saying that this RPC node shows no receipt and whether the hot wallet's nonce has moved on,
+explorer link. With no receipt but the transaction in a block on this node (a node that withholds the
+receipt), and no record: `unknown`, keeping the block number: "mined in block N, receipt not available from this
+node, execution outcome unknown", never "not mined". With no receipt and no record: `pending` while the node
+still has the transaction in its pool, otherwise `unknown`, saying that this RPC node shows no receipt and whether the hot wallet's nonce has moved on,
 so the owner checks the explorer link. fundkit never infers `failed` or "moved no USDT" from the nonce. The RPC
 node and the exchange are read independently: when one of them cannot be read, the answer still carries the
 hash, the explorer link and what the other gave, and `unavailable` names the part that failed (`rpc` or
@@ -263,6 +265,19 @@ review rejected) are held, with Bybit's own text in `exchangeStatus.text`. Any u
 `pending` with the raw value. The credited amount is taken only from a decimal string sent as a JSON string;
 otherwise the answer has `amount: null` and `amountUnavailable` with the reason.
 
+**Exchange field types.** Every exchange field fundkit decides on must have its documented JSON type on the
+wire, as recorded from the raw response (`src/venues/wire.mjs`), not as ccxt hands it over: ccxt re-quotes every
+number of a response that holds an integer above 2^53, so the JSON number `1` would otherwise pass as the string
+`"1"`. Strings: Bybit `chainDeposit`, `depositMin`, `contractAddress`, `depositType`; Binance `depositMin`,
+`depositDust`, `contractAddress`; credited amounts. Integers: Bybit `retCode`, `status`, `travelRuleStatus`;
+Binance `status`, `travelRuleStatus`, `isDefault`. Booleans: Binance `depositEnable`, `busy`, `withdrawTag`. A
+mismatch holds: `DEPOSIT_FLAG_UNREADABLE`, `MEMO_FLAG_UNREADABLE`, `CONTRACT_MISMATCH`,
+`DEPOSIT_MINIMUM_UNREADABLE`/`DEPOSIT_DUST_UNREADABLE`, or `BAD_RESPONSE` for a deposit record (then
+`topup_status` treats the exchange as unreadable). Every list read (coin info rows and chains, Binance
+`networkList` and address list, each deposit-history page: Bybit `result.rows`, Binance the top-level list) must
+be a list of records; a missing or malformed one is `BAD_RESPONSE`, never an empty history, so it can never
+make a reverted receipt `failed`.
+
 **Deposit lookup.** `topup_status` queries the exchange's deposit history filtered by the transaction hash
 (Binance `txId`, Bybit `txID`) from 10 minutes before the plan was created, within each API's maximum window
 (Binance 90 days, Bybit 30 days). When the filter finds nothing, it pages through that window and matches the
@@ -282,9 +297,9 @@ nothing was sent.
 | `AMOUNT_TOO_PRECISE` | a non-zero digit beyond the decimal places the token has (18 on BSC, 6 on Arbitrum); trailing zeros are accepted |
 | `NETWORK_UNSUPPORTED` | the named network is not `bsc` or `arbitrum` |
 | `DEPOSIT_DISABLED` | the named network's USDT deposit is disabled or busy on the account |
-| `DEPOSIT_FLAG_UNREADABLE` | the exchange's deposit flag for a network is unreadable (Binance `depositEnable` or `busy` not `true`/`false`; Bybit `chainDeposit` not `"0"`/`"1"`); it names the network and the field. Only the documented disabled value skips a network in the default choice |
+| `DEPOSIT_FLAG_UNREADABLE` | the exchange's deposit flag for a network is unreadable (Binance `depositEnable` or `busy` not the JSON boolean `true`/`false`; Bybit `chainDeposit` not the JSON string `"0"`/`"1"`, a JSON number included); it names the network and the field. Only the documented disabled value skips a network in the default choice |
 | `NO_NETWORK_ENABLED` | without a named network: no supported network is usable on the account (each is named with why: not listed, disabled or busy). A network the account does not list is skipped like a disabled one; a read failure or malformed data still holds |
-| `NETWORK_NOT_LISTED`, `AMBIGUOUS_ROWS`, `BAD_RESPONSE`, `WRONG_CHAIN`, `WRONG_COIN` | the exchange's answer is missing, ambiguous or for something else (Binance's deposit address list row must name the address space `ETH`, which Binance documents for every EVM network) |
+| `NETWORK_NOT_LISTED`, `AMBIGUOUS_ROWS`, `BAD_RESPONSE`, `WRONG_CHAIN`, `WRONG_COIN` | the exchange's answer is missing, ambiguous, malformed (a list that is not a list of records, a field of another JSON type than documented; see **Exchange field types**) or for something else (Binance's deposit address list row must name the address space `ETH`, which Binance documents for every EVM network) |
 | `CONTRACT_MISMATCH` | the exchange's USDT contract for the network is not the table's |
 | `MEMO_REQUIRED`, `MEMO_FLAG_UNREADABLE` | the exchange requires a memo/tag on that network (Binance: the network row's `withdrawTag` is `true`, or the address row has a `tag`; Bybit: `tagDeposit` is set), or Binance's `withdrawTag` is not `true`/`false` |
 | `READS_DISAGREE` | the two deposit address reads disagree |
