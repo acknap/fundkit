@@ -132,18 +132,36 @@ export class Journal {
   }
 
   /**
-   * Every journaled plan, as Journal#read gives it: [{id, record, text, problem}], in file-name
-   * order. A file that cannot be read or parsed is listed with its `problem` (never skipped).
+   * Every journal record, as Journal#read gives it: [{id, file, record, text, problem}], in
+   * file-name order. A file that cannot be read or parsed is listed with its `problem` (never
+   * skipped). Any other `.json` file in the plans directory is listed as a record with a problem
+   * too (its `id` is its file name): it may be a journal record that was renamed or copied, and
+   * only the owner can tell (decision 13). Temporary files of an unfinished save (`.tmp-…`) and lock
+   * files are not records: a save that never finished its rename never replaced the record.
    */
   list() {
     const entries = [];
     for (const name of fs.readdirSync(this.#dir).sort()) {
       const match = PLAN_FILE.exec(name);
-      if (!match) continue;
-      const entry = this.read(match[1]);
-      if (entry) entries.push(entry);
+      if (match) {
+        const entry = this.read(match[1]);
+        if (entry) entries.push(entry);
+      } else if (name.toLowerCase().endsWith('.json')) {
+        entries.push({
+          id: name,
+          file: name,
+          record: null,
+          text: null,
+          problem: 'is in the plans directory but is not named as a fundkit plan (tp-<32 hex digits>.json)',
+        });
+      }
     }
     return entries;
+  }
+
+  /** The plans directory (for messages that tell the owner where a record is). */
+  get plansDir() {
+    return this.#dir;
   }
 
   #file(id) {
@@ -152,7 +170,7 @@ export class Journal {
   }
 
   /**
-   * One plan's journal file: null when there is none, else {id, record, text, problem}. `problem`
+   * One plan's journal file: null when there is none, else {id, file, record, text, problem}. `problem`
    * is null when the file is readable JSON (`record` holds it), else why it is not ("is empty",
    * "is not readable JSON", "could not be read (EACCES)"), with `record` null. Never throws for a
    * damaged file: what such a record means is decided by src/record.mjs.
@@ -164,13 +182,20 @@ export class Journal {
       text = fs.readFileSync(file, 'utf8');
     } catch (error) {
       if (error.code === 'ENOENT') return null;
-      return { id, record: null, text: null, problem: `could not be read (${error.code ?? 'read error'})` };
+      return {
+        id,
+        file: `${id}.json`,
+        record: null,
+        text: null,
+        problem: `could not be read (${error.code ?? 'read error'})`,
+      };
     }
-    if (text.trim() === '') return { id, record: null, text, problem: 'is empty' };
+    const name = `${id}.json`;
+    if (text.trim() === '') return { id, file: name, record: null, text, problem: 'is empty' };
     try {
-      return { id, record: JSON.parse(text), text, problem: null };
+      return { id, file: name, record: JSON.parse(text), text, problem: null };
     } catch {
-      return { id, record: null, text, problem: 'is not readable JSON' };
+      return { id, file: name, record: null, text, problem: 'is not readable JSON' };
     }
   }
 

@@ -25,6 +25,8 @@ import { LOOKUP_MARGIN_MS, sameHash } from '../venues/common.mjs';
 const NOTHING_SENT = 'Nothing was sent.';
 /** Where the owner's procedure for a wallet held by an unresolved transaction is documented. */
 const UNBLOCK = 'README.md, section "Unblocking a held wallet"';
+/** Where the owner's procedure for a damaged journal record is documented (decision 13). */
+const HALT = 'README.md, section "A damaged journal record halts all signing"';
 
 /** How long a confirm waits for another confirm on the same wallet and chain (signing, broadcast). */
 const WALLET_LOCK_WAIT_MS = 30_000;
@@ -36,6 +38,7 @@ function holdBody(error, extra = {}) {
     message: error.message,
     nothingSent: true,
     ...(error.blockingPlan ? { blockingPlan: error.blockingPlan } : {}),
+    ...(error.damagedRecords ? { damagedRecords: error.damagedRecords } : {}),
     ...(error.unblock ? { unblock: error.unblock } : {}),
     ...extra,
   };
@@ -231,64 +234,76 @@ export function createTopupTools({
     return { record: info.record, info };
   }
 
-  /** What is known about a record's transaction, wallet and chain, trusted or recovered. */
-  function hintsOf(info) {
-    if (!info.trusted) return info.hints;
+  /**
+   * A record that passed its checks but is no longer the plan this confirm showed on the card (it
+   * was replaced while the card was open), described like a damaged record: nothing of it is used.
+   */
+  function replacedRecord(info) {
     return {
-      hash: info.hash,
-      hashSource: info.hash ? 'the journal record' : null,
-      recordedHash: null,
-      nonce: info.nonce,
-      wallet: info.wallet,
-      chainId: info.chainId,
-      network: info.network,
-      state: info.record.state,
+      id: info.id,
+      file: info.file,
+      trusted: false,
+      damage: 'changed to another plan while the card was open',
+      damagedFields: [{ field: 'plan', problem: 'changed to another plan while the card was open' }],
+      verified: {},
+      network: null,
+      recordedHash: info.record.tx?.hash ?? null,
+      journalState: info.record.state,
+      unverified: null,
     };
   }
 
-  /** In words, which wallets and chains a damaged record holds (see walletNonces). */
-  function heldScope(hints) {
-    const wallet = hints.wallet ? `the hot wallet ${hints.wallet}` : 'any wallet';
-    return hints.network ? `${wallet} on ${hints.network.label}` : `${wallet} on any chain`;
+  /** Explorer links of `hash` on every supported network (its chain is not verified). */
+  function allExplorers(hash) {
+    return Object.fromEntries(
+      Object.values(NETWORKS).map((network) => [network.key, explorerLink(network, hash)]),
+    );
   }
 
   /**
-   * PLAN_CORRUPT for a journal record that is not intact (src/record.mjs): it is never signed or
-   * sent again, and it may have been sent, whatever state it names. The answer gives the hash and
-   * explorer link that can be recovered (marked as from a damaged record) and the status unknown.
+   * PLAN_CORRUPT for a journal record that is not intact (src/record.mjs, decision 13): possibly
+   * sent, never signed or sent again, never "nothing sent". The answer gives the transaction hash
+   * as journaled (unverified), the fields that passed their checks (`verified`) and every damaged
+   * field (`damagedFields`); what the damaged bytes decode to appears only under `unverified`.
    */
-  function damaged(info, damage = info.damage) {
+  function damaged(info) {
     const planId = info.id;
-    const hints = hintsOf(info);
-    const { hash, network } = hints;
+    const hash = info.recordedHash;
+    const { network } = info;
+    const where = `${journal.plansDir}/${info.file}`;
     return {
       error: 'PLAN_CORRUPT',
       status: 'unknown',
+      possiblySent: true,
       planId,
-      damage,
+      file: where,
+      damage: info.damage,
+      damagedFields: info.damagedFields,
+      verified: info.verified,
       ...(hash
         ? {
             txHash: hash,
-            txHashSource: info.trusted
-              ? 'a journal record that changed while the card was open (treated as damaged; not verified)'
-              : hints.hashSource,
+            txHashSource:
+              'the transaction hash as journaled in a damaged record (the record fails its integrity checks, so this hash is not verified)',
+            ...(network ? { explorer: explorerLink(network, hash) } : { explorers: allExplorers(hash) }),
           }
         : {}),
-      ...(hints.recordedHash ? { recordedTxHash: hints.recordedHash } : {}),
-      ...(hash && network ? { explorer: explorerLink(network, hash) } : {}),
-      ...(hints.nonce === null ? {} : { nonce: hints.nonce }),
-      ...(hints.wallet ? { hotWallet: hints.wallet } : {}),
-      ...(network ? { network: network.key } : {}),
-      journalState: hints.state,
-      unblock: UNBLOCK,
+      journalState: info.journalState,
+      ...(info.unverified ? { unverified: info.unverified } : {}),
+      unblock: HALT,
       message:
-        `the journal record of plan ${planId} ${damage}, so fundkit cannot trust it and treats the plan as ` +
-        'possibly sent: its payment status is unknown, and fundkit never signs or sends this plan again. ' +
+        `the journal record of plan ${planId} (${where}) is damaged (${info.damage}). fundkit cannot trust ` +
+        'it, so the plan is possibly sent: its payment status is unknown, and fundkit never signs or sends this ' +
+        'plan again. ' +
         (hash
-          ? `The damaged record names transaction ${hash}; ${network ? 'check it with the explorer link' : 'its chain is unreadable, so look it up on the BSC and Arbitrum One explorers'}. `
-          : `It names no readable transaction: check ${heldScope(hints)} on a block explorer for this plan's transfer. `) +
-        `Until fundkit can see that this transaction can no longer be mined, it signs nothing more from ${heldScope(hints)}. ` +
-        `What to do: ${UNBLOCK}.`,
+          ? `The record names transaction ${hash} (as journaled; not verified); ` +
+            (network
+              ? `check it with the explorer link (${network.label}). `
+              : 'its chain is not verified, so look it up on every explorer in `explorers`. ')
+          : 'It names no readable transaction hash: check the hot wallet on the BSC and Arbitrum One explorers ' +
+            "for this plan's transfer. ") +
+        'While a damaged record is in the journal, fundkit signs nothing on any wallet or chain. ' +
+        `What to do: ${HALT}.`,
     };
   }
 
@@ -330,8 +345,30 @@ export function createTopupTools({
     return record.failure?.message ? ` (${record.failure.message})` : '';
   }
 
-  function finalRefusal(record, code, message) {
-    journal.save({ ...record, state: 'refused', refusal: { code, message } });
+  /**
+   * The plan's record as it is now, read again under the plan lock: {record} when it is still the
+   * intact `prepared` record of the plan this confirm loaded (`plan`), otherwise {answer}: the
+   * record as it stands (refused, journaled transaction) or, when it is damaged or was replaced,
+   * PLAN_CORRUPT (decision 13). A record that changed is never overwritten.
+   */
+  async function stillPrepared(plan) {
+    const { planId } = plan;
+    const current = await loadPlan(planId);
+    if (current.error) return { answer: current.error };
+    if (current.record.plan.hash !== plan.hash) return { answer: damaged(replacedRecord(current.info)) };
+    const changed = settled(current.record, planId);
+    if (changed) {
+      log(`plan ${planId} is no longer prepared (${current.record.state}); left as it is`);
+      return { answer: changed };
+    }
+    return { record: current.record };
+  }
+
+  /** Journal a final refusal, only over the intact `prepared` record of this plan (see stillPrepared). */
+  async function finalRefusal(record, code, message) {
+    const current = await stillPrepared(record.plan);
+    if (current.answer) return current.answer;
+    journal.save({ ...current.record, state: 'refused', refusal: { code, message } });
     return { error: code, hold: true, message, nothingSent: true, planId: record.plan.planId };
   }
 
@@ -413,6 +450,11 @@ export function createTopupTools({
     await walletNonces(plan, network, chain);
 
     const answer = await askApproval(server, plan, { now: now() });
+    // The card may have been open for minutes: on every answer, read the plan's record again (this
+    // confirm still holds the plan's lock). Only the intact `prepared` record of this plan goes on.
+    const after = await stillPrepared(plan);
+    if (after.answer) return after.answer;
+    record = after.record;
     if (answer === 'no-answer') {
       // Not the owner's decision: nothing is journaled, so the plan stays confirmable until expiry.
       log(`plan ${planId}: the card got no answer`);
@@ -436,19 +478,6 @@ export function createTopupTools({
       );
     }
     log(`plan ${planId} approved on the card`);
-    // The card may have been open for minutes: read the plan's journal record again (this confirm
-    // still holds the plan's lock) and sign only if it is still `prepared`.
-    const reread = await loadPlan(planId);
-    if (reread.error) return reread.error;
-    if (reread.record.plan.hash !== plan.hash) {
-      return damaged(reread.info, 'changed to another plan while the card was open');
-    }
-    record = reread.record;
-    const changed = settled(record, planId);
-    if (changed) {
-      log(`plan ${planId} is no longer prepared after approval (${record.state}); not signed`);
-      return changed;
-    }
     if (isExpired(plan, now())) {
       return finalRefusal(
         record,
@@ -510,89 +539,81 @@ export function createTopupTools({
   }
 
   /**
-   * The other journal records that may hold a transaction from this plan's hot wallet on this
-   * network: every intact record at or after signing, and every record that is not intact (it may
-   * have been sent, whatever it says) unless it can be attributed to another wallet or chain. A
-   * damaged record whose wallet or chain cannot be determined counts for every wallet or chain.
-   * Holds EARLIER_TRANSFER_UNRESOLVED while any of them is unresolved: its nonce is not used on
-   * chain yet, or (nonce unreadable) its hash shows no receipt, or it names no transaction at all.
-   * Otherwise returns {next, others}: the lowest nonce above all known ones (or null), and the
-   * list, for the duplicate check.
+   * Decision 13: while any journal record anywhere fails to read, parse or pass its checks, fundkit
+   * signs nothing on any wallet or chain (it may hold a transaction that was sent, and nothing in it
+   * can be trusted to say which wallet, chain or nonce). Then: the other intact records at or after
+   * signing from this plan's hot wallet on this network. Holds EARLIER_TRANSFER_UNRESOLVED while
+   * one of them has a nonce the chain has not used. Otherwise returns {next, others}: the lowest
+   * nonce above all of theirs (or null), and the list, for the duplicate check.
    */
   async function walletNonces(plan, network, chain) {
     const wallet = plan.hotWallet.toLowerCase();
     const others = [];
+    const broken = [];
     for (const entry of journal.list()) {
       if (entry.id === plan.planId) continue;
       const info = await inspectRecord(entry);
-      if (info.trusted && info.preSigning) continue;
-      const hints = hintsOf(info);
-      if (hints.wallet && hints.wallet.toLowerCase() !== wallet) continue;
-      if (hints.chainId !== null && hints.chainId !== network.chainId) continue;
       if (!info.trusted) {
-        log(`journal record of ${entry.id} ${info.damage}; it counts as a possibly sent transaction`);
+        log(`journal record ${info.file} is damaged (${info.damage}); all signing is held`);
+        broken.push(info);
+        continue;
       }
+      if (info.preSigning) continue;
+      if (info.wallet.toLowerCase() !== wallet || info.chainId !== network.chainId) continue;
       others.push({
         planId: entry.id,
-        txHash: hints.hash,
-        journalState: hints.state,
-        nonce: hints.nonce,
-        ...(info.trusted ? {} : { damaged: true, damage: info.damage, holds: heldScope(hints) }),
+        txHash: info.hash,
+        journalState: info.record.state,
+        nonce: info.nonce,
       });
     }
+    if (broken.length > 0) throw journalDamaged(broken, plan);
     if (others.length === 0) return { next: null, others };
     await chain.checkChainId();
     const confirmed = await chain.confirmedNonce(plan.hotWallet);
-    let blocking = null;
-    for (const other of others) {
-      if (other.nonce !== null) {
-        if (other.nonce >= confirmed) blocking = other;
-      } else if (other.txHash) {
-        // No readable nonce, but a hash: a receipt from this wallet shows it was mined.
-        const receipt = await chain.receipt(other.txHash);
-        if (!receipt || typeof receipt.from !== 'string' || receipt.from.toLowerCase() !== wallet) {
-          blocking = other;
-        }
-      } else {
-        blocking = other;
-      }
-      if (blocking) break;
-    }
+    const blocking = others.find((other) => other.nonce >= confirmed);
     if (blocking) throw unresolvedHold(blocking, { plan, network, confirmed });
-    const nonces = others.map((other) => other.nonce).filter((nonce) => nonce !== null);
-    return { next: nonces.length > 0 ? Math.max(...nonces) + 1 : null, others };
+    return { next: Math.max(...others.map((other) => other.nonce)) + 1, others };
   }
 
-  /** EARLIER_TRANSFER_UNRESOLVED for this plan, naming the blocking record and what to do. */
+  /** JOURNAL_DAMAGED: every damaged record named; this plan was not signed (decision 13). */
+  function journalDamaged(broken, plan) {
+    const damagedRecords = broken.map((info) => ({
+      file: info.file,
+      ...(isPlanId(info.id) ? { planId: info.id } : {}),
+      damage: info.damage,
+      damagedFields: info.damagedFields,
+      ...(info.recordedHash ? { recordedTxHash: info.recordedHash } : {}),
+      journalState: info.journalState,
+    }));
+    const list = broken.map((info) => `${info.file} (${info.damage})`).join('; ');
+    const plans = broken.filter((info) => isPlanId(info.id)).map((info) => info.id);
+    return hold(
+      'JOURNAL_DAMAGED',
+      `the journal in ${journal.plansDir} holds ${broken.length === 1 ? 'a damaged record' : `${broken.length} damaged records`}: ` +
+        `${list}. A damaged record may hold a transaction that was sent, and nothing in it can be trusted, so ` +
+        'fundkit signs nothing on any wallet or chain until the owner resolves it. This plan was not signed. ' +
+        `${NOTHING_SENT} ` +
+        (plans.length > 0 ? `Check ${plans.map((id) => `plan ${id}`).join(', ')} with topup_status; ` : '') +
+        `what to do: ${HALT}. Then call topup_confirm for this plan again before it expires at ${plan.expiresAt}.`,
+      { damagedRecords, unblock: HALT },
+    );
+  }
+
+  /** EARLIER_TRANSFER_UNRESOLVED for this plan, naming the blocking (intact) record and what to do. */
   function unresolvedHold(blocking, { plan, network, confirmed }) {
-    const explorer = blocking.txHash ? explorerLink(network, blocking.txHash) : null;
+    const explorer = explorerLink(network, blocking.txHash);
     const retry = `call topup_confirm for this plan again before it expires at ${plan.expiresAt}`;
-    let message;
-    if (blocking.damaged) {
-      message =
-        `the journal record of plan ${blocking.planId} ${blocking.damage}, so fundkit cannot trust it: it may ` +
-        `hold a transaction from this hot wallet that was sent (it holds ${blocking.holds}). ` +
-        (blocking.nonce !== null
-          ? `Its transaction ${blocking.txHash} has nonce ${blocking.nonce}, which the chain has not used yet ` +
-            `(confirmed nonce ${confirmed}). `
-          : blocking.txHash
-            ? `Its transaction ${blocking.txHash} has no readable nonce and this RPC node shows no receipt for it. `
-            : 'It names no readable transaction or nonce. ') +
-        `fundkit signs nothing more from this wallet on ${network.label} while that record is unresolved, so ` +
-        `this plan was not signed. ${NOTHING_SENT} Check plan ${blocking.planId} with topup_status` +
-        `${explorer ? ' and its explorer link' : ''}; how to resolve it: ${UNBLOCK}. Then ${retry}.`;
-    } else {
-      message =
-        `plan ${blocking.planId} has a journaled transaction ${blocking.txHash} (nonce ${blocking.nonce}, ` +
-        `journaled as ${JSON.stringify(blocking.journalState)}) from this hot wallet on ${network.label} that ` +
-        `the chain has not used yet (the wallet's confirmed nonce is ${confirmed}). fundkit signs nothing more ` +
-        `from this wallet on this chain until that nonce is used on chain, so this plan was not signed. ` +
-        `${NOTHING_SENT} Check plan ${blocking.planId} with topup_status and its explorer link; once that ` +
-        `transaction is mined (or another transaction from the wallet uses nonce ${blocking.nonce}), ${retry}. ` +
-        `If it stays unmined (for example the node refused it for the network fee): ${UNBLOCK}.`;
-    }
+    const message =
+      `plan ${blocking.planId} has a journaled transaction ${blocking.txHash} (nonce ${blocking.nonce}, ` +
+      `journaled as ${JSON.stringify(blocking.journalState)}) from this hot wallet on ${network.label} that ` +
+      `the chain has not used yet (the wallet's confirmed nonce is ${confirmed}). fundkit signs nothing more ` +
+      `from this wallet on this chain until that nonce is used on chain, so this plan was not signed. ` +
+      `${NOTHING_SENT} Check plan ${blocking.planId} with topup_status and its explorer link; once that ` +
+      `transaction is mined (or another transaction from the wallet uses nonce ${blocking.nonce}), ${retry}. ` +
+      `If it stays unmined (for example the node refused it for the network fee): ${UNBLOCK}.`;
     return hold('EARLIER_TRANSFER_UNRESOLVED', message, {
-      blockingPlan: { ...blocking, ...(explorer ? { explorer } : {}) },
+      blockingPlan: { ...blocking, explorer },
       unblock: UNBLOCK,
     });
   }
@@ -643,10 +664,17 @@ export function createTopupTools({
       );
     }
 
+    // The record must still be this plan's intact `prepared` record: anything else is never
+    // overwritten, and the signature is discarded (never journaled, never broadcast).
+    const current = await stillPrepared(plan);
+    if (current.answer) {
+      log(`plan ${planId}: the record changed before journaling; the signature was discarded`);
+      return current.answer;
+    }
     // Journal first (fsync), broadcast second: from here on this plan is never signed again. If this
     // save fails, the broadcast is never attempted, so nothing was sent.
     const sent = {
-      ...record,
+      ...current.record,
       state: 'signed',
       tx: { raw: signed.raw, hash: signed.hash, signedAt: new Date().toISOString() },
     };
@@ -770,7 +798,7 @@ export function createTopupTools({
     };
     // One transaction moves USDT once: if an earlier-signed plan journals the same transaction
     // (fundkit 0.3.0 up to commit 7fdef90 could write that), its status is reported for that plan only.
-    const twin = earlierTwin(planId, record);
+    const twin = await earlierTwin(planId, record);
     if (twin) {
       return {
         status: 'unknown',
@@ -966,14 +994,19 @@ export function createTopupTools({
     return 'On chain: this RPC node shows no receipt and no transaction for this hash yet';
   }
 
-  /** The id of another plan whose journal holds the same transaction and signed it earlier, or null. */
-  function earlierTwin(planId, record) {
+  /**
+   * The id of another plan whose intact journal record holds the same transaction and signed it
+   * earlier, or null. A damaged record is never used for this (decision 13).
+   */
+  async function earlierTwin(planId, record) {
     const key = (entry) => [String(entry.record.tx.signedAt ?? ''), entry.id];
     const mine = key({ id: planId, record });
     for (const entry of journal.list()) {
       if (entry.id === planId || !entry.record?.tx || !sameHash(entry.record.tx.hash, record.tx.hash)) {
         continue;
       }
+      const info = await inspectRecord(entry);
+      if (!info.trusted || info.preSigning) continue;
       const theirs = key(entry);
       if (theirs[0] < mine[0] || (theirs[0] === mine[0] && theirs[1] < mine[1])) return entry.id;
     }

@@ -1,10 +1,12 @@
-// What a journal record can be trusted for. A record is trusted only when it is intact: readable
-// JSON, version 1, an untampered plan (its hash and fields), a known state, and for a state at or
-// after signing a signed transaction that decodes, hashes to the journaled hash, was signed by the
-// plan's hot wallet and is exactly the plan's transfer. Only a trusted record in a state before any
-// signing attempt (`prepared`, `refused`) may ever be answered "nothing sent". Every other record
-// (unreadable, unparsable, failing a check, missing fields, unknown state) is possibly sent: the
-// answers about it and the wallet nonce check use only what can be recovered from it (`hints`).
+// What a journal record can be trusted for (decision 13: the state directory is trusted local
+// storage). A record is trusted only when it is intact: readable JSON, version 1, an untampered plan
+// (its hash and fields), a known state, and for a state at or after signing a signed transaction
+// that decodes, hashes to the journaled hash, was signed by the plan's hot wallet on the plan's
+// chain and is exactly the plan's transfer. Only a trusted record in a state before any signing
+// attempt (`prepared`, `refused`) may ever be answered "nothing sent". Every other record
+// (unreadable, unparsable, failing a check, missing fields, unknown state) is possibly sent, and
+// while one exists fundkit signs nothing on any wallet or chain. For such a record every failed
+// check is named; what its damaged bytes decode to is shown only as unverified and never used.
 
 import {
   decodeFunctionData,
@@ -15,7 +17,7 @@ import {
   parseTransaction,
   recoverTransactionAddress,
 } from 'viem';
-import { NETWORKS, networkByChainId } from './networks.mjs';
+import { NETWORKS } from './networks.mjs';
 import { planHash } from './plan.mjs';
 
 /** Journal states before any signing attempt: nothing can have been sent. */
@@ -49,177 +51,263 @@ async function signerOf(raw) {
 }
 
 /**
- * Text-level recovery from a file that is not readable JSON (for example truncated): the first
- * signed transaction, transaction hash, hot wallet, chain id and network key that the text holds.
- * fundkit writes records as indented JSON, so the field names are found as written.
+ * The signed transaction, transaction hash and state as written in a file that is not readable
+ * JSON (for example truncated). fundkit writes records as indented JSON, so the field names are
+ * found as written. They are only reported (unverified), never used for a decision.
  */
 function salvageText(text) {
   if (typeof text !== 'string' || text.length === 0) return {};
   const pick = (pattern) => pattern.exec(text)?.[1];
-  const chainId = pick(/"chainId"\s*:\s*(\d{1,12})\b/);
   return {
     raw: pick(/"raw"\s*:\s*"(0x[0-9a-fA-F]+)"/),
     hash: pick(/"hash"\s*:\s*"(0x[0-9a-fA-F]{64})"/),
-    hotWallet: pick(/"hotWallet"\s*:\s*"(0x[0-9a-fA-F]{40})"/),
-    chainId: chainId === undefined ? undefined : Number(chainId),
-    networkKey: pick(/"key"\s*:\s*"([a-z]+)"/),
     state: pick(/"state"\s*:\s*"([A-Za-z_-]{1,40})"/),
   };
 }
 
-/** The first reason why a parsed record is not intact, or null. */
-function planProblem(id, record) {
-  if (!isObject(record)) return 'is not a JSON object';
-  if (record.version !== 1) return `has version ${JSON.stringify(record.version ?? null)}, not 1`;
+/**
+ * The plan checks of a parsed record. Every check runs (none stops the others), so every damaged
+ * field is named. `planVerified`: the plan passes its own hash check (its fields are as they were
+ * journaled); the other checks say whether each field is usable.
+ */
+function checkPlan(id, record, fail) {
+  if (record.version !== 1) fail('version', `is ${JSON.stringify(record.version ?? null)}, not 1`);
   const { plan } = record;
-  if (!isObject(plan)) return 'has no plan';
-  let hash;
-  try {
-    hash = planHash(plan);
-  } catch {
-    return 'has a plan that cannot be hashed';
+  if (!isObject(plan)) {
+    fail('plan', 'is missing or not an object');
+    return { planVerified: false, network: null };
   }
-  if (plan.hash !== hash) return 'fails its hash check';
-  if (plan.planId !== id) return `names plan ${JSON.stringify(plan.planId ?? null)}, not ${id}`;
+  let planVerified = false;
+  try {
+    planVerified = plan.hash === planHash(plan);
+  } catch {
+    planVerified = false;
+  }
+  if (!planVerified) {
+    fail(
+      'plan.hash',
+      'does not match the plan fields (a plan field or the hash changed after it was journaled)',
+    );
+  }
+  if (plan.planId !== id) fail('plan.planId', `is ${JSON.stringify(plan.planId ?? null)}, not ${id}`);
   const key = plan.network?.key;
   const network = typeof key === 'string' && Object.hasOwn(NETWORKS, key) ? NETWORKS[key] : null;
-  if (!network || plan.network.chainId !== network.chainId) return 'names no known network';
+  if (!network || plan.network.chainId !== network.chainId) fail('plan.network', 'names no known network');
   if (typeof plan.hotWallet !== 'string' || !isAddress(plan.hotWallet, { strict: false })) {
-    return 'has no readable hot-wallet address';
+    fail('plan.hotWallet', 'is not a readable address');
   }
   if (
     typeof plan.depositAddress?.address !== 'string' ||
     !isAddress(plan.depositAddress.address, { strict: false })
   ) {
-    return 'has no readable deposit address';
+    fail('plan.depositAddress', 'is not a readable address');
   }
-  if (typeof plan.amountUnits !== 'string' || !UNITS.test(plan.amountUnits)) return 'has no readable amount';
+  if (typeof plan.amountUnits !== 'string' || !UNITS.test(plan.amountUnits)) {
+    fail('plan.amountUnits', 'is not a readable amount');
+  }
   if (typeof plan.expiresAt !== 'string' || Number.isNaN(Date.parse(plan.expiresAt))) {
-    return 'has no readable expiry';
+    fail('plan.expiresAt', 'is not a readable time');
   }
-  return null;
+  return { planVerified, network };
 }
 
-/** The first reason why the journaled transaction of a record at or after signing is not intact, or null. */
-async function txProblem(record) {
+/**
+ * The checks of the journaled transaction against the plan. Every check runs. Returns what the
+ * signed bytes decode to (null when they do not decode), which the caller trusts only when every
+ * check of the record passed.
+ */
+async function checkTx(record, network, fail) {
   const { plan, tx } = record;
-  if (!isObject(tx)) return `is journaled as ${JSON.stringify(record.state)} but holds no transaction`;
-  const decoded = decodeRaw(tx.raw);
-  if (!decoded) return 'holds a signed transaction that cannot be decoded';
-  if (typeof tx.hash !== 'string' || tx.hash.toLowerCase() !== decoded.hash.toLowerCase()) {
-    return 'holds a transaction hash that is not the hash of its signed transaction';
+  if (!isObject(tx)) {
+    fail('tx', `is missing, but the record is journaled as ${JSON.stringify(record.state ?? null)}`);
+    return null;
   }
-  const network = NETWORKS[plan.network.key];
-  if (decoded.tx.chainId !== network.chainId) {
-    return "holds a signed transaction for another chain than its plan's";
+  const recordedHash = typeof tx.hash === 'string' && HASH.test(tx.hash) ? tx.hash : null;
+  if (!recordedHash) fail('tx.hash', 'is missing or not a transaction hash');
+  if (tx.raw === undefined) {
+    fail('tx.raw', 'is missing');
+    return null;
+  }
+  const decoded = decodeRaw(tx.raw);
+  if (!decoded) {
+    fail('tx.raw', 'does not decode as a signed transaction');
+    return null;
+  }
+  if (recordedHash && recordedHash.toLowerCase() !== decoded.hash.toLowerCase()) {
+    fail('tx.hash', 'is not the hash of tx.raw (one of them changed after it was journaled)');
   }
   const signer = await signerOf(tx.raw);
-  if (!signer || signer.toLowerCase() !== plan.hotWallet.toLowerCase()) {
-    return "holds a signed transaction that the plan's hot wallet did not sign";
+  const out = { ...decoded, signer, recipient: null, amountUnits: null };
+  if (!network || decoded.tx.chainId !== network.chainId) {
+    fail('tx.raw.chainId', `is ${decoded.tx.chainId}, not the plan's chain id`);
   }
-  let call;
+  const wallet = isObject(plan) && typeof plan.hotWallet === 'string' ? plan.hotWallet.toLowerCase() : null;
+  if (!signer || signer.toLowerCase() !== wallet) {
+    fail('tx.raw.signer', "is not the plan's hot wallet (the signature or a signed field changed)");
+  }
+  if (!network || decoded.tx.to?.toLowerCase() !== network.usdt.toLowerCase()) {
+    fail('tx.raw.to', "is not the plan's USDT contract");
+  }
+  if ((decoded.tx.value ?? 0n) !== 0n) fail('tx.raw.value', 'is not 0');
+  let call = null;
   try {
     call = decodeFunctionData({ abi: erc20Abi, data: decoded.tx.data });
   } catch {
-    return 'holds a signed transaction that is not a token transfer';
+    call = null;
   }
-  const ok =
-    decoded.tx.to?.toLowerCase() === network.usdt.toLowerCase() &&
-    (decoded.tx.value ?? 0n) === 0n &&
-    call.functionName === 'transfer' &&
-    String(call.args[0]).toLowerCase() === plan.depositAddress.address.toLowerCase() &&
-    call.args[1] === BigInt(plan.amountUnits);
-  if (!ok) return "holds a signed transaction that is not its plan's transfer";
-  return null;
+  if (!call || call.functionName !== 'transfer') {
+    fail('tx.raw.function', 'is not an ERC-20 transfer');
+    return out;
+  }
+  out.recipient = String(call.args[0]);
+  out.amountUnits = String(call.args[1]);
+  const deposit = isObject(plan) ? plan.depositAddress?.address : undefined;
+  if (typeof deposit !== 'string' || out.recipient.toLowerCase() !== deposit.toLowerCase()) {
+    fail('tx.raw.recipient', "is not the plan's deposit address");
+  }
+  if (!isObject(plan) || out.amountUnits !== plan.amountUnits) {
+    fail('tx.raw.amount', "is not the plan's amount");
+  }
+  return out;
 }
 
-/** The first reason why a parsed record is not intact, or null. */
-async function recordProblem(id, record) {
-  const problem = planProblem(id, record);
-  if (problem) return problem;
+/** Every check of one parsed record: {failed: [{field, problem}], planVerified, network, decoded}. */
+async function checkRecord(id, record) {
+  const failed = [];
+  const fail = (field, problem) => failed.push({ field, problem });
+  if (!isObject(record)) {
+    fail('record', 'is not a JSON object');
+    return { failed, planVerified: false, network: null, decoded: null };
+  }
+  const { planVerified, network } = checkPlan(id, record, fail);
   const { state } = record;
-  if (typeof state !== 'string') return 'has no state';
-  if (PRE_SIGNING_STATES.includes(state)) {
+  let decoded = null;
+  if (typeof state !== 'string') {
+    fail('state', 'is missing');
+  } else if (PRE_SIGNING_STATES.includes(state)) {
     if (record.tx !== undefined) {
-      return `is journaled as ${JSON.stringify(state)} but holds a transaction field`;
+      fail('tx', `is present, but the record is journaled as ${JSON.stringify(state)}`);
     }
     if (state === 'refused') {
       const { refusal } = record;
       if (!isObject(refusal) || typeof refusal.code !== 'string' || typeof refusal.message !== 'string') {
-        return 'is journaled as "refused" without a readable refusal';
+        fail('refusal', 'is missing or unreadable');
       }
     }
-    return null;
+    return { failed, planVerified, network, decoded };
+  } else if (!TX_STATES.includes(state)) {
+    fail('state', `is the unknown state ${JSON.stringify(state)}`);
   }
-  if (!TX_STATES.includes(state)) return `has the unknown state ${JSON.stringify(state)}`;
-  return txProblem(record);
+  // A state at or after signing, or a missing or unknown one with a transaction field: check it.
+  if (TX_STATES.includes(state) || record.tx !== undefined) decoded = await checkTx(record, network, fail);
+  return { failed, planVerified, network, decoded };
 }
 
+/** One failed check in words. */
+const inWords = ({ field, problem }) => `${field} ${problem}`;
+
 /**
- * What can be recovered from a damaged record (any field may be null): the transaction hash and
- * where it came from, its nonce, the wallet and chain it belongs to, and the journaled state.
+ * The plan fields that passed their checks: only when the plan passes its hash check (otherwise
+ * any of them may have changed, and none is verified).
  */
-async function recover(entry) {
-  const record = isObject(entry.record) ? entry.record : null;
-  const salvaged = record ? {} : salvageText(entry.text);
-  const plan = isObject(record?.plan) ? record.plan : {};
-  const raw = record ? (isObject(record.tx) ? record.tx.raw : undefined) : salvaged.raw;
-  const recordedHash = record ? (isObject(record.tx) ? record.tx.hash : undefined) : salvaged.hash;
+function verifiedFields(record, planVerified, failed) {
+  if (!planVerified) return {};
+  const bad = new Set(failed.map((entry) => entry.field));
+  const { plan } = record;
+  const out = {};
+  if (!bad.has('plan.planId')) out.planId = plan.planId;
+  if (typeof plan.exchange === 'string') out.exchange = plan.exchange;
+  if (!bad.has('plan.network')) out.network = plan.network.key;
+  if (!bad.has('plan.hotWallet')) out.hotWallet = getAddress(plan.hotWallet.toLowerCase());
+  if (!bad.has('plan.depositAddress')) out.depositAddress = plan.depositAddress.address;
+  if (!bad.has('plan.amountUnits') && typeof plan.amount === 'string') out.amount = plan.amount;
+  if (!bad.has('plan.expiresAt')) out.expiresAt = plan.expiresAt;
+  return out;
+}
+
+/** What signed bytes that failed a check decode to (for display only), or null. */
+async function decodeForDisplay(raw) {
   const decoded = decodeRaw(raw);
-  const signer = decoded ? await signerOf(raw) : null;
-  const plannedWallet = record ? plan.hotWallet : salvaged.hotWallet;
-  const wallet =
-    signer ??
-    (typeof plannedWallet === 'string' && isAddress(plannedWallet, { strict: false })
-      ? getAddress(plannedWallet.toLowerCase())
-      : null);
-  const key = record ? plan.network?.key : salvaged.networkKey;
-  const keyNetwork = typeof key === 'string' && Object.hasOwn(NETWORKS, key) ? NETWORKS[key] : null;
-  const plannedChain = record ? plan.network?.chainId : salvaged.chainId;
-  const chainId =
-    decoded?.tx.chainId ??
-    (Number.isInteger(plannedChain) && networkByChainId(plannedChain) ? plannedChain : null) ??
-    keyNetwork?.chainId ??
-    null;
-  let hash = null;
-  let hashSource = null;
-  if (decoded) {
-    hash = decoded.hash;
-    hashSource =
-      'computed from the signed transaction in a damaged journal record (it fails its integrity check; not verified)';
-  } else if (typeof recordedHash === 'string' && HASH.test(recordedHash)) {
-    hash = recordedHash;
-    hashSource = 'a damaged journal record (it fails its integrity check; not verified)';
+  if (!decoded) return null;
+  let call = null;
+  try {
+    call = decodeFunctionData({ abi: erc20Abi, data: decoded.tx.data });
+  } catch {
+    call = null;
   }
-  const state = record ? record.state : salvaged.state;
+  const transfer = call?.functionName === 'transfer';
   return {
-    hash,
-    hashSource,
-    recordedHash: typeof recordedHash === 'string' && recordedHash !== hash ? recordedHash : null,
-    nonce: decoded ? decoded.tx.nonce : null,
-    wallet,
-    chainId,
-    network: chainId === null ? null : (networkByChainId(chainId) ?? null),
-    state: typeof state === 'string' ? state : null,
+    ...decoded,
+    signer: await signerOf(raw),
+    recipient: transfer ? String(call.args[0]) : null,
+    amountUnits: transfer ? String(call.args[1]) : null,
+  };
+}
+
+/** What damaged signed bytes decode to: shown only as unverified, never used for any decision. */
+function unverifiedValues(decoded) {
+  if (!decoded) return null;
+  return {
+    note: 'decoded from data that failed an integrity check: unverified, never used by fundkit for any decision',
+    hashOfSignedBytes: decoded.hash,
+    signer: decoded.signer,
+    chainId: decoded.tx.chainId,
+    nonce: decoded.tx.nonce,
+    recipient: decoded.recipient,
+    amountUnits: decoded.amountUnits,
   };
 }
 
 /**
- * Inspect one journal entry ({id, record, text, problem} from Journal#read or Journal#list).
- * Trusted: {id, trusted: true, record, preSigning, wallet, chainId, network, hash, nonce}.
- * Damaged: {id, trusted: false, damage, record (parsed or null), hints (see recover)}.
+ * Inspect one journal entry ({id, file?, record, text, problem} from Journal#read or #list).
+ * Trusted: {id, file, trusted: true, record, preSigning, wallet, chainId, network, hash, nonce}.
+ * Damaged: {id, file, trusted: false, damage (every failed check in words), damagedFields
+ * ([{field, problem}]), verified (plan fields that passed, only when the plan passes its hash
+ * check), network (the verified network or null), recordedHash (the transaction hash as journaled,
+ * unverified, or null), journalState, unverified (what damaged signed bytes decode to, or null),
+ * record (parsed or null)}. Nothing of a damaged record is trusted (decision 13).
  */
 export async function inspectRecord(entry) {
   const { id } = entry;
-  const damage = entry.problem ?? (await recordProblem(id, entry.record));
-  if (damage) {
-    return { id, trusted: false, damage, record: entry.record ?? null, hints: await recover(entry) };
+  const file = entry.file ?? `${id}.json`;
+  if (entry.problem) {
+    const salvaged = salvageText(entry.text);
+    return {
+      id,
+      file,
+      trusted: false,
+      damage: `the file ${entry.problem}`,
+      damagedFields: [{ field: 'file', problem: entry.problem }],
+      verified: {},
+      network: null,
+      recordedHash: salvaged.hash ?? null,
+      journalState: salvaged.state ?? null,
+      unverified: unverifiedValues(await decodeForDisplay(salvaged.raw)),
+      record: null,
+    };
   }
   const { record } = entry;
-  const network = NETWORKS[record.plan.network.key];
-  const decoded = record.tx ? decodeRaw(record.tx.raw) : null;
+  const { failed, planVerified, network, decoded } = await checkRecord(id, record);
+  if (failed.length > 0) {
+    const tx = isObject(record) && isObject(record.tx) ? record.tx : null;
+    const verified = verifiedFields(record, planVerified, failed);
+    return {
+      id,
+      file,
+      trusted: false,
+      damage: `fails its integrity checks: ${failed.map(inWords).join('; ')}`,
+      damagedFields: failed,
+      verified,
+      network: verified.network ? NETWORKS[verified.network] : null,
+      recordedHash: tx && typeof tx.hash === 'string' && HASH.test(tx.hash) ? tx.hash : null,
+      journalState: isObject(record) && typeof record.state === 'string' ? record.state : null,
+      unverified: unverifiedValues(decoded),
+      record,
+    };
+  }
   return {
     id,
+    file,
     trusted: true,
     record,
     preSigning: PRE_SIGNING_STATES.includes(record.state),

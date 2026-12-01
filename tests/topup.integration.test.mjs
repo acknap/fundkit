@@ -777,7 +777,9 @@ function assertCorruptWithHash(answer, txHash, explorer = 'https://bscscan.com/t
   assert.equal(answer.status, 'unknown');
   assert.equal(answer.txHash, txHash);
   assert.match(answer.txHashSource, /damaged/);
-  assert.equal(answer.explorer, `${explorer}${txHash}`);
+  // The plan's own explorer when its network passed the checks, else every explorer (decision 13).
+  const links = answer.explorer ? [answer.explorer] : Object.values(answer.explorers ?? {});
+  assert.ok(links.includes(`${explorer}${txHash}`), JSON.stringify(answer));
   assert.match(answer.message, /unknown/);
 }
 
@@ -818,8 +820,13 @@ test('corrupt journal while the card is open (post-card re-read): the record hol
     return APPROVE();
   };
   assertCorruptWithHash((await confirm(session, first)).answer, otherHash);
-  // (b) The record turns signed with another, self-consistent plan (a different plan hash). On
-  // Arbitrum: on BSC the wallet is now held by (a)'s journaled transaction (review round 3, D1).
+  // (b) The record turns signed with another, self-consistent plan (a different plan hash). (a)'s
+  // damaged record holds all signing (decision 13), so the owner first moves it out of plans/.
+  fs.mkdirSync(path.join(w.stateDir, 'set-aside'));
+  fs.renameSync(
+    path.join(w.stateDir, 'plans', `${first}.json`),
+    path.join(w.stateDir, 'set-aside', `${first}.json`),
+  );
   const second = (await prepare(session, { exchange: 'binance', amount: '2', network: 'arbitrum' })).answer
     .plan.planId;
   w.answers.elicit = () => {
