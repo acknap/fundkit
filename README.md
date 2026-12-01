@@ -364,7 +364,8 @@ incomplete one is reported under `unavailable` like an unreadable exchange.
 ### Hold and refusal codes
 
 Every hold gives a plain reason. A hold before anything was signed, or after a signature was discarded unjournaled,
-says that nothing was sent (`nothingSent: true`). One hold does not: when the signed transaction could not be
+says that nothing was sent (`nothingSent: true`). `nothingSent: true` means that this call sent nothing; it says
+nothing about another plan's transaction. One hold does not: when the signed transaction could not be
 journaled intact (`JOURNAL_WRITE_FAILED` or `JOURNAL_VERIFY_FAILED` once the record no longer reads back as the
 plan's intact `prepared` record), the answer carries its `txHash` and `broadcastAttempted: false`, and no
 `nothingSent`: fundkit never broadcast it and never signs that plan again. `topup_status` for a journaled
@@ -404,7 +405,7 @@ sent.
 | `CONFIRM_IN_PROGRESS` | another confirm of the same plan is running and has not journaled a transaction yet (no hash); this call sent nothing. Once the transaction is journaled, a repeat confirm returns its hash |
 | `WALLET_BUSY` | the hot wallet's lock on that chain stayed held for 30 s (normally by another confirm; the message names the lock file and its pid); nothing signed, the plan stays confirmable; `unblock` points to **A wallet lock that will not clear** |
 | `EARLIER_TRANSFER_UNRESOLVED` | another plan's intact journaled transaction from the same wallet on the same chain has a nonce the chain has not used yet (`blockingPlan`: its plan id, hash, nonce, state, explorer link); nothing signed, the plan stays confirmable; `unblock` points to **Unblocking a held wallet** |
-| `DUPLICATE_TRANSACTION` | the signed transaction is already journaled for another plan, or is the one a damaged record names (its hash as journaled or of its signed bytes); not journaled or sent |
+| `DUPLICATE_TRANSACTION` | the signed transaction is already journaled for another plan, or is the one a damaged record names (its hash as journaled or of its signed bytes); this confirm sent nothing (`nothingSent: true`): the signature is discarded, never journaled or sent. The identical transaction may already have been sent under the damaged record (or under the other plan) |
 | `GAS_ESTIMATE_FAILED` | not sent: the fee estimate failed before the broadcast attempt (e.g. too little BNB/ETH for the network fee), said in plain words. A refusal at or after the broadcast attempt is not a hold: it is `status: "unknown"` with the hash and the node's own words (see **Gas**) |
 | `PLAN_CHANGED` | when the signed transaction was about to be journaled, the plan's record no longer held the nonce this confirm reserved: the signature was discarded (never journaled or broadcast), nothing sent; call `topup_confirm` again before the plan expires |
 | `JOURNAL_WRITE_FAILED`, `JOURNAL_VERIFY_FAILED` | a journal record could not be written durably (write, fsync or rename failed), or did not read back exactly as written. Before signing, or when the record still reads back as the plan's intact `prepared` record: nothing sent (`nothingSent: true`). After signing otherwise: the signed transaction was never broadcast (`broadcastAttempted: false`, its `txHash`, no `nothingSent`), the plan is never signed again, and a damaged record blocks that plan (`unblock`) |

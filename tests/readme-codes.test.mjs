@@ -92,3 +92,16 @@ test('README codes: the section does not claim that every hold carries nothingSe
   assert.match(section, /broadcastAttempted: false/);
   assert.match(section, /no `nothingSent`/);
 });
+
+// Repair round 11: `nothingSent: true` means that this call sent nothing. For DUPLICATE_TRANSACTION
+// with a damaged record, the identical transaction that record names may already have been sent.
+test("README codes: nothingSent means this call sent nothing; DUPLICATE_TRANSACTION says the damaged record's twin may have been sent", () => {
+  const section = codesSection().replace(/\s+/g, ' ');
+  assert.match(section, /`nothingSent: true` means that this call sent nothing/);
+  const row = codesSection()
+    .split('\n')
+    .find((line) => line.startsWith('| `DUPLICATE_TRANSACTION`'));
+  assert.ok(row, 'the DUPLICATE_TRANSACTION row');
+  assert.match(row, /this confirm sent nothing \(`nothingSent: true`\)/);
+  assert.match(row, /may already have been sent under the damaged record/);
+});

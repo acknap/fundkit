@@ -161,6 +161,20 @@ for (const [name, damage] of Object.entries({
     assert.equal(answer.error, 'DUPLICATE_TRANSACTION', JSON.stringify(answer));
     assert.equal(answer.nothingSent, true);
     assert.match(answer.message, new RegExp(`${plan.planId}\\.json`));
+    // Repair round 11: the message no longer says both "may have been sent already" and "Nothing was
+    // sent". This confirm sent nothing; the identical transaction the damaged record names may
+    // already have been sent.
+    assert.doesNotMatch(answer.message, /Nothing was sent/);
+    assert.match(
+      answer.message,
+      /This confirm sent nothing: its signature was discarded, never journaled or broadcast/,
+    );
+    assert.match(
+      answer.message,
+      new RegExp(
+        `The identical transaction named by the damaged journal record ${plan.planId}\\.json may already have been sent`,
+      ),
+    );
     assertWarns(answer, plan.planId, 'topup_confirm (duplicate)');
     assert.equal(broadcasts, 0);
     assert.equal(await w.hotTxCount(), 0);

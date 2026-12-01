@@ -792,9 +792,11 @@ export function createTopupTools({
     if (damagedTwin) {
       throw hold(
         'DUPLICATE_TRANSACTION',
-        `the signed transaction ${signed.hash} is the one the damaged journal record ${damagedTwin} names (it ` +
-          'may have been sent already), so it is not journaled or sent for this plan. ' +
-          `${NOTHING_SENT} A transfer of another amount, or after the wallet's next transaction, signs differently.`,
+        `the signed transaction ${signed.hash} is the one the damaged journal record ${damagedTwin} names, so it ` +
+          'is not journaled or sent for this plan. This confirm sent nothing: its signature was discarded, never ' +
+          `journaled or broadcast. The identical transaction named by the damaged journal record ${damagedTwin} ` +
+          "may already have been sent. A transfer of another amount, or after the wallet's next transaction, " +
+          'signs differently.',
       );
     }
 
