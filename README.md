@@ -98,7 +98,9 @@ The exchange keys need read access only and are IP-bound to the server. The API 
 KuCoin (`<EXCHANGE>_PASSWORD`, ccxt's `password`) is handled exactly like the key and the secret: from the same
 Doppler config, or one more private card in a manual entry; kept in memory for the session only, checked by the
 same wallet-secret refusal, redacted from every log line and error, and never part of a result or message. When
-a key lacks a permission, `topup_prepare` holds `KEY_CANNOT_READ` naming the permission in plain words. fundkit asks for a read-only
+the exchange refuses a key (on the six slice-2 exchanges: a ccxt authentication error), `topup_prepare` holds
+`KEY_CANNOT_READ` naming every cause that answer can have: a wrong API key, secret or passphrase, this server's IP
+missing from the key's IP whitelist, or the exchange's permission (in plain words) missing. fundkit asks for a read-only
 **Doppler Service Token** (`dp.st.…`) through a private card (T3 Code `request_secret` with file delivery): the
 value never reaches the chat, an MCP message, argv, the environment or a log. A short-lived **intake** process,
 started for each delivered file, reads it once, checks it and deletes it only when it holds the card's kind of
@@ -459,7 +461,7 @@ sent.
 | `DEPOSIT_MINIMUM_UNREADABLE` | the exchange publishes a minimum that is not a decimal string (a JSON number, which may have lost digits when the response was parsed, an exponent form, anything else); fundkit never converts it. The JSON type is the one in the raw HTTP response: fundkit records it while ccxt parses the response, because ccxt turns every number of a response holding an integer above 2^53 into a string |
 | `BELOW_DEPOSIT_MINIMUM` | the amount is below the exchange's published deposit minimum (compared exactly, at any number of decimal places) |
 | `BELOW_DEPOSIT_DUST`, `DEPOSIT_DUST_UNREADABLE` | Binance publishes no `depositMin` but a `depositDust` on the network row: the amount is at or below it, or it is not a decimal string (a JSON number included). `depositDust` has no documented meaning, so it is never shown as the minimum; the plan and the card show it as the dust threshold |
-| `KEY_CANNOT_READ`, `KEY_NOT_MAIN_ACCOUNT`, `EXCHANGE_ERROR` | the exchange key cannot do the reads (the message names the permission it needs), or the exchange call failed |
+| `KEY_CANNOT_READ`, `KEY_NOT_MAIN_ACCOUNT`, `EXCHANGE_ERROR` | the exchange key cannot do the reads (the message names the permission it needs; on the slice-2 exchanges also a wrong key, secret or passphrase and the IP whitelist), or the exchange call failed |
 | `CREDENTIALS_NEEDED` | the exchange has no API credentials in this session (with `choiceStep`) |
 | `HOT_WALLET_LOCKED` | no Doppler session, or the signer is not running |
 | `RPC_UNAVAILABLE`, `RPC_WRONG_CHAIN` | the chain could not be read, or the RPC serves another chain |

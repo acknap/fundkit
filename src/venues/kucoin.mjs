@@ -110,8 +110,11 @@ export function createKucoinVenue(client) {
     label: VENUE,
 
     async keyCheck() {
-      await probeKey(VENUE, 'the "General" permission (read only; no withdrawal)', () =>
-        client.privateGetDeposits({ currency: COIN, currentPage: 1, pageSize: 10 }),
+      await probeKey(
+        VENUE,
+        'the "General" permission (read only; no withdrawal)',
+        () => client.privateGetDeposits({ currency: COIN, currentPage: 1, pageSize: 10 }),
+        { passphrase: true },
       );
     },
 

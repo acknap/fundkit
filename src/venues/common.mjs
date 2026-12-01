@@ -252,18 +252,23 @@ const KEY_ERRORS = ['AuthenticationError', 'PermissionDenied', 'AccountNotEnable
 
 /**
  * keyCheck by one cheap read the top-up needs: an exchange answer that the key may not make it
- * (ccxt AuthenticationError and its subclasses) is KEY_CANNOT_READ, naming in plain words the
- * permission the key needs (`needs`); any other failure is left to the caller (EXCHANGE_ERROR).
- * The exchange's own message is not repeated (it may quote the request).
+ * (ccxt AuthenticationError and its subclasses) is KEY_CANNOT_READ. Such an answer can mean a wrong
+ * API key, secret or passphrase (`passphrase`: the exchange has one), this server's IP missing from
+ * the key's whitelist, or a missing permission, so the hold names all three, the permission in plain
+ * words (`needs`) (repair round 1, item 7); any other failure is left to the caller
+ * (EXCHANGE_ERROR). The exchange's own message is not repeated (it may quote the request).
  */
-export async function probeKey(venue, needs, read) {
+export async function probeKey(venue, needs, read, { passphrase = false } = {}) {
   try {
     await read();
   } catch (error) {
     if (KEY_ERRORS.includes(error?.name)) {
+      const credentials = passphrase ? 'API key, secret or passphrase' : 'API key or secret';
       throw hold(
         'KEY_CANNOT_READ',
-        `the ${venue} API key cannot read the deposit side (${error.name}): it needs ${needs}. Check the key's permissions and its IP allow-list on ${venue}`,
+        `${venue} refused the API key for the deposit-side read (${error.name}). This can mean: the ${credentials} ` +
+          `is wrong; this server's IP address is not on the key's IP whitelist; or the key lacks ${needs}. ` +
+          `Check each of these on ${venue}`,
       );
     }
     throw error;

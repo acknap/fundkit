@@ -102,8 +102,11 @@ export function createOkxVenue(client) {
     label: VENUE,
 
     async keyCheck() {
-      await probeKey(VENUE, 'the "Read" permission (no Trade, no Withdraw)', () =>
-        client.privateGetAssetDepositHistory({ ccy: COIN, limit: 1 }),
+      await probeKey(
+        VENUE,
+        'the "Read" permission (no Trade, no Withdraw)',
+        () => client.privateGetAssetDepositHistory({ ccy: COIN, limit: 1 }),
+        { passphrase: true },
       );
     },
 

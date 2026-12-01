@@ -87,13 +87,17 @@ export function createBitgetVenue(client) {
 
     async keyCheck() {
       const now = Date.now();
-      await probeKey(VENUE, 'the read-only permission for the wallet (no withdrawal, no trading)', () =>
-        client.privateSpotGetV2SpotWalletDepositRecords({
-          coin: COIN,
-          startTime: now - 60 * 60_000,
-          endTime: now,
-          limit: 1,
-        }),
+      await probeKey(
+        VENUE,
+        'the read-only permission for the wallet (no withdrawal, no trading)',
+        () =>
+          client.privateSpotGetV2SpotWalletDepositRecords({
+            coin: COIN,
+            startTime: now - 60 * 60_000,
+            endTime: now,
+            limit: 1,
+          }),
+        { passphrase: true },
       );
     },
 
