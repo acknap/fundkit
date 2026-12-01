@@ -100,8 +100,8 @@ refuses any value that **contains** wallet-key material anywhere, whatever wraps
 `HOT_WALLET_PRIVATE_KEY=…`, JSON, a trailing comma, spaces, newlines, other text around it): a run of 60 or more
 contiguous hex digits (a private key, any letter case, also with a few of its 64 digits missing), 12 or more
 consecutive words of letters separated by anything but letters and digits (a seed phrase of 12, 15, 18, 21 or
-24 words, any letter case), an extended private key (`xprv…`) or a PEM private key block. Only these forms are detected: a wallet key in any other
-encoding (for example base64, or hex split into groups by spaces or dashes) is not recognised, so never paste
+24 words, any letter case), an extended private key (`xprv…`) or a PEM private key block. Only these forms are
+detected: a wallet key in any other encoding (for example base64, or hex split into groups by spaces or dashes) is not recognised, so never paste
 one. Exchange keys never match these: Binance's documented HMAC
 key and secret are 64 letters and digits of mixed case, not hex
 ([example](https://github.com/binance/binance-spot-api-docs/blob/master/rest-api.md#signed-endpoint-examples-for-post-apiv3order));
