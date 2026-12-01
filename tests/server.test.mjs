@@ -77,7 +77,7 @@ test('fundkit mcp: stdin end-of-file stops the signer and exits the MCP process'
   const token = testToken();
   const doppler = await startFakeDoppler({
     token,
-    secrets: { ...FAKE_KEYS, HOT_WALLET_PRIVATE_KEY: TEST_KEY },
+    secrets: { ...FAKE_KEYS, WALLET_PRIVATE_KEY: TEST_KEY },
   });
   t.after(() => doppler.close());
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fundkit-server-'));

@@ -69,14 +69,14 @@ function transferRequest(overrides = {}) {
 
 test('signer: address and a transfer signed for a configured network', async (t) => {
   const token = testToken();
-  const doppler = await startFakeDoppler({ token, secrets: { HOT_WALLET_PRIVATE_KEY: TEST_KEY } });
+  const doppler = await startFakeDoppler({ token, secrets: { WALLET_PRIVATE_KEY: TEST_KEY } });
   t.after(() => doppler.close());
   const signer = await startSigner(token, { env: { FUNDKIT_DOPPLER_API: doppler.url } });
   t.after(() => signer.close());
   assert.equal(signer.address, TEST_KEY_ADDRESS);
   assert.deepEqual(
     doppler.requests.map((request) => request.names),
-    [['HOT_WALLET_PRIVATE_KEY']],
+    [['WALLET_PRIVATE_KEY', 'WALLET_EVM_ADDRESS']],
   );
 
   for (const [network, fees] of [
@@ -108,7 +108,7 @@ test('signer: address and a transfer signed for a configured network', async (t)
 
 test('signer: refuses another chain id, another token, a bad recipient or amount', async (t) => {
   const token = testToken();
-  const doppler = await startFakeDoppler({ token, secrets: { HOT_WALLET_PRIVATE_KEY: TEST_KEY } });
+  const doppler = await startFakeDoppler({ token, secrets: { WALLET_PRIVATE_KEY: TEST_KEY } });
   t.after(() => doppler.close());
   const signer = await startSigner(token, { env: { FUNDKIT_DOPPLER_API: doppler.url } });
   t.after(() => signer.close());
@@ -142,7 +142,7 @@ test('signer: refuses another chain id, another token, a bad recipient or amount
 
 test('signer: stdout and stderr never contain the key, on success and every error path', async (t) => {
   const token = testToken();
-  const doppler = await startFakeDoppler({ token, secrets: { HOT_WALLET_PRIVATE_KEY: TEST_KEY } });
+  const doppler = await startFakeDoppler({ token, secrets: { WALLET_PRIVATE_KEY: TEST_KEY } });
   t.after(() => doppler.close());
 
   // Success, then refused and malformed requests.
@@ -160,7 +160,7 @@ test('signer: stdout and stderr never contain the key, on success and every erro
   assert.ok(ok.lines.some((line) => line.id === 4 && line.ok === false));
 
   // The key without 0x is accepted too.
-  doppler.secrets.HOT_WALLET_PRIVATE_KEY = BARE;
+  doppler.secrets.WALLET_PRIVATE_KEY = BARE;
   const bare = await runChild(doppler.url, token, [{ id: 1, op: 'address' }]);
   assert.equal(bare.lines[0].address, TEST_KEY_ADDRESS);
   assertNoKey(bare.stdout + bare.stderr, 'bare key run');
@@ -173,7 +173,7 @@ test('signer: stdout and stderr never contain the key, on success and every erro
     `0x${'0'.repeat(64)}`,
     ` ${TEST_KEY} extra`,
   ]) {
-    doppler.secrets.HOT_WALLET_PRIVATE_KEY = malformed;
+    doppler.secrets.WALLET_PRIVATE_KEY = malformed;
     const run = await runChild(doppler.url, token);
     assert.equal(run.lines[0].t, 'error');
     assert.equal(run.lines[0].code, 'KEY_MALFORMED');
@@ -183,11 +183,11 @@ test('signer: stdout and stderr never contain the key, on success and every erro
   }
 
   // Doppler errors: rejected token, missing secret, server failure.
-  doppler.secrets.HOT_WALLET_PRIVATE_KEY = TEST_KEY;
+  doppler.secrets.WALLET_PRIVATE_KEY = TEST_KEY;
   const rejected = await runChild(doppler.url, testToken());
   assert.equal(rejected.lines[0].code, 'TOKEN_REJECTED');
   assertNoKey(rejected.stdout + rejected.stderr, 'rejected token run');
-  delete doppler.secrets.HOT_WALLET_PRIVATE_KEY;
+  delete doppler.secrets.WALLET_PRIVATE_KEY;
   const missing = await runChild(doppler.url, token);
   assert.equal(missing.lines[0].code, 'MISSING_SECRETS');
   doppler.status = 500;
@@ -202,7 +202,7 @@ test('signer: stdout and stderr never contain the key, on success and every erro
 
 test('signer client: startSigner rejects with the coded reason when the key cannot be loaded', async (t) => {
   const token = testToken();
-  const doppler = await startFakeDoppler({ token, secrets: { HOT_WALLET_PRIVATE_KEY: 'nope' } });
+  const doppler = await startFakeDoppler({ token, secrets: { WALLET_PRIVATE_KEY: 'nope' } });
   t.after(() => doppler.close());
   const lines = [];
   await assert.rejects(

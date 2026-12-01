@@ -1,8 +1,8 @@
 // Minimal Doppler client: one endpoint, an explicit name filter, nothing cached.
 // https://docs.doppler.com/reference/secrets-download
 //
-// Used by the MCP process (exchange API credentials only) and by the signer process (the
-// hot-wallet key only). Error messages never contain a token or a secret value.
+// Used by the intake process (exchange API credentials only) and by the signer process (the
+// hot-wallet key and, if present, its address only). Error messages never contain a token or a secret value.
 
 import { codedError } from '../errors.mjs';
 
@@ -51,13 +51,14 @@ export class DopplerClient {
   }
 
   /**
-   * Fetch exactly `names` and return a Map name -> value. A response with any name that was not
-   * requested (other than Doppler's own metadata) is refused whole; a missing or empty name
-   * fails with MISSING_SECRETS and the list in `missing`.
+   * Fetch exactly `names` (and `optional`) and return a Map name -> value. A response with any name
+   * that was not requested (other than Doppler's own metadata) is refused whole; a missing or empty
+   * name of `names` fails with MISSING_SECRETS and the list in `missing`. A missing or empty name of
+   * `optional` is simply absent from the Map.
    */
-  async fetchSecrets(names) {
-    const body = await this.#download(names);
-    const wanted = new Set(names);
+  async fetchSecrets(names, { optional = [] } = {}) {
+    const body = await this.#download([...names, ...optional]);
+    const wanted = new Set([...names, ...optional]);
     const values = new Map();
     let unexpected = 0;
     for (const [name, value] of Object.entries(body)) {

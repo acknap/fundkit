@@ -34,7 +34,7 @@ test('choiceStep: one question, Doppler Service Token first and default, manual 
 
 test('Doppler: one token card; the fetch names only the exchange secrets; the file is read once and deleted', async (t) => {
   const token = testToken();
-  const doppler = await startFakeDoppler({ token, secrets: { ...FAKE_KEYS, HOT_WALLET_PRIVATE_KEY: 'x' } });
+  const doppler = await startFakeDoppler({ token, secrets: { ...FAKE_KEYS, WALLET_PRIVATE_KEY: 'x' } });
   const signerStarts = [];
   const session = await connect({
     env: { FUNDKIT_DOPPLER_API: doppler.url },
@@ -75,7 +75,7 @@ test('Doppler: one token card; the fetch names only the exchange secrets; the fi
     'BYBIT_APIKEY',
     'BYBIT_SECRET',
   ]);
-  assert.ok(!doppler.requests[0].names.includes('HOT_WALLET_PRIVATE_KEY'));
+  assert.ok(!doppler.requests[0].names.includes('WALLET_PRIVATE_KEY'));
 
   const again = body(
     await session.call('fundkit_secret_submit', { stepId: started.secretStep.stepId, file }),

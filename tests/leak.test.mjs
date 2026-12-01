@@ -59,7 +59,7 @@ test('the hot-wallet key never appears in any tool result, MCP message, log line
   const manual = await call(session, 'fundkit_credentials', { provider: 'manual', exchanges: ['binance'] });
   let step = manual.secretStep;
   // Wrapped keys too (review round 4, I4).
-  for (const value of [TEST_KEY, BARE, `"${TEST_KEY}",`, `HOT_WALLET_PRIVATE_KEY=${TEST_KEY}`]) {
+  for (const value of [TEST_KEY, BARE, `"${TEST_KEY}",`, `WALLET_PRIVATE_KEY=${TEST_KEY}`]) {
     const refused = await call(session, 'fundkit_secret_submit', {
       stepId: step.stepId,
       file: deliverSecret(privateDir(), value),
@@ -81,7 +81,7 @@ test('the hot-wallet key never appears in any tool result, MCP message, log line
   assert.equal(wrongToken.error, 'TOKEN_FORMAT');
 
   // The real Doppler path with a malformed key that contains the key's hex: the signer refuses it.
-  w.doppler.secrets.HOT_WALLET_PRIVATE_KEY = `${TEST_KEY}ff`;
+  w.doppler.secrets.WALLET_PRIVATE_KEY = `${TEST_KEY}ff`;
   const badKeyCard = await call(session, 'fundkit_credentials', {
     provider: 'doppler',
     exchanges: ['binance'],
@@ -91,9 +91,11 @@ test('the hot-wallet key never appears in any tool result, MCP message, log line
     file: deliverSecret(privateDir(), w.token),
   });
   assert.equal(badKey.error, 'KEY_MALFORMED');
-  w.doppler.secrets.HOT_WALLET_PRIVATE_KEY = TEST_KEY;
+  w.doppler.secrets.WALLET_PRIVATE_KEY = TEST_KEY;
 
-  // Success paths with the good key, then error paths of the top-up tools.
+  // Spec v5: WALLET_EVM_ADDRESS that is not the key's address (here it holds the key itself): the
+  // signer starts, signs nothing, and its WALLET_ADDRESS_MISMATCH answer never repeats the value.
+  w.doppler.secrets.WALLET_EVM_ADDRESS = TEST_KEY;
   const okCard = await call(session, 'fundkit_credentials', {
     provider: 'doppler',
     exchanges: ['binance', 'bybit'],
@@ -103,6 +105,23 @@ test('the hot-wallet key never appears in any tool result, MCP message, log line
     file: deliverSecret(privateDir(), w.token),
   });
   assert.equal(ready.status, 'ready', JSON.stringify(ready));
+  const mismatchPlan = await call(session, 'topup_prepare', { exchange: 'binance', amount: '1' });
+  assert.equal(
+    (await call(session, 'topup_confirm', { planId: mismatchPlan.plan.planId })).error,
+    'WALLET_ADDRESS_MISMATCH',
+  );
+  // A different address: the same refusal, naming both addresses.
+  w.doppler.secrets.WALLET_EVM_ADDRESS = '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed';
+  await session.app.credentials.signer().close();
+  assert.equal(
+    (await call(session, 'topup_confirm', { planId: mismatchPlan.plan.planId })).error,
+    'WALLET_ADDRESS_MISMATCH',
+  );
+  // Absent again: the restarted signer signs as before.
+  delete w.doppler.secrets.WALLET_EVM_ADDRESS;
+  await session.app.credentials.signer().close();
+
+  // Success paths with the good key, then error paths of the top-up tools.
   const planned = await call(session, 'topup_prepare', { exchange: 'binance', amount: '2' });
   assert.equal(planned.status, 'planned');
   const sent = await call(session, 'topup_confirm', { planId: planned.plan.planId });

@@ -79,7 +79,8 @@ One Doppler config holds:
 | --- | --- | --- |
 | `BINANCE_APIKEY`, `BINANCE_SECRET` | Binance API key with reading enabled (deposit address, deposit history) | the intake process, which hands accepted values to the MCP process |
 | `BYBIT_APIKEY`, `BYBIT_SECRET` | Bybit **main-account** API key (Bybit gives deposit addresses only to main-account keys) | the intake process, which hands accepted values to the MCP process |
-| `HOT_WALLET_PRIVATE_KEY` | the hot wallet's EVM private key (64 hex characters, with or without `0x`) | only the signer process |
+| `WALLET_PRIVATE_KEY` | the hot wallet's EVM private key (64 hex characters, with or without `0x`) | only the signer process |
+| `WALLET_EVM_ADDRESS` | optional: the hot wallet's `0x` address. When set, the signer checks it against the address derived from `WALLET_PRIVATE_KEY` (letter case ignored) and signs nothing while they differ (`WALLET_ADDRESS_MISMATCH`) | only the signer process |
 
 The exchange keys need read access only and are IP-bound to the server. fundkit asks for a read-only
 **Doppler Service Token** (`dp.st.…`) through a private card (T3 Code `request_secret` with file delivery): the
@@ -90,18 +91,18 @@ process too (given the token over stdin, on connect and on every later read): it
 names, checks each value with the same checks as an exchange-key card (below) and answers the MCP process with
 the accepted values or a refusal (`DOPPLER_VALUE_REFUSED`, naming the secret and why, never its value), so a
 wallet key stored in Doppler under an exchange name never reaches the MCP process. The MCP process starts a separate **signer** process,
-hands it the token over stdin, and the signer alone requests `HOT_WALLET_PRIVATE_KEY`. The MCP process never
+hands it the token over stdin, and the signer alone requests `WALLET_PRIVATE_KEY` (with `WALLET_EVM_ADDRESS`). The MCP process never
 holds the key; tools only show the wallet address. When the MCP client goes away (stdin reaches end-of-file),
 fundkit stops the signer, forgets the credentials and exits.
 
 Instead of Doppler, the exchange keys can be entered manually, one private card per value. Sending still needs
 the Doppler Service Token, because the signer reads the hot-wallet key from Doppler.
 
-Only the signer process ever fetches `HOT_WALLET_PRIVATE_KEY`; nobody is ever asked to paste it. If a wallet
+Only the signer process ever fetches `WALLET_PRIVATE_KEY`; nobody is ever asked to paste it. If a wallet
 private key or seed phrase is pasted into a private card anyway (an exchange-key card or the Doppler Service
 Token card), only the intake process reads it: it checks the raw bytes before turning them into text and
 refuses any value that **contains** wallet-key material anywhere, whatever wraps it (quotes, `0x`,
-`HOT_WALLET_PRIVATE_KEY=…`, JSON, a trailing comma, spaces, newlines, other text around it): a run of 60 or more
+`WALLET_PRIVATE_KEY=…`, JSON, a trailing comma, spaces, newlines, other text around it): a run of 60 or more
 contiguous hex digits (a private key, any letter case, also with a few of its 64 digits missing), 12 or more
 consecutive words of letters separated by anything but letters and digits (a seed phrase of 12, 15, 18, 21 or
 24 words, any letter case), an extended private key (`xprv…`) or a PEM private key block. Only these forms are
@@ -412,6 +413,7 @@ sent.
 | `READ_FAILED`, `RPC_RECEIPT_MISMATCH`, `RPC_TRANSACTION_MISMATCH`, `HISTORY_INCOMPLETE` | under `unavailable` in `topup_status`: a read failed without a code of its own; this node's receipt or transaction for the hash carries another or a malformed hash (its evidence is not used); the exchange deposit history search did not complete (see **Deposit lookup**) |
 | `SIGNED_TX_MISMATCH`, `UNEXPECTED_ERROR` | an internal check failed; nothing sent (after the signed transaction was journaled, `UNEXPECTED_ERROR` is its journaled `failure.code` and the answer is `status: "unknown"` with the hash) |
 | `SIGNER_EXITED`, `SIGNER_TIMEOUT`, `SIGNER_FAILED`, `SIGN_FAILED`, `CHAIN_NOT_CONFIGURED`, `TOKEN_NOT_CONFIGURED` | the signer process exited, did not answer in time, or refused (a chain id or token it is not configured for, a signing failure); nothing signed is kept, nothing sent |
+| `WALLET_ADDRESS_MISMATCH` | `WALLET_EVM_ADDRESS` in the Doppler config is not the address of `WALLET_PRIVATE_KEY` (the message names both addresses, or says the value is not an address without repeating it); the signer signed nothing, nothing sent, the plan stays confirmable. Correct the Doppler config, then restart fundkit: the signer reads Doppler only when it starts |
 | `BAD_REQUEST`, `BAD_WALLET` | a malformed request (to the signer, the intake process or `fundkit_credentials`), or a wallet lock asked for without a chain id and address (a fundkit bug); nothing sent |
 | `TOKEN_FORMAT`, `TOKEN_REJECTED`, `TOKEN_DROPPED`, `MISSING_SECRETS`, `KEY_MALFORMED`, `DOPPLER_UNAVAILABLE`, `DOPPLER_TIMEOUT`, `DOPPLER_RATE_LIMITED`, `DOPPLER_BAD_RESPONSE`, `DOPPLER_UNEXPECTED_SECRETS`, `DOPPLER_API_REFUSED`, `DOPPLER_VALUE_REFUSED`, `DOPPLER_ERROR` | the Doppler Service Token or a Doppler secret could not be used: the token is malformed, rejected or no longer held; a secret is missing, malformed, unexpected or refused (a wallet secret where an exchange key belongs, named, never its value); Doppler is unreachable, slow, rate-limited or answered something unusable; `FUNDKIT_DOPPLER_API` is not a loopback test server; or another Doppler failure |
 | `VALUE_REFUSED`, `FILE_PATH`, `FILE_MISSING`, `FILE_STALE`, `FILE_UNSAFE`, `FILE_EMPTY`, `FILE_NOT_CONSUMED`, `STEP_UNKNOWN`, `STEP_USED`, `STEP_CANCELLED`, `STEP_EXPIRED`, `INTAKE_FAILED` | a private card's value or file was refused (a refused value's file is left in place: a path that is not the host's absolute path, a missing, older-than-the-step, unsafe or empty file, a file that changed or disappeared before fundkit could remove it), the card is unknown, already used, cancelled or expired, or the intake process failed |

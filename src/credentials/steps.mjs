@@ -11,7 +11,7 @@
 //               fundkit reads the file once and deletes it. The value never reaches the model, an
 //               MCP message, argv, the environment or a log.
 
-import { dopplerNames, exchangeLabel, HOT_WALLET_SECRET } from './exchanges.mjs';
+import { dopplerNames, exchangeLabel, WALLET_ADDRESS_SECRET, WALLET_KEY_SECRET } from './exchanges.mjs';
 import { fieldLabel, manualFields } from './fields.mjs';
 
 export const FILE_PLACEHOLDER = '<FILE>';
@@ -56,7 +56,7 @@ export function choiceStep({ exchanges, resume = null, why = null }) {
         description:
           `Recommended. One private card for a read-only Doppler Service Token; fundkit then reads only ` +
           `${dopplerNameList} from that Doppler config, and its separate signer process reads only ` +
-          `${HOT_WALLET_SECRET}.`,
+          `${WALLET_KEY_SECRET} (and ${WALLET_ADDRESS_SECRET}, if set, to check it).`,
         then: { tool: 'fundkit_credentials', arguments: { provider: 'doppler', ...base } },
       },
       {
@@ -104,7 +104,7 @@ function secretStep(step, request, extra = {}) {
 
 /** The card for a Doppler Service Token. */
 export function tokenSecretStep(step) {
-  const wanted = [...step.exchanges.flatMap(dopplerNames), HOT_WALLET_SECRET].join(', ');
+  const wanted = [...step.exchanges.flatMap(dopplerNames), WALLET_KEY_SECRET].join(', ');
   return secretStep(step, {
     label: 'Doppler Service Token',
     reason:

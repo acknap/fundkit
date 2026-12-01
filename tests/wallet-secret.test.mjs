@@ -24,8 +24,8 @@ const WORDS_24 = Array.from({ length: 24 }, (_, i) => ['abandon', 'ability', 'ab
 export const WRAPPED_SECRETS = {
   'quoted 0x key': `"${TEST_KEY}"`,
   'single-quoted key': `'${BARE}'`,
-  'env assignment': `HOT_WALLET_PRIVATE_KEY=${TEST_KEY}`,
-  'export line': `export HOT_WALLET_PRIVATE_KEY="${TEST_KEY}";`,
+  'env assignment': `WALLET_PRIVATE_KEY=${TEST_KEY}`,
+  'export line': `export WALLET_PRIVATE_KEY="${TEST_KEY}";`,
   'trailing comma': `${TEST_KEY},`,
   'bare key with trailing comma': `${BARE},`,
   'JSON-wrapped key': JSON.stringify({ privateKey: TEST_KEY }),

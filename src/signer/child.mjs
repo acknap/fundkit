@@ -8,21 +8,24 @@
 //                   "nonce":0,"gas":"…", "gasPrice":"…" | "maxFeePerGas":"…","maxPriorityFeePerGas":"…"}
 //   answers        {"id":…,"ok":true,…} or {"id":…,"ok":false,"code":"…","message":"…"}
 //
-// It fetches only HOT_WALLET_PRIVATE_KEY from Doppler, builds the ERC-20 transfer(to, amount)
-// calldata itself and signs only for a configured network's chain id and USDT contract. Nothing
+// It fetches only WALLET_PRIVATE_KEY and, if set, WALLET_EVM_ADDRESS from Doppler, builds the ERC-20
+// transfer(to, amount) calldata itself and signs only for a configured network's chain id and USDT
+// contract. When WALLET_EVM_ADDRESS is set and is not the address derived from the key (compared
+// case-insensitively), it signs nothing: every signTransfer answers WALLET_ADDRESS_MISMATCH. Nothing
 // it writes (stdout or stderr) ever contains the key: every message is a fixed text chosen here,
-// never the text of a caught error.
+// never the text of a caught error, and WALLET_EVM_ADDRESS is repeated only when it is an address.
 
 import readline from 'node:readline';
 import { encodeFunctionData, erc20Abi, keccak256 } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { checkRecipient } from '../address.mjs';
 import { DopplerClient } from '../credentials/doppler.mjs';
-import { HOT_WALLET_SECRET } from '../credentials/exchanges.mjs';
+import { WALLET_ADDRESS_SECRET, WALLET_KEY_SECRET } from '../credentials/exchanges.mjs';
 import { networkByChainId } from '../networks.mjs';
 
 const HEX_KEY = /^(?:0x)?([0-9a-fA-F]{64})$/;
 const UINT = /^(?:0|[1-9]\d{0,77})$/;
+const EVM_ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 const KNOWN_DOPPLER_CODES = new Set([
   'TOKEN_REJECTED',
   'TOKEN_DROPPED',
@@ -36,7 +39,7 @@ const KNOWN_DOPPLER_CODES = new Set([
 ]);
 const DOPPLER_MESSAGES = Object.freeze({
   TOKEN_REJECTED: 'Doppler rejected the service token',
-  MISSING_SECRETS: `${HOT_WALLET_SECRET} is missing or empty in the Doppler config`,
+  MISSING_SECRETS: `${WALLET_KEY_SECRET} is missing or empty in the Doppler config`,
   DOPPLER_TIMEOUT: 'Doppler did not answer in time',
   DOPPLER_RATE_LIMITED: 'Doppler rate limit',
 });
@@ -85,6 +88,25 @@ function accountFrom(raw) {
   } catch {
     return null;
   }
+}
+
+/**
+ * The refusal every signTransfer gets when WALLET_EVM_ADDRESS is set and is not `account`'s
+ * address, or null. The configured value is named only when it has the form of an address (it
+ * could hold anything, the key included).
+ */
+function addressMismatch(account, configured) {
+  if (configured === undefined) return null;
+  const isAddress = EVM_ADDRESS.test(configured);
+  if (isAddress && configured.toLowerCase() === account.address.toLowerCase()) return null;
+  return new Refusal(
+    'WALLET_ADDRESS_MISMATCH',
+    (isAddress
+      ? `${WALLET_ADDRESS_SECRET} in Doppler is ${configured}, but ${WALLET_KEY_SECRET} is the key of ${account.address}`
+      : `${WALLET_ADDRESS_SECRET} in Doppler is not a 0x address, so it cannot be checked against ${account.address}, ` +
+        `the address of ${WALLET_KEY_SECRET}`) +
+      '; the signer signs nothing until the two agree in the Doppler config',
+  );
 }
 
 async function signTransfer(account, request) {
@@ -151,11 +173,13 @@ async function main() {
   if (typeof token !== 'string' || token.length === 0) return die('BAD_REQUEST', 'no Doppler token on stdin');
 
   let account = null;
+  let configuredAddress;
   const doppler = new DopplerClient(token, { env: process.env });
   token = null;
   try {
-    const values = await doppler.fetchSecrets([HOT_WALLET_SECRET]);
-    account = accountFrom(values.get(HOT_WALLET_SECRET));
+    const values = await doppler.fetchSecrets([WALLET_KEY_SECRET], { optional: [WALLET_ADDRESS_SECRET] });
+    account = accountFrom(values.get(WALLET_KEY_SECRET));
+    configuredAddress = values.get(WALLET_ADDRESS_SECRET)?.trim();
     values.clear();
   } catch (error) {
     const code = KNOWN_DOPPLER_CODES.has(error?.code) ? error.code : 'DOPPLER_ERROR';
@@ -164,8 +188,10 @@ async function main() {
     doppler.drop();
   }
   if (!account) {
-    return die('KEY_MALFORMED', `${HOT_WALLET_SECRET} in Doppler is not a valid 32-byte hex private key`);
+    return die('KEY_MALFORMED', `${WALLET_KEY_SECRET} in Doppler is not a valid 32-byte hex private key`);
   }
+  const mismatch = addressMismatch(account, configuredAddress);
+  configuredAddress = undefined;
   write({ t: 'ready', address: account.address });
 
   for await (const line of { [Symbol.asyncIterator]: () => iterator }) {
@@ -180,6 +206,7 @@ async function main() {
     try {
       if (request?.op === 'address') write({ id, ok: true, address: account.address });
       else if (request?.op === 'signTransfer') {
+        if (mismatch) throw mismatch;
         write({ id, ok: true, ...(await signTransfer(account, request)) });
       } else write({ id, ok: false, code: 'BAD_REQUEST', message: 'unknown operation' });
     } catch (error) {

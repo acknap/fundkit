@@ -28,8 +28,9 @@ USDT from one EVM hot wallet. See README.md for behaviour, secrets and tools.
 - `src/venues/`: Binance and Bybit deposit-side reads over an injected ccxt-like client; `choose.mjs` picks the
   network; `wire.mjs` records the JSON type each response field had on the wire (installed by `ccxtClient`).
 - `src/chain.mjs`: viem public client per network (reads, one broadcast, receipts), no retries.
-- `src/signer/child.mjs`: the only process that holds the hot-wallet key (from Doppler); signs only ERC-20
-  `transfer` on a configured chain id and token. `src/signer/client.mjs` spawns and talks to it.
+- `src/signer/child.mjs`: the only process that holds the hot-wallet key (`WALLET_PRIVATE_KEY` from Doppler,
+  with the optional `WALLET_EVM_ADDRESS`); signs only ERC-20 `transfer` on a configured chain id and token, and
+  nothing while `WALLET_EVM_ADDRESS` is set and differs from the key's address (`WALLET_ADDRESS_MISMATCH`). `src/signer/client.mjs` spawns and talks to it.
 - `src/inspect.mjs`: `fundkit inspect <planId>`, a read-only report of one record for the owner (opens the
   journal with `readOnly`: creates no directory; signed bytes only for an intact record; for a damaged one the
   same `possiblySent`, `verified`, damage and journaled hash as `topup_status`).
