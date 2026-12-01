@@ -699,22 +699,23 @@ export function createTopupTools({
     } catch (estimateError) {
       throw gasHold('GAS_ESTIMATE_FAILED', 'the network fee estimate failed', estimateError, network, plan);
     }
-    // Decision 13, after the last RPC wait and immediately before the signer call: the whole journal
-    // is read again (a record damaged while the nonce, fees or gas were read stops signing here),
-    // this plan's own record included.
+    // This plan's own record, after the last RPC wait: still its intact `prepared` record.
     const ready = await stillPrepared(plan);
     if (ready.answer) {
       log(`plan ${planId}: the record changed before signing; nothing was signed`);
       return ready.answer;
     }
-    await otherRecords(plan);
-    // Expiry, checked after every read, wait and estimate and immediately before the signer call.
-    if (isExpired(plan, now())) return expiredBeforeSigning(record, plan, 'before it was signed');
     // F3: the nonce chosen for this plan is journaled first, as a field of its own bound to the plan
     // (still `prepared`: nothing is signed yet). The signed transaction must carry exactly this
     // nonce, here and on every later inspection of the record (src/record.mjs).
     const reservation = { planId, planHash: plan.hash, chainId: network.chainId, nonce };
     journal.save({ ...ready.record, nonceReservation: reservation });
+    // G2/G3 (repair round 8), in this order once the reservation is durable: decision 13's final
+    // scan of the whole journal (a record damaged during any earlier step, the reservation save
+    // included, stops signing here), then expiry, then the signer call, with nothing awaited
+    // between the expiry check and the call.
+    await otherRecords(plan);
+    if (isExpired(plan, now())) return expiredBeforeSigning(record, plan, 'before it was signed');
     const signed = await signer.signTransfer({
       chainId: network.chainId,
       token: network.usdt,
