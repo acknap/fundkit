@@ -161,6 +161,9 @@ export function createTopupTools({
       const deposit = await fromExchange(label, 'read the deposit address', () =>
         venue.depositAddress(network),
       );
+      // A minimum the address read publishes (Gate, WhiteBIT) applies as well: the higher one holds.
+      const minimum = higherMinimum(networkStatus.minimum, deposit.minimum);
+      depositRules(label, network, { ...networkStatus, minimum }, args.amount);
       if (deposit.address.toLowerCase() === signer.address.toLowerCase()) {
         throw hold(
           'ADDRESS_IS_HOT_WALLET',
@@ -187,7 +190,7 @@ export function createTopupTools({
         amount: args.amount,
         amountUnits,
         balance: formatUnits(balance, network.decimals),
-        minimum: networkStatus.minimum,
+        minimum,
         dust,
         tokenContractNote: networkStatus.contractUnconfirmed
           ? `Token contract not confirmed by ${label}.`
@@ -207,6 +210,16 @@ export function createTopupTools({
     } catch (error) {
       return refusal(error);
     }
+  }
+
+  /**
+   * The higher of two deposit minimums ({known, value, field}): a known one over an unknown one,
+   * and of two known ones the larger (exact decimals). `extra` (from the address read) is optional.
+   */
+  function higherMinimum(base, extra) {
+    if (!extra?.known) return base;
+    if (!base.known || compareDecimal(extra.value, base.value) > 0) return extra;
+    return base;
   }
 
   /**

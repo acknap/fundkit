@@ -17,6 +17,7 @@ import {
   historySearch,
   integerOf,
   lookupWindows,
+  minimumFrom,
   noMemo,
   nowIso,
   only,
@@ -33,11 +34,14 @@ import { tracksWireTypes } from './wire.mjs';
 const VENUE = 'Gate';
 const AMOUNT_FIELD = 'Gate deposit record amount';
 /**
- * Gate publishes no per-chain USDT deposit minimum in the endpoints fundkit reads (CurrencyChain
- * has none; a `min_deposit_amount` field is not documented for /wallet/currency_chains), so the
- * minimum is shown as unknown (slice 2, decision 6).
+ * Gate publishes no per-chain USDT deposit minimum on /wallet/currency_chains. The deposit-address
+ * answer carries `min_deposit_amount` (repair round 1, item 1), but for the whole answer, not per
+ * chain: it is used only when it is unambiguous for the chain (exactly one multichain_addresses row,
+ * for the chosen chain, whose address is the top-level `address`). Otherwise the minimum is shown
+ * as unknown (slice 2, decision 6).
  */
 const MIN_FIELD = 'Gate publishes no per-chain deposit minimum';
+const ADDRESS_MIN_FIELD = 'Gate deposit_address min_deposit_amount';
 /**
  * GET /wallet/deposits: "Record query time range cannot exceed 30 days"; `from`/`to` in seconds
  * (default: the last 7 days); `limit` "limited to 500 transactions" (default 100); `offset` from 0.
@@ -156,6 +160,11 @@ export function createGateVenue(client) {
           ...extra,
         };
       }
+      // is_tag (integer, 0 or 1; repair round 1, item 3): 1 means a deposit on this chain needs a
+      // tag, whether or not the address row carries a payment_id. fundkit never sends one: it holds.
+      if (flag(row, 'is_tag', network, { optional: true }) === 1) {
+        noMemo('required', { venue: VENUE, field: 'is_tag', network });
+      }
       return { enabled: true, minimum, dust: null, ...extra };
     },
 
@@ -175,9 +184,8 @@ export function createGateVenue(client) {
           `the Gate deposit address answer is for ${JSON.stringify(answer.currency ?? null)}, not USDT`,
         );
       }
-      const rows = rowsOf(answer.multichain_addresses, 'the Gate multichain_addresses').filter(
-        (row) => row.chain === id,
-      );
+      const all = rowsOf(answer.multichain_addresses, 'the Gate multichain_addresses');
+      const rows = all.filter((row) => row.chain === id);
       if (rows.length === 0) throw addressMissing(VENUE, network);
       const row = only(rows, `Gate USDT deposit address on ${id}`);
       // obtain_failed: "0: address successfully obtained - 1: failed to obtain address".
@@ -186,9 +194,22 @@ export function createGateVenue(client) {
         throw addressMissing(VENUE, network);
       }
       noMemo(row.payment_id, { venue: VENUE, field: 'payment_id', network });
+      const address = checkRecipient(row.address, network);
+      const unambiguous =
+        all.length === 1 && typeof answer.address === 'string' && answer.address === row.address;
+      const minimum = unambiguous
+        ? minimumFrom(answer, ADDRESS_MIN_FIELD, {
+            venue: VENUE,
+            network,
+            tracked,
+            key: 'min_deposit_amount',
+            blankUnknown: true,
+          })
+        : unknownMinimum(MIN_FIELD);
       return {
-        address: checkRecipient(row.address, network),
+        address,
         memo: null,
+        minimum,
         source: `Gate GET /wallet/deposit_address (multichain_addresses chain ${id})`,
         readAt: nowIso(),
       };

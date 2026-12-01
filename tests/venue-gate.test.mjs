@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { NETWORKS } from '../src/networks.mjs';
 import { chooseNetwork } from '../src/venues/choose.mjs';
 import { ADDRESS, DAY, HASH, OTHER_HASH, outcome, wiredVenue } from './wired.mjs';
+import { prepare, world } from './world.mjs';
 
 const { bsc, arbitrum } = NETWORKS;
 const CHAINS = '/api/v4/wallet/currency_chains';
@@ -54,13 +55,14 @@ function deposit(fields = {}) {
   };
 }
 
-function gate({ chains, addresses, deposits = [], depositsText } = {}) {
+function gate({ chains, addresses, answer = {}, deposits = [], depositsText } = {}) {
   return {
     [`GET ${CHAINS}`]: chains ?? [chainRow(bsc), chainRow(arbitrum), { ...chainRow(bsc), chain: 'ETH' }],
     [`GET ${ADDRESSES}`]: {
       currency: 'USDT',
       address: 'multichain',
       multichain_addresses: addresses ?? [addressRow(bsc), addressRow(arbitrum)],
+      ...answer,
     },
     [`GET ${DEPOSITS}`]:
       depositsText ??
@@ -219,4 +221,125 @@ test('gate: keyCheck names the permission on an authentication error', async () 
   assert.match(got.error.message, /Wallet.*read/i);
   const ok = await wiredVenue('gate', gate());
   await ok.venue.keyCheck();
+});
+
+// Repair round 1, item 1 (decision 6): Gate's `min_deposit_amount` on the deposit-address answer is
+// used only when it is unambiguous for the chain: exactly one multichain_addresses row, for the
+// chosen chain, whose address is the top-level address. Otherwise the minimum is unknown.
+test('gate: min_deposit_amount is the minimum only when the address answer is unambiguous for the chain', async () => {
+  const single = { address: ADDRESS, min_deposit_amount: '1' };
+  const one = await wiredVenue('gate', gate({ addresses: [addressRow(bsc)], answer: single }));
+  const read = await one.venue.depositAddress(bsc);
+  assert.deepEqual([read.minimum.known, read.minimum.value], [true, '1']);
+  assert.match(read.minimum.field, /min_deposit_amount/);
+  const ambiguous = [
+    ['two rows', { addresses: [addressRow(bsc), addressRow(arbitrum)], answer: single }],
+    [
+      'top-level address differs',
+      { addresses: [addressRow(bsc)], answer: { address: `0x${'3'.repeat(40)}`, min_deposit_amount: '1' } },
+    ],
+    ['top-level "multichain"', { addresses: [addressRow(bsc)], answer: { min_deposit_amount: '1' } }],
+  ];
+  for (const [what, shape] of ambiguous) {
+    const { venue } = await wiredVenue('gate', gate(shape));
+    const got = await venue.depositAddress(bsc);
+    assert.equal(got.address, ADDRESS, what);
+    assert.equal(got.minimum.known, false, what);
+  }
+  // Unambiguous but not a decimal JSON string: no guess, a hold.
+  const number = await wiredVenue(
+    'gate',
+    gate({ addresses: [addressRow(bsc)], answer: { address: ADDRESS, min_deposit_amount: 1 } }),
+  );
+  assert.equal((await outcome(number.venue.depositAddress(bsc))).error?.code, 'DEPOSIT_MINIMUM_UNREADABLE');
+  // Unambiguous without the field: unknown.
+  const absent = await wiredVenue(
+    'gate',
+    gate({ addresses: [addressRow(bsc)], answer: { address: ADDRESS } }),
+  );
+  assert.equal((await absent.venue.depositAddress(bsc)).minimum.known, false);
+});
+
+test('gate: 0.5 USDT below an unambiguous min_deposit_amount "1" holds at prepare: no card, no send', async (t) => {
+  const cards = [];
+  const routes = gate();
+  const shapes = {
+    unambiguous: {
+      ...routes[`GET ${ADDRESSES}`],
+      address: ADDRESS,
+      min_deposit_amount: '1',
+      multichain_addresses: [addressRow(bsc)],
+    },
+    ambiguous: { ...routes[`GET ${ADDRESSES}`], min_deposit_amount: '1' },
+  };
+  let shape = 'unambiguous';
+  routes[`GET ${ADDRESSES}`] = () => shapes[shape];
+  const wired = await wiredVenue('gate', routes);
+  const w = await world(t, {
+    elicit: (params) => {
+      cards.push(params);
+      return { action: 'accept', content: { decision: 'approve' } };
+    },
+    exchangeClients: { gate: wired.client },
+  });
+  const session = await w.open();
+  const below = (await prepare(session, { exchange: 'gate', amount: '0.5' })).answer;
+  assert.equal(below.error, 'BELOW_DEPOSIT_MINIMUM', JSON.stringify(below));
+  assert.match(below.message, /min_deposit_amount/);
+  const at = (await prepare(session, { exchange: 'gate', amount: '1' })).answer;
+  assert.equal(at.status, 'planned', JSON.stringify(at));
+  assert.deepEqual([at.plan.depositMinimum.known, at.plan.depositMinimum.value], [true, '1']);
+  // Control: the same minimum in an ambiguous answer (two rows, top-level "multichain") is not used.
+  shape = 'ambiguous';
+  const unknown = (await prepare(session, { exchange: 'gate', amount: '0.5' })).answer;
+  assert.equal(unknown.status, 'planned', JSON.stringify(unknown));
+  assert.equal(unknown.plan.depositMinimum.known, false);
+  assert.equal(cards.length, 0);
+  assert.equal(await w.hotTxCount('bsc'), 0);
+  assert.equal(await w.hotTxCount('arbitrum'), 0);
+});
+
+// Repair round 1, item 3 (decision 4): a chain whose currency-chain row sets `is_tag` needs a tag,
+// whether or not the address row carries a payment_id; fundkit never sends one.
+test('gate: is_tag on the chosen chain holds MEMO_REQUIRED even without a payment_id', async () => {
+  for (const isTag of [1, '1']) {
+    const { venue } = await wiredVenue(
+      'gate',
+      gate({ chains: [chainRow(bsc, { is_tag: isTag }), chainRow(arbitrum)] }),
+    );
+    assert.equal((await outcome(venue.networkStatus(bsc))).error?.code, 'MEMO_REQUIRED', String(isTag));
+    assert.equal((await outcome(chooseNetwork(venue))).error?.code, 'MEMO_REQUIRED', String(isTag));
+  }
+  for (const isTag of [0, '0']) {
+    const { venue } = await wiredVenue('gate', gate({ chains: [chainRow(bsc, { is_tag: isTag })] }));
+    assert.equal((await venue.networkStatus(bsc)).enabled, true, String(isTag));
+  }
+  const odd = await wiredVenue('gate', gate({ chains: [chainRow(bsc, { is_tag: true })] }));
+  assert.equal((await outcome(odd.venue.networkStatus(bsc))).error?.code, 'DEPOSIT_FLAG_UNREADABLE');
+});
+
+test('gate: is_tag 1 with a valid address and no payment_id: topup_prepare holds MEMO_REQUIRED, zero sends', async (t) => {
+  const cards = [];
+  const wired = await wiredVenue(
+    'gate',
+    gate({
+      chains: [chainRow(bsc, { is_tag: 1 }), chainRow(arbitrum)],
+      addresses: [addressRow(bsc), addressRow(arbitrum)],
+    }),
+  );
+  const w = await world(t, {
+    elicit: (params) => {
+      cards.push(params);
+      return { action: 'accept', content: { decision: 'approve' } };
+    },
+    exchangeClients: { gate: wired.client },
+  });
+  const session = await w.open();
+  const held = (await prepare(session, { exchange: 'gate', amount: '2' })).answer;
+  assert.equal(held.error, 'MEMO_REQUIRED', JSON.stringify(held));
+  const named = (await prepare(session, { exchange: 'gate', amount: '2', network: 'bsc' })).answer;
+  assert.equal(named.error, 'MEMO_REQUIRED', JSON.stringify(named));
+  assert.equal(cards.length, 0);
+  assert.equal(await w.hotTxCount('bsc'), 0);
+  assert.equal(await w.hotTxCount('arbitrum'), 0);
 });
