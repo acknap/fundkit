@@ -169,7 +169,9 @@ export function createBitgetVenue(client) {
           `the Bitget deposit address is for ${JSON.stringify(data.coin ?? null)}, not USDT`,
         );
       }
-      if (data.chain !== id) {
+      // The echoed chain, compared case-insensitively (repair round 1, item 6); an empty or missing
+      // echo does not identify the chain and holds.
+      if (typeof data.chain !== 'string' || data.chain.toLowerCase() !== id.toLowerCase()) {
         throw hold(
           'WRONG_CHAIN',
           `the Bitget deposit address is for chain ${JSON.stringify(data.chain ?? null)}, not ${id}`,
