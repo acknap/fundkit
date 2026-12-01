@@ -32,10 +32,12 @@ export const APPROVE = () => ({ action: 'accept', content: { decision: 'approve'
  * - 'swallow': does not forward it and answers a JSON-RPC error -32603 (the node never sees it);
  * - 'estimateFails': answers eth_estimateGas with a JSON-RPC error "insufficient funds for gas * price + value";
  * - 'noReceipt': answers null to eth_getTransactionReceipt and eth_getTransactionByHash and forwards
- *   everything else (a load-balanced or pruned node that lacks the receipt and the transaction).
+ *   everything else (a load-balanced or pruned node that lacks the receipt and the transaction);
+ * - 'receiptStatus': forwards eth_getTransactionReceipt and replaces the receipt's `status` with
+ *   `proxy.receiptStatus` (undefined: the field is omitted). `proxy.rewritten` counts the rewrites.
  */
 async function faultyProxy(target, initialFault) {
-  const proxy = { fault: initialFault, url: null, close: null };
+  const proxy = { fault: initialFault, url: null, close: null, receiptStatus: undefined, rewritten: 0 };
   const server = http.createServer((req, res) => {
     let data = '';
     req.on('data', (chunk) => {
@@ -74,6 +76,17 @@ async function faultyProxy(target, initialFault) {
         body: data,
       });
       const text = await upstream.text();
+      if (fault === 'receiptStatus' && data.includes('eth_getTransactionReceipt')) {
+        const answer = JSON.parse(text);
+        if (answer.result) {
+          if (proxy.receiptStatus === undefined) delete answer.result.status;
+          else answer.result.status = proxy.receiptStatus;
+          proxy.rewritten += 1;
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(answer));
+        return undefined;
+      }
       if (isBroadcast && fault === 'drop') {
         req.socket.destroy();
         return undefined;

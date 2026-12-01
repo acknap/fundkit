@@ -547,11 +547,14 @@ export function createTopupTools({ server, credentials, journal, makeVenue, make
       // the exchange is asked too, and without its record the answer is `pending` or `unknown`.
       const chain = makeChain(network);
       const receipt = await chain.receipt(record.tx.hash);
-      if (receipt && receipt.status !== 'success') {
+      // viem maps the receipt's status 0x1 to 'success' and 0x0 to 'reverted'; a missing status is
+      // null and any other value undefined. Only an explicit revert proves the transfer failed.
+      const blockNumber = receipt?.blockNumber?.toString() ?? null;
+      if (receipt && receipt.status === 'reverted') {
         return {
           status: 'failed',
           ...base,
-          onChain: { mined: true, success: false, blockNumber: receipt.blockNumber.toString() },
+          onChain: { mined: true, success: false, blockNumber },
           reason: 'the transaction reverted on-chain; no USDT moved',
         };
       }
@@ -566,18 +569,26 @@ export function createTopupTools({ server, credentials, journal, makeVenue, make
         }),
       );
       if (receipt) {
-        const onChain = {
-          mined: true,
-          receiptVisible: true,
-          success: true,
-          blockNumber: receipt.blockNumber.toString(),
-        };
-        if (!deposit) {
+        const success = receipt.status === 'success';
+        const onChain = { mined: true, receiptVisible: true, success: success ? true : null, blockNumber };
+        if (!deposit && success) {
           return {
             status: 'pending',
             ...base,
             onChain,
             exchange: `${plan.exchangeLabel} lists no deposit with this transaction hash yet`,
+          };
+        }
+        if (!deposit) {
+          return {
+            status: 'unknown',
+            ...base,
+            onChain,
+            message:
+              `this RPC node returned a receipt for the transaction (block ${blockNumber ?? 'not given'}) ` +
+              'without a recognisable status, so fundkit cannot tell from it whether the transfer succeeded; ' +
+              `${plan.exchangeLabel} lists no deposit with this hash yet. Check the explorer link; fundkit ` +
+              'never sends it again.',
           };
         }
         return { ...depositAnswer(deposit), ...base, onChain };

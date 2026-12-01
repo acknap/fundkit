@@ -716,3 +716,53 @@ test('minimum and dust: exact comparison beyond 36 fractional digits (below, equ
   assert.equal((await binanceDust(`0.5${zeros(36)}`, '2')).status, 'planned');
   assert.equal(await w.hotTxCount(), 0);
 });
+
+// Review round 3, D2: only an explicit reverted receipt status is `failed`. A receipt whose status
+// is missing or not recognised proves nothing about the transfer: the exchange record decides when
+// it lists the hash, else the answer is `unknown` with the hash and the explorer link. On 7fdef90 a
+// successful receipt without its `status` field was reported "reverted on-chain; no USDT moved".
+test('status: receipt status explicit success / explicit revert / omitted / unrecognised', async (t) => {
+  const w = await world(t, { rpcProxy: true });
+  const session = await w.open();
+  const { answer } = await prepare(session, { exchange: 'binance', amount: '2' });
+  const { planId } = answer.plan;
+  const sent = await confirm(session, planId);
+  assert.equal(sent.answer.status, 'sent', JSON.stringify(sent.answer));
+  const { txHash } = sent.answer;
+  assert.equal((await w.outgoing()).length, 1);
+  const status = async () => body(await session.call('topup_status', { planId }));
+  w.proxy.fault = 'receiptStatus';
+
+  w.proxy.receiptStatus = '0x1';
+  const success = await status();
+  assert.equal(success.status, 'pending', JSON.stringify(success));
+  assert.equal(success.onChain.success, true);
+
+  w.proxy.receiptStatus = '0x0';
+  const reverted = await status();
+  assert.equal(reverted.status, 'failed', JSON.stringify(reverted));
+  assert.match(reverted.reason, /reverted/);
+
+  for (const value of [undefined, '0x2', 'success']) {
+    w.proxy.receiptStatus = value;
+    const before = w.proxy.rewritten;
+    w.clients.binance.state.deposits = [];
+    const unknown = await status();
+    assert.ok(w.proxy.rewritten > before, 'the proxy rewrote the receipt');
+    assert.equal(unknown.status, 'unknown', `${value}: ${JSON.stringify(unknown)}`);
+    assert.equal(unknown.txHash, txHash);
+    assert.equal(unknown.explorer, `https://bscscan.com/tx/${txHash}`);
+    assert.equal(unknown.onChain.receiptVisible, true);
+    assert.equal(unknown.onChain.success, null);
+    assert.match(unknown.message, /status/);
+    assert.match(unknown.message, /explorer/);
+    assert.doesNotMatch(JSON.stringify(unknown), /reverted|no USDT moved/);
+    assert.notEqual(unknown.nothingSent, true);
+    w.clients.binance.state.deposits = [binanceDeposit({ txId: txHash, status: 1, amount: '2' })];
+    const credited = await status();
+    assert.equal(credited.status, 'credited', `${value}: ${JSON.stringify(credited)}`);
+    assert.equal(credited.amount, '2');
+    assert.equal(credited.txHash, txHash);
+  }
+  assert.equal(await w.hotTxCount(), 1);
+});
