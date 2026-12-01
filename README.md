@@ -393,7 +393,7 @@ Binance `status`, `travelRuleStatus`, `isDefault`; an integer is read as a JSON 
 without a fraction or an exponent (`1`, not `1.0` or `1.00000000000000001`, which parse to the same number), or
 as a JSON string of decimal digits only (`"0"`, `"03"`; not `"-1"`, `"1.0"`, `" 1"` or `"abc"`), which Bybit V5
 sends for documented integers such as `travelRuleStatus`. Slice 2: integers Gate `is_disabled`,
-`is_deposit_disabled`, `obtain_failed`; MEXC and WhiteBIT `status`; OKX `state` (documented as a string of
+`is_deposit_disabled`, `is_tag`, `obtain_failed`; MEXC and WhiteBIT `status`; OKX `state` (documented as a string of
 digits); strings Gate, Bitget and KuCoin `status`, contracts and minimums, every amount and hash; booleans OKX
 `canDep`, `selected`, KuCoin `isDepositEnabled`, `needTag`, MEXC `depositEnable`, WhiteBIT `can_deposit`; Bitget
 `rechargeable`/`needTag` as the JSON boolean or the string `"true"`/`"false"` it sends. Booleans: Binance `depositEnable`, `busy`, `withdrawTag`. A
@@ -454,7 +454,7 @@ sent.
 | `NO_NETWORK_ENABLED` | without a named network: no supported network is usable on the account (each is named with why: not listed, disabled or busy). A network the account does not list is skipped like a disabled one; a read failure or malformed data still holds |
 | `NETWORK_NOT_LISTED`, `AMBIGUOUS_ROWS`, `BAD_RESPONSE`, `WRONG_CHAIN`, `WRONG_COIN` | the exchange's answer is missing, ambiguous, malformed (a list that is not a list of records, a field of another JSON type than documented; see **Exchange field types**) or for something else (Binance's deposit address list row must name the address space `ETH`, which Binance documents for every EVM network) |
 | `CONTRACT_MISMATCH` | the exchange's USDT contract for the network is not the table's |
-| `MEMO_REQUIRED`, `MEMO_FLAG_UNREADABLE` | the exchange requires a memo/tag on that network (Binance: the network row's `withdrawTag` is `true`, or the address row has a `tag`; Bybit: `tagDeposit` is set), or Binance's `withdrawTag` is not `true`/`false` |
+| `MEMO_REQUIRED`, `MEMO_FLAG_UNREADABLE` | the exchange requires a memo/tag on that network (Binance: the network row's `withdrawTag` is `true`, or the address row has a `tag`; Bybit: `tagDeposit` is set; Gate: the chain's `is_tag` is 1, or the address row has a `payment_id`), or Binance's `withdrawTag` is not `true`/`false` |
 | `READS_DISAGREE` | the two deposit address reads disagree |
 | `DEPOSIT_ADDRESS_MISSING` | the account has no USDT deposit address on that network yet (OKX, Bitget, KuCoin, MEXC; also an address Gate failed to obtain): open the exchange's deposit page for USDT on that network once, then prepare again. fundkit never creates one through the API |
 | `ADDRESS_INVALID`, `ADDRESS_CHECKSUM`, `ADDRESS_ZERO`, `ADDRESS_IS_CONTRACT`, `ADDRESS_IS_HOT_WALLET` | the deposit address is not a usable EVM recipient |
