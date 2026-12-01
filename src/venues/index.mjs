@@ -1,6 +1,7 @@
 // Exchange adapters by ccxt id. Each takes an injected ccxt-like client.
 
 import { createBinanceVenue } from './binance.mjs';
+import { createBitgetVenue } from './bitget.mjs';
 import { createBybitVenue } from './bybit.mjs';
 import { createGateVenue } from './gate.mjs';
 import { createKucoinVenue } from './kucoin.mjs';
@@ -12,6 +13,7 @@ const FACTORIES = Object.freeze({
   binance: createBinanceVenue,
   bybit: createBybitVenue,
   gate: createGateVenue,
+  bitget: createBitgetVenue,
   kucoin: createKucoinVenue,
   mexc: createMexcVenue,
   whitebit: createWhitebitVenue,
