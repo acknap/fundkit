@@ -5,6 +5,8 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { createFundkitServer } from '../src/server.mjs';
 
 const USAGE = 'usage: fundkit mcp';
+/** How long a shutdown may take before the process exits regardless. */
+const SHUTDOWN_MS = 4000;
 
 async function main(argv) {
   if (argv[0] !== 'mcp') {
@@ -12,6 +14,23 @@ async function main(argv) {
     return 2;
   }
   const fundkit = createFundkitServer();
+  // When the client goes away without a signal, stdin reaches end-of-file: stop the signer (it
+  // holds the hot-wallet key), forget the credentials and exit, instead of lingering with them.
+  let closing = null;
+  const shutdown = () => {
+    closing ??= (async () => {
+      const force = setTimeout(() => process.exit(0), SHUTDOWN_MS);
+      force.unref();
+      try {
+        await fundkit.close();
+      } catch {
+        // Exiting anyway: the signer's stdin closes with this process, and it exits on that.
+      }
+      process.exit(0);
+    })();
+  };
+  process.stdin.once('end', shutdown);
+  process.stdin.once('close', shutdown);
   await fundkit.connect(new StdioServerTransport());
   return null;
 }

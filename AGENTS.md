@@ -13,7 +13,8 @@ USDT from one EVM hot wallet. See README.md for behaviour, secrets and tools.
 
 ## Module boundaries
 
-- `bin/fundkit.mjs`: CLI entry; `mcp` starts the stdio server.
+- `bin/fundkit.mjs`: CLI entry; `mcp` starts the stdio server and, on stdin end-of-file, closes the server
+  (stopping the signer) and exits.
 - `src/server.mjs`: creates the McpServer and registers the six tools; every dependency is injectable for tests.
 - `src/networks.mjs`: the network table (bsc, arbitrum) and RPC defaults. `src/amount.mjs`: exact decimals.
   `src/address.mjs`: recipient checks.

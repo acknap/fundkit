@@ -79,7 +79,8 @@ The exchange keys need read access only and are IP-bound to the server. fundkit 
 value never reaches the chat, an MCP message, argv, the environment or a log; fundkit reads the delivered file
 once and deletes it. The MCP process requests only the exchange names; it starts a separate **signer** process,
 hands it the token over stdin, and the signer alone requests `HOT_WALLET_PRIVATE_KEY`. The MCP process never
-holds the key; tools only show the wallet address.
+holds the key; tools only show the wallet address. When the MCP client goes away (stdin reaches end-of-file),
+fundkit stops the signer, forgets the credentials and exits.
 
 Instead of Doppler, the exchange keys can be entered manually, one private card per value. Sending still needs
 the Doppler Service Token, because the signer reads the hot-wallet key from Doppler.
