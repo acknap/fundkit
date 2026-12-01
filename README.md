@@ -305,10 +305,13 @@ damaged record. The owner:
    network, the fields that passed their checks and the damaged fields. A record may keep
    only its transaction hash (its signed transaction is missing or unreadable): that hash never gets a receipt if
    the transaction never reached the network.
-2. Checks the recorded hash on the explorer before acting on it: it is not verified. If the explorer shows it
-   mined from the hot wallet, the payment went out: the owner reconciles it by looking the hash up in the
-   exchange's deposit history, on the exchange's web page, and keeps the hash. If the explorer shows nothing, the
-   payment may still be mined later (a signed transaction that no node shows now can be passed on by any node or
+2. Checks the recorded hash on the explorer before acting on it: it is not verified. Being mined proves nothing
+   by itself, since a reverted transaction is mined too. The transfer went out only if the explorer shows the
+   transaction succeeded (status success, not reverted) and a USDT `Transfer` event from the hot wallet to the
+   plan's deposit address for the plan's amount. Whether the exchange credited it is checked separately: the
+   owner reconciles it with `topup_status` or on the exchange's web page (its deposit history, looked up by the
+   hash), and keeps the hash. A reverted transaction moved no USDT for that nonce. If the explorer shows nothing, the payment may
+   still be mined later (a signed transaction that no node shows now can be passed on by any node or
    relay that received it while its nonce is unused) or never. Nothing in a damaged record is verified, so the
    owner never publishes anything from it (its signed bytes may not be the approved transfer).
 3. Moves the file out of `plans/` and keeps it, for example

@@ -60,6 +60,21 @@ test('v5: the procedure says the record blocks only its own plan, and the explor
   assert.match(all[check], /may still be mined later/);
 });
 
+// Repair round 11: a reverted transaction is mined too, so "mined from the hot wallet" does not mean
+// the payment went out. On 351acf0 step 2 said it did.
+test("step 2: the transfer went out only on a successful transaction with the plan's USDT Transfer event; the credit is checked separately", () => {
+  const all = steps(DAMAGED);
+  const [, check] = Object.entries(all).find(([, text]) => /explorer before acting on it/.test(text)) ?? [];
+  assert.ok(check, JSON.stringify(all));
+  assert.doesNotMatch(check, /mined from the hot wallet, the payment went out/);
+  assert.match(
+    check,
+    /went out only if the explorer shows the transaction succeeded \(status success, not reverted\) and a USDT `Transfer` event from the hot wallet to the plan's deposit address for the plan's amount/,
+  );
+  assert.match(check, /Whether the exchange credited it is checked separately[^.]*`topup_status`/);
+  assert.match(check, /A reverted transaction moved no USDT for that nonce/);
+});
+
 test('H2 (kept): "Cancel it" ends the approved transfer only once the cancellation is mined', () => {
   const unblock = section('Unblocking a held wallet');
   assert.match(unblock, /Cancel it\.\*\*[^]*once (that|the) (transaction|cancellation) is mined/i);
