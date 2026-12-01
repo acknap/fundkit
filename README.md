@@ -142,11 +142,16 @@ node has accepted the broadcast only when its answer is this transaction's own h
 signed bytes (any letter case); an answer of `null`, no result, another hash or anything that is not a string is
 `unknown` (`BROADCAST_UNACKNOWLEDGED`, with the node's answer). `nothingSent: true` is
 said only when the broadcast was never attempted. `topup_status` then reads the chain by hash and the
-exchange's deposit record, always both. A receipt whose status is explicitly reverted (`0x0`) is `failed`
-("no USDT moved") only when the exchange was read and lists no deposit with the hash; if the exchange lists one
-(credited or not), the two contradict each other and the answer is `unknown` with both (`onChain.reverted`,
-`exchangeRecord`); if the exchange could not be read, it is `unknown` too. Nothing else is ever `failed`; a
-receipt whose status is missing or not recognised proves nothing. Otherwise, if the exchange lists the
+exchange's deposit record, always both. A receipt is used only when its `transactionHash` is a well-formed hash
+equal to the journaled one; any other receipt (or transaction) the node answers with is not this transaction's,
+so the RPC evidence is unavailable (`unavailable`: `RPC_RECEIPT_MISMATCH` or `RPC_TRANSACTION_MISMATCH`) and the
+exchange's is still reported. A receipt for this hash whose status is explicitly reverted (`0x0`) is `failed`
+only when the exchange's deposit-history search completed and lists no deposit with the hash; the reason then
+says exactly "the receipt for this hash reports the transaction reverted; verify on the explorer link" (fundkit
+does not infer from one receipt what the transfer did). If the exchange lists one (credited or not), the two contradict each
+other and the answer is `unknown` with both (`onChain.reverted`, `exchangeRecord`); if the exchange could not be
+read, or its search did not complete (`HISTORY_INCOMPLETE`, see **Deposit lookup**), it is `unknown` too.
+Nothing else is ever `failed`; a receipt whose status is missing or not recognised proves nothing. Otherwise, if the exchange lists the
 hash, its record decides (`pending`/`credited`/`held`), whether or not the RPC node shows a receipt
 (some load-balanced or pruned nodes lack receipts of mined transactions). An exchange that rejected or rolled
 back the deposit (Binance `2`, Bybit `4` and `70011`) is `held` with its own text, `exchangeRejected: true`
@@ -157,13 +162,14 @@ explorer link. With no receipt but the transaction in a block on this node (a no
 receipt), and no record: `unknown`, keeping the block number: "mined in block N, receipt not available from this
 node, execution outcome unknown", never "not mined". With no receipt and no record: `pending` while the node
 still has the transaction in its pool, otherwise `unknown`, saying that this RPC node shows no receipt and whether the hot wallet's nonce has moved on,
-so the owner checks the explorer link. fundkit never infers `failed` or "moved no USDT" from the nonce. The RPC
+so the owner checks the explorer link. fundkit never infers `failed` from the nonce. The RPC
 node and the exchange are read independently: when one of them cannot be read, the answer still carries the
 hash, the explorer link and what the other gave, and `unavailable` names the part that failed (`rpc` or
 `exchange`) with its error code and message. Its status is the most specific one what was read supports: the
 exchange's record if it lists the hash; `unknown` (with `onChain.success: true` when the receipt was read) when
 the exchange could not be read; `unknown` when the RPC node could not be read and the exchange lists nothing
-yet. It is never `failed` without a reverted receipt and an exchange that lists no deposit with the hash.
+yet. It is never `failed` without a reverted receipt for this hash and a completed exchange search that lists
+no deposit with the hash.
 
 **The card** stays open until the plan expires (not the MCP SDK's 60-second default). A card that gets no
 answer by then, or that the client fails to show, is `CARD_NO_ANSWER`: nothing sent, and the plan stays
@@ -270,7 +276,8 @@ wire, as recorded from the raw response (`src/venues/wire.mjs`), not as ccxt han
 number of a response that holds an integer above 2^53, so the JSON number `1` would otherwise pass as the string
 `"1"`. Strings: Bybit `chainDeposit`, `depositMin`, `contractAddress`, `depositType`; Binance `depositMin`,
 `depositDust`, `contractAddress`; credited amounts. Integers: Bybit `retCode`, `status`, `travelRuleStatus`;
-Binance `status`, `travelRuleStatus`, `isDefault`. Booleans: Binance `depositEnable`, `busy`, `withdrawTag`. A
+Binance `status`, `travelRuleStatus`, `isDefault`; an integer must be written on the wire without a fraction or
+an exponent (`1`, not `1.0` or `1.00000000000000001`, which parse to the same number). Booleans: Binance `depositEnable`, `busy`, `withdrawTag`. A
 mismatch holds: `DEPOSIT_FLAG_UNREADABLE`, `MEMO_FLAG_UNREADABLE`, `CONTRACT_MISMATCH`,
 `DEPOSIT_MINIMUM_UNREADABLE`/`DEPOSIT_DUST_UNREADABLE`, or `BAD_RESPONSE` for a deposit record (then
 `topup_status` treats the exchange as unreadable). Every list read (coin info rows and chains, Binance
@@ -281,7 +288,12 @@ make a reverted receipt `failed`.
 **Deposit lookup.** `topup_status` queries the exchange's deposit history filtered by the transaction hash
 (Binance `txId`, Bybit `txID`) from 10 minutes before the plan was created, within each API's maximum window
 (Binance 90 days, Bybit 30 days). When the filter finds nothing, it pages through that window and matches the
-hash itself (case-insensitive, with or without `0x`).
+hash itself (case-insensitive, with or without `0x`), at most 20 pages of 1000 (Binance) or 40 pages of 50
+(Bybit). The search has three outcomes: the matching record; a completed search without it ("no deposit"); or an
+incomplete search (`HISTORY_INCOMPLETE`): a row whose hash field (`txId`, `txID`) is not a JSON string, a Bybit
+`nextPageCursor` that is not a string, or the page cap reached while more pages remain (a cursor left, a full last
+Binance page). Only a completed search is a valid negative; an incomplete one is reported under `unavailable`
+like an unreadable exchange.
 
 ### Hold and refusal codes
 

@@ -23,6 +23,8 @@ import { chooseNetwork } from '../venues/choose.mjs';
 import { LOOKUP_MARGIN_MS, sameHash } from '../venues/common.mjs';
 
 const NOTHING_SENT = 'Nothing was sent.';
+/** topup_status `failed`: what the receipt says, never a claim about what moved (X1). */
+const REVERTED = 'the receipt for this hash reports the transaction reverted; verify on the explorer link';
 /** Where the owner's procedure for a wallet held by an unresolved transaction is documented. */
 const UNBLOCK = 'README.md, section "Unblocking a held wallet"';
 /** Where the owner's procedure for a damaged journal record is documented (decision 13). */
@@ -1087,12 +1089,14 @@ export function createTopupTools({
   }
 
   /**
-   * topup_status when this RPC node's receipt says the transaction reverted. `failed` ("no USDT
-   * moved") only when the exchange was read and lists no deposit with the hash; a deposit record
-   * there contradicts the receipt (unknown, both shown); an unreadable exchange leaves it unknown.
+   * topup_status when this RPC node's receipt for this hash says the transaction reverted. `failed`
+   * only when the exchange's history search completed and lists no deposit with the hash; a
+   * deposit record there contradicts the receipt (unknown, both shown); an exchange that was not
+   * read, or whose search did not complete, leaves it unknown. Never claims what the transfer moved: one
+   * node's receipt is reported as what it says, for the owner to verify on the explorer.
    */
   function revertedAnswer({ base, onChain, deposit, exchangeRead, partial, label }) {
-    const receiptWords = `this RPC node's receipt says the transaction reverted on-chain (block ${onChain.blockNumber ?? 'not given'})`;
+    const receiptWords = `this RPC node's receipt for this hash reports the transaction reverted (block ${onChain.blockNumber ?? 'not given'})`;
     if (deposit) {
       return {
         status: 'unknown',
@@ -1102,9 +1106,8 @@ export function createTopupTools({
         ...partial(),
         message:
           `${receiptWords}, but ${label} lists a deposit with this hash as ${deposit.status} ` +
-          `("${deposit.exchangeStatus.text}"). The two contradict each other, so fundkit cannot tell whether ` +
-          `USDT moved: check the explorer link and the ${label} deposit history. fundkit never sends this ` +
-          'transaction again.',
+          `("${deposit.exchangeStatus.text}"). The two contradict each other: check the explorer link and the ` +
+          `${label} deposit history. fundkit never sends this transaction again.`,
       };
     }
     if (!exchangeRead) {
@@ -1114,9 +1117,8 @@ export function createTopupTools({
         onChain,
         ...partial(),
         message:
-          `${receiptWords}, so the transfer should have moved no USDT, but the ${label} deposit record could ` +
-          'not be read now to confirm that nothing was credited; call topup_status again later. fundkit never ' +
-          'sends this transaction again.',
+          `${receiptWords}, and the ${label} deposit history could not be read completely now; verify on the ` +
+          'explorer link, and call topup_status again later. fundkit never sends this transaction again.',
       };
     }
     return {
@@ -1125,7 +1127,7 @@ export function createTopupTools({
       onChain,
       exchange: `${label} lists no deposit with this transaction hash`,
       ...partial(),
-      reason: 'the transaction reverted on-chain; no USDT moved',
+      reason: REVERTED,
     };
   }
 
@@ -1134,7 +1136,7 @@ export function createTopupTools({
     if (!onChain) return 'On chain: the RPC node could not be read now';
     if (onChain.reverted) {
       // One node's receipt alone is not proof that the transfer failed (README, topup_status);
-      // whether USDT moved is decided only together with the exchange's record.
+      // what it means is decided only together with the exchange's record.
       return (
         `On chain: this RPC node's receipt says the transaction reverted (block ${onChain.blockNumber ?? 'not given'}); ` +
         "one node's receipt alone does not prove the outcome"

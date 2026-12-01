@@ -32,6 +32,13 @@ function findCause(error, type) {
   return typeof error?.walk === 'function' ? error.walk((cause) => cause instanceof type) : null;
 }
 
+const TX_HASH = /^0x[0-9a-fA-F]{64}$/;
+
+/** Whether `value` is a well-formed transaction hash equal to `hash` (case-insensitive). */
+function isHash(value, hash) {
+  return typeof value === 'string' && TX_HASH.test(value) && value.toLowerCase() === hash.toLowerCase();
+}
+
 export function isInsufficientFunds(error) {
   const text = `${error?.shortMessage ?? ''} ${error?.details ?? ''} ${error?.message ?? ''}`;
   return /insufficient funds|insufficient balance for transfer|gas required exceeds allowance/i.test(text);
@@ -116,10 +123,14 @@ export function createChain(network, { env = process.env } = {}) {
       return client.sendRawTransaction({ serializedTransaction: raw });
     },
 
-    /** The receipt, or null while the transaction is not mined. */
+    /**
+     * The receipt, or null while the transaction is not mined. A receipt whose `transactionHash`
+     * is not a well-formed hash equal to `hash` is not this transaction's: RPC_RECEIPT_MISMATCH.
+     */
     async receipt(hash) {
+      let receipt;
       try {
-        return await client.getTransactionReceipt({ hash });
+        receipt = await client.getTransactionReceipt({ hash });
       } catch (error) {
         if (
           findCause(error, TransactionReceiptNotFoundError) ||
@@ -129,12 +140,24 @@ export function createChain(network, { env = process.env } = {}) {
         }
         throw hold('RPC_UNAVAILABLE', `could not read the receipt on ${network.label} (${errorText(error)})`);
       }
+      if (receipt && !isHash(receipt.transactionHash, hash)) {
+        throw hold(
+          'RPC_RECEIPT_MISMATCH',
+          `the RPC node on ${network.label} answered the receipt request for ${hash} with a receipt for ` +
+            `${JSON.stringify(receipt.transactionHash ?? null)}, so it is not used`,
+        );
+      }
+      return receipt;
     },
 
-    /** The transaction as the node knows it (mempool or chain), or null. */
+    /**
+     * The transaction as the node knows it (mempool or chain), or null. One whose `hash` is not a
+     * well-formed hash equal to `hash` is not this transaction: RPC_TRANSACTION_MISMATCH.
+     */
     async transaction(hash) {
+      let transaction;
       try {
-        return await client.getTransaction({ hash });
+        transaction = await client.getTransaction({ hash });
       } catch (error) {
         if (findCause(error, TransactionNotFoundError) || error instanceof TransactionNotFoundError) {
           return null;
@@ -144,6 +167,14 @@ export function createChain(network, { env = process.env } = {}) {
           `could not read the transaction on ${network.label} (${errorText(error)})`,
         );
       }
+      if (transaction && !isHash(transaction.hash, hash)) {
+        throw hold(
+          'RPC_TRANSACTION_MISMATCH',
+          `the RPC node on ${network.label} answered the request for transaction ${hash} with ` +
+            `${JSON.stringify(transaction.hash ?? null)}, so it is not used`,
+        );
+      }
+      return transaction;
     },
   };
 }

@@ -1,5 +1,5 @@
 // Review round 5, R2-4 and R1 (exchange-side failure): topup_status always reads the exchange too
-// (I3). `failed` ("no USDT moved") only when the receipt explicitly reverted AND the exchange was
+// (I3). `failed` only when the receipt explicitly reverted AND the exchange was
 // read and lists no deposit with the hash. A reverted receipt beside an exchange record, or with the
 // exchange unreadable, is `unknown` with both shown. An exchange that rejected or rolled back a
 // deposit (Binance 2, Bybit 4 / 70011) is `held` with its own text and a plain note, never `failed`.
@@ -49,7 +49,11 @@ test('a reverted receipt: the exchange is still read; credited there -> unknown 
   w.clients.binance.state.deposits = [];
   const failed = await status();
   assert.equal(failed.status, 'failed', JSON.stringify(failed));
-  assert.match(failed.reason, /reverted on-chain; no USDT moved/);
+  // Repair round 7, X1: the reason says what the receipt reports, never "no USDT moved".
+  assert.equal(
+    failed.reason,
+    'the receipt for this hash reports the transaction reverted; verify on the explorer link',
+  );
   assert.match(failed.exchange, /lists no deposit/);
 
   w.clients.binance.state.error = { message: 'binance is down' };

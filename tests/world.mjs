@@ -38,7 +38,8 @@ export const APPROVE = () => ({ action: 'accept', content: { decision: 'approve'
  * - 'receiptWithheld': answers null to eth_getTransactionReceipt only; eth_getTransactionByHash is
  *   forwarded, so a mined transaction shows its block (a node that lacks the receipt of a block it has);
  * - 'receiptStatus': forwards eth_getTransactionReceipt and replaces the receipt's `status` with
- *   `proxy.receiptStatus` (undefined: the field is omitted). `proxy.rewritten` counts the rewrites.
+ *   `proxy.receiptStatus` (undefined: the field is omitted), then sets the fields of
+ *   `proxy.receiptPatch` (if any, e.g. another `transactionHash`). `proxy.rewritten` counts the rewrites.
  * - 'down': answers every request with a JSON-RPC error -32603 (an RPC node that cannot be read).
  * - 'ack': forwards eth_sendRawTransaction (the node takes the transaction), then answers it with
  *   `proxy.ack(hash)` as the JSON-RPC result, where `hash` is the node's own answer (the function's
@@ -52,6 +53,7 @@ async function faultyProxy(target, initialFault) {
     url: null,
     close: null,
     receiptStatus: undefined,
+    receiptPatch: null,
     rewritten: 0,
     onRequest: null,
     ack: (hash) => hash,
@@ -103,6 +105,7 @@ async function faultyProxy(target, initialFault) {
         if (answer.result) {
           if (proxy.receiptStatus === undefined) delete answer.result.status;
           else answer.result.status = proxy.receiptStatus;
+          Object.assign(answer.result, proxy.receiptPatch ?? {});
           proxy.rewritten += 1;
         }
         res.writeHead(200, { 'content-type': 'application/json' });
