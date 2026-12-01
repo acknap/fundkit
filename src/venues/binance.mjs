@@ -7,6 +7,8 @@ import {
   COIN,
   contractMatches,
   creditedAmount,
+  historyIncomplete,
+  historySearch,
   lookupWindow,
   minimumFrom,
   noMemo,
@@ -14,7 +16,6 @@ import {
   only,
   requireType,
   rowsOf,
-  sameHash,
   thresholdFrom,
   typeProblem,
 } from './common.mjs';
@@ -212,10 +213,12 @@ export function createBinanceVenue(client) {
     },
 
     /**
-     * The deposit record with this transaction hash, classified; null when none is listed yet.
-     * `since` (ms): the earliest time the deposit can have been made (the plan's creation, minus
-     * a margin). The query filters by `txId` first; when that finds nothing (the exchange may
-     * write the hash differently), the window is paged through and matched here.
+     * The deposit record with this transaction hash, classified; null only when the search
+     * completed without it. `since` (ms): the earliest time the deposit can have been made (the
+     * plan's creation, minus a margin). The query filters by `txId` first; when that finds nothing
+     * (the exchange may write the hash differently), the window is paged through and matched here.
+     * The search is incomplete (HISTORY_INCOMPLETE, never null) when a row's `txId` is not a
+     * readable string or the last page read at the page cap is full (more may remain).
      */
     async findDeposit(network, txHash, { since } = {}) {
       const window = lookupWindow(since, HISTORY_MAX_DAYS);
@@ -226,14 +229,24 @@ export function createBinanceVenue(client) {
           'the Binance deposit history page',
         );
       };
-      let row = (await page({ txId: txHash })).find((entry) => sameHash(entry.txId, txHash));
+      const search = historySearch(txHash, 'txId', { tracked });
+      let row = search.look(await page({ txId: txHash }));
+      let more = false;
       for (let offset = 0, n = 0; !row && n < HISTORY_MAX_PAGES; n += 1) {
         const rows = await page({ offset, limit: HISTORY_PAGE });
-        row = rows.find((entry) => sameHash(entry.txId, txHash));
-        if (rows.length < HISTORY_PAGE) break;
+        row = search.look(rows);
+        more = rows.length >= HISTORY_PAGE;
+        if (!more) break;
         offset += rows.length;
       }
-      if (!row) return null;
+      if (!row) {
+        if (more) {
+          throw historyIncomplete(VENUE, `${HISTORY_MAX_PAGES} full pages were read and more may remain`);
+        }
+        const unreadable = search.unreadable();
+        if (unreadable) throw historyIncomplete(VENUE, unreadable);
+        return null;
+      }
       // The codes decided on, by their documented wire types (deposit history docs): status and
       // travelRuleStatus integers; any other type fails the read.
       const what = 'the Binance deposit record';

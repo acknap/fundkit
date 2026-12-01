@@ -1,7 +1,7 @@
 // Helpers shared by the exchange adapters. Every failed check is a hold with the exact reason.
 
 import { hold } from '../errors.mjs';
-import { wireType } from './wire.mjs';
+import { wireIntegerSyntax, wireType } from './wire.mjs';
 
 export const COIN = 'USDT';
 export const DECIMAL = /^\d+(?:\.\d+)?$/;
@@ -113,7 +113,13 @@ export function typeProblem(row, key, documented, { tracked = false, optional = 
   const value = row?.[key];
   if (documented === 'integer') {
     const digits = typeof value === 'number' ? Number.isSafeInteger(value) : /^-?\d+$/.test(String(value));
-    if (sent === 'number' && digits) return null;
+    // For a tracked response the token as sent decides: `1.00000000000000001` or `1.0` parses to
+    // the number 1, but it is not the documented integer (wire.mjs records the token's syntax).
+    const syntax = wireIntegerSyntax(row, key);
+    if (sent === 'number' && digits && syntax !== false) return null;
+    if (sent === 'number' && syntax === false) {
+      return `a JSON number written with a fraction or an exponent on the wire (${JSON.stringify(value)} after parsing), not the documented JSON integer`;
+    }
     const what = sent === 'number' ? `the JSON number ${JSON.stringify(value)}` : IN_WORDS[sent];
     return `${what}, not the documented JSON integer`;
   }
@@ -197,6 +203,41 @@ function bareHash(value) {
 export function sameHash(a, b) {
   const left = bareHash(a);
   return left.length > 0 && left === bareHash(b);
+}
+
+/**
+ * A deposit-history search that did not complete (HISTORY_INCOMPLETE): it is neither a match nor
+ * "no deposit", so topup_status treats the exchange as unread (never a valid negative).
+ */
+export function historyIncomplete(venue, why) {
+  return hold(
+    'HISTORY_INCOMPLETE',
+    `the ${venue} deposit history search did not complete (${why}), so fundkit cannot tell whether ${venue} lists this transaction`,
+  );
+}
+
+/**
+ * Track one deposit-history search: `look(rows)` returns the row whose `key` (the transaction-hash
+ * field) matches `txHash`, or undefined, and notes every row whose `key` is not a readable string
+ * (its JSON type on the wire included). `unreadable()` names the first such row's problem, or null.
+ */
+export function historySearch(txHash, key, { tracked = false } = {}) {
+  let unreadable = null;
+  return {
+    look(rows) {
+      let found;
+      for (const row of rows) {
+        const problem = typeProblem(row, key, 'string', { tracked });
+        if (problem) {
+          unreadable ??= `a deposit record's ${key} is ${problem}`;
+          continue;
+        }
+        if (found === undefined && sameHash(row[key], txHash)) found = row;
+      }
+      return found;
+    },
+    unreadable: () => unreadable,
+  };
 }
 
 const DAY_MS = 24 * 60 * 60_000;

@@ -8,6 +8,8 @@ import {
   COIN,
   contractMatches,
   creditedAmount,
+  historyIncomplete,
+  historySearch,
   lookupWindow,
   minimumFrom,
   noMemo,
@@ -15,7 +17,6 @@ import {
   only,
   requireType,
   rowsOf,
-  sameHash,
   typeProblem,
 } from './common.mjs';
 import { tracksWireTypes } from './wire.mjs';
@@ -231,9 +232,12 @@ export function createBybitVenue(client) {
     },
 
     /**
-     * The deposit record with this transaction hash, classified; null when none is listed yet.
-     * `since` (ms): the earliest time the deposit can have been made. The query filters by `txID`
-     * first; when that finds nothing, the window is paged through and matched here.
+     * The deposit record with this transaction hash, classified; null only when the search
+     * completed without it. `since` (ms): the earliest time the deposit can have been made. The
+     * query filters by `txID` first; when that finds nothing, the window is paged through and
+     * matched here. The search is incomplete (HISTORY_INCOMPLETE, never null) when a row's `txID`
+     * is not a readable string, a page's `nextPageCursor` is not a string, or the page cap is
+     * reached while a cursor is left.
      */
     async findDeposit(network, txHash, { since } = {}) {
       const window = lookupWindow(since, RECORDS_MAX_DAYS);
@@ -242,20 +246,31 @@ export function createBybitVenue(client) {
           await client.privateGetV5AssetDepositQueryRecord({ coin: COIN, ...window, ...params }),
           'deposit records',
         );
+      const search = historySearch(txHash, 'txID', { tracked });
       // Every page must carry its rows (a list of records); a page without them is not an empty history.
-      const match = (result) =>
-        rowsOf(result.rows, 'the Bybit deposit records page rows').find((entry) =>
-          sameHash(entry.txID, txHash),
-        );
+      const match = (result) => search.look(rowsOf(result.rows, 'the Bybit deposit records page rows'));
       let row = match(await page({ txID: txHash }));
-      let cursor;
-      for (let n = 0; !row && n < RECORDS_MAX_PAGES; n += 1) {
+      let cursor = '';
+      let pages = 0;
+      while (!row && pages < RECORDS_MAX_PAGES) {
         const result = await page({ limit: RECORDS_PAGE, ...(cursor ? { cursor } : {}) });
+        pages += 1;
         row = match(result);
-        cursor = result.nextPageCursor;
+        const next = result.nextPageCursor;
+        if (next !== undefined && next !== null && typeof next !== 'string') {
+          throw historyIncomplete(VENUE, `nextPageCursor is ${JSON.stringify(next)}, not a string`);
+        }
+        cursor = next ?? '';
         if (!cursor) break;
       }
-      if (!row) return null;
+      if (!row) {
+        if (cursor) {
+          throw historyIncomplete(VENUE, `${RECORDS_MAX_PAGES} pages were read and more remain`);
+        }
+        const unreadable = search.unreadable();
+        if (unreadable) throw historyIncomplete(VENUE, unreadable);
+        return null;
+      }
       // The codes decided on, by their documented wire types (deposit record docs): status and
       // travelRuleStatus integers, depositType a string; any other type fails the read.
       const what = 'the Bybit deposit record';
