@@ -8,7 +8,13 @@
 // Request: {file, card: 'token' | 'field', field?: 'apiKey' | 'secret', notBefore, discard?}.
 // Answer: {ok: true, value} | {ok: true, discarded: true} (with `discard`: deleted, value not
 // returned) | {ok: false, code, message?, problem?, left}. `left`: the file was left in place.
+//
+// The intake also downloads the exchange API credentials from Doppler (intakeDoppler), so that a
+// wallet secret stored there under an exchange name never reaches the MCP process either: request
+// {kind: 'doppler', token, api, names}; answer {ok: true, values: {name: value}} with only accepted
+// values, or {ok: false, code, message?, problem?, missing?} (never any value).
 
+import { DOPPLER_API, DopplerClient } from './doppler.mjs';
 import { fieldBytesProblem, isServiceTokenBytes, walletSecretProblem } from './fields.mjs';
 import { readSecretFile, removeSecretFile } from './handoff.mjs';
 
@@ -68,4 +74,57 @@ export function intakeSecretFile(request, { observe = () => {} } = {}) {
   } finally {
     buffer.fill(0);
   }
+}
+
+/** The Doppler names of exchange API credentials (src/credentials/exchanges.mjs). */
+const EXCHANGE_NAME = /^(BINANCE|BYBIT)_(APIKEY|SECRET)$/;
+
+/**
+ * Download exactly `names` from Doppler with `token` (`api`: the API base the MCP process
+ * validated; a loopback test server or Doppler) and check every value on its bytes as a card's
+ * field: a wallet secret, or anything that cannot be an API key or secret, refuses the whole
+ * download (DOPPLER_VALUE_REFUSED, naming the secret and why, never its value).
+ */
+export async function intakeDoppler(request) {
+  const { token, api = null, names } = request ?? {};
+  if (
+    typeof token !== 'string' ||
+    !Array.isArray(names) ||
+    names.length === 0 ||
+    !names.every((name) => typeof name === 'string' && EXCHANGE_NAME.test(name)) ||
+    (api !== null && typeof api !== 'string')
+  ) {
+    return { ok: false, code: 'BAD_REQUEST', message: 'the Doppler intake request is malformed' };
+  }
+  let values;
+  try {
+    const env = api && api !== DOPPLER_API ? { FUNDKIT_DOPPLER_API: api } : {};
+    values = await new DopplerClient(token, { env }).fetchSecrets(names);
+  } catch (error) {
+    return {
+      ok: false,
+      code: typeof error?.code === 'string' ? error.code : 'DOPPLER_ERROR',
+      message: typeof error?.message === 'string' ? error.message : 'the Doppler read failed',
+      ...(Array.isArray(error?.missing) ? { missing: error.missing } : {}),
+    };
+  }
+  const accepted = {};
+  try {
+    for (const name of names) {
+      const bytes = Buffer.from(values.get(name), 'utf8');
+      const problem = fieldBytesProblem(name.endsWith('_APIKEY') ? 'apiKey' : 'secret', bytes);
+      bytes.fill(0);
+      if (problem) {
+        return {
+          ok: false,
+          code: 'DOPPLER_VALUE_REFUSED',
+          problem: `the Doppler secret ${name} was refused: ${problem}; nothing from Doppler was kept`,
+        };
+      }
+      accepted[name] = values.get(name);
+    }
+  } finally {
+    values.clear();
+  }
+  return { ok: true, values: accepted };
 }

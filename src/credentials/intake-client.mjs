@@ -21,7 +21,17 @@ function failed(message) {
 
 function wellFormed(answer) {
   if (!answer || typeof answer !== 'object' || typeof answer.ok !== 'boolean') return false;
-  if (answer.ok) return typeof answer.value === 'string' || answer.discarded === true;
+  if (answer.ok) {
+    if (answer.values !== undefined) {
+      return (
+        answer.values !== null &&
+        typeof answer.values === 'object' &&
+        !Array.isArray(answer.values) &&
+        Object.values(answer.values).every((value) => typeof value === 'string')
+      );
+    }
+    return typeof answer.value === 'string' || answer.discarded === true;
+  }
   return typeof answer.code === 'string';
 }
 

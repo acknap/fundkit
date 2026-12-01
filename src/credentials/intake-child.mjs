@@ -1,8 +1,9 @@
-// The intake process: reads one JSON request line ({file, card, field, notBefore, discard}) on
-// stdin, runs intakeSecretFile and writes its answer as one JSON line on stdout, then exits. The
-// request names only a path; the answer carries a value only when the card accepted it.
+// The intake process: reads one JSON request line on stdin, runs intakeSecretFile ({file, card,
+// field, notBefore, discard}: a card's file) or intakeDoppler ({kind: 'doppler', token, api, names}:
+// the exchange credentials from Doppler) and writes its answer as one JSON line on stdout, then
+// exits. The answer carries a value only when it was accepted.
 
-import { intakeSecretFile } from './intake.mjs';
+import { intakeDoppler, intakeSecretFile } from './intake.mjs';
 
 const MAX_REQUEST = 8192;
 let input = '';
@@ -11,10 +12,11 @@ process.stdin.on('data', (chunk) => {
   input += chunk;
   if (input.length > MAX_REQUEST) process.exit(2);
 });
-process.stdin.on('end', () => {
+process.stdin.on('end', async () => {
   let answer;
   try {
-    answer = intakeSecretFile(JSON.parse(input));
+    const request = JSON.parse(input);
+    answer = request?.kind === 'doppler' ? await intakeDoppler(request) : intakeSecretFile(request);
   } catch {
     answer = {
       ok: false,

@@ -8,7 +8,8 @@
 // exchange. No value is ever returned, logged or put into an error message.
 
 import crypto from 'node:crypto';
-import { DopplerClient } from './doppler.mjs';
+import { DopplerClient, dopplerApiBase } from './doppler.mjs';
+import { codedError } from '../errors.mjs';
 import { dopplerNames, exchangeLabel, exchangeList } from './exchanges.mjs';
 import { fieldLabel, manualFields } from './fields.mjs';
 import { CONTENT_REFUSALS } from './intake.mjs';
@@ -38,6 +39,7 @@ export class CredentialSession {
   #log;
   #stepTtlMs;
   #intake;
+  #dopplerIntake;
   /** @type {DopplerClient|null} */
   #doppler = null;
   #signer = null;
@@ -55,6 +57,9 @@ export class CredentialSession {
    * @param {Function} options.log            (line) => void
    * @param {Function} [options.intake]      (request) => Promise<answer>: reads a delivered secret
    *   file in the intake process (intake-client.mjs); tests may run intake.mjs in-process
+   * @param {Function} [options.dopplerIntake] (request) => Promise<answer>: downloads and checks the
+   *   exchange credentials from Doppler in the intake process (intakeDoppler); this process
+   *   receives only accepted values or a refusal
    */
   constructor({
     env = process.env,
@@ -62,8 +67,10 @@ export class CredentialSession {
     log = () => {},
     stepTtlMs = STEP_TTL_MS,
     intake = runIntake,
+    dopplerIntake = runIntake,
   } = {}) {
     this.#intake = intake;
+    this.#dopplerIntake = dopplerIntake;
     this.#env = env;
     this.#startSigner = startSigner;
     this.#log = log;
@@ -289,18 +296,40 @@ export class CredentialSession {
     });
   }
 
+  /**
+   * Read `exchanges`' API credentials from Doppler. The download and the wallet-secret checks run
+   * in the intake process (intakeDoppler): this process receives only accepted values, or a
+   * refusal code (DOPPLER_VALUE_REFUSED for a wallet secret or a value that cannot be a key), never
+   * a refused value. Used on connect and on every later read.
+   */
   async #loadFromDoppler(doppler, exchanges) {
-    const values = await doppler.fetchSecrets(exchanges.flatMap(dopplerNames));
+    const names = exchanges.flatMap(dopplerNames);
+    const answer = await this.#dopplerIntake({
+      kind: 'doppler',
+      token: doppler.token(),
+      api: dopplerApiBase(this.#env),
+      names,
+    });
+    if (!answer.ok) {
+      throw codedError(
+        answer.code,
+        answer.problem ?? answer.message ?? 'the Doppler read failed',
+        Array.isArray(answer.missing) ? { missing: answer.missing } : {},
+      );
+    }
+    const values = answer.values ?? {};
+    if (!names.every((name) => typeof values[name] === 'string' && values[name].length > 0)) {
+      throw codedError('DOPPLER_BAD_RESPONSE', 'the Doppler read returned an incomplete answer');
+    }
     for (const exchange of exchanges) {
       const [keyName, secretName] = dopplerNames(exchange);
       if (this.#keys.get(exchange)?.source === 'manual') continue;
       this.#keys.set(exchange, {
-        apiKey: values.get(keyName),
-        secret: values.get(secretName),
+        apiKey: values[keyName],
+        secret: values[secretName],
         source: 'doppler',
       });
     }
-    values.clear();
   }
 
   /**
