@@ -513,52 +513,16 @@ export function createTopupTools({ server, credentials, journal, makeVenue, make
     };
     try {
       // Every journaled transaction (sent, unknown, signed, or a legacy 'rejected') is looked up on
-      // chain by its hash. The confirmed nonce is read before the receipt: if the nonce was already
-      // used and there is still no receipt for this hash, another transaction used it.
+      // chain by its hash. Only a receipt that shows a revert is `failed`. A missing receipt proves
+      // nothing (a load-balanced or pruned node may lack it even for a mined transaction), so then
+      // the exchange is asked too, and without its record the answer is `pending` or `unknown`.
       const chain = makeChain(network);
-      const txNonce = parseTransaction(record.tx.raw).nonce;
-      const usedNonces = await chain.confirmedNonce(plan.hotWallet);
       const receipt = await chain.receipt(record.tx.hash);
-      if (!receipt) {
-        const seenByNode = Boolean(await chain.transaction(record.tx.hash));
-        const onChain = { mined: false, seenByNode, nonce: txNonce };
-        if (seenByNode) {
-          return {
-            status: 'pending',
-            ...base,
-            onChain,
-            exchange: 'the transaction is not mined yet, so the exchange cannot list it',
-          };
-        }
-        if (usedNonces > txNonce) {
-          return {
-            status: 'failed',
-            ...base,
-            onChain,
-            reason:
-              `nonce ${txNonce} of the hot wallet was used by another transaction and this one has no ` +
-              'receipt, so it can never be mined; it moved no USDT',
-          };
-        }
-        return {
-          status: 'unknown',
-          ...base,
-          onChain,
-          message:
-            `the node neither has this transaction nor a receipt for it, and nonce ${txNonce} is still ` +
-            'unused: it may not have reached the network, or not yet this node. fundkit never sends it again.',
-        };
-      }
-      const onChain = {
-        mined: true,
-        success: receipt.status === 'success',
-        blockNumber: receipt.blockNumber.toString(),
-      };
-      if (receipt.status !== 'success') {
+      if (receipt && receipt.status !== 'success') {
         return {
           status: 'failed',
           ...base,
-          onChain,
+          onChain: { mined: true, success: false, blockNumber: receipt.blockNumber.toString() },
           reason: 'the transaction reverted on-chain; no USDT moved',
         };
       }
@@ -572,20 +536,58 @@ export function createTopupTools({ server, credentials, journal, makeVenue, make
           since: Date.parse(plan.createdAt) - LOOKUP_MARGIN_MS,
         }),
       );
-      if (!deposit) {
+      if (receipt) {
+        const onChain = {
+          mined: true,
+          receiptVisible: true,
+          success: true,
+          blockNumber: receipt.blockNumber.toString(),
+        };
+        if (!deposit) {
+          return {
+            status: 'pending',
+            ...base,
+            onChain,
+            exchange: `${plan.exchangeLabel} lists no deposit with this transaction hash yet`,
+          };
+        }
+        return { ...depositAnswer(deposit), ...base, onChain };
+      }
+      const txNonce = parseTransaction(record.tx.raw).nonce;
+      const seenByNode = Boolean(await chain.transaction(record.tx.hash));
+      // `mined: false` means only that this RPC node shows no receipt.
+      const onChain = { mined: false, receiptVisible: false, seenByNode, nonce: txNonce };
+      if (deposit) {
+        // The exchange lists this hash, so the transaction is on chain whatever this node shows.
+        return {
+          ...depositAnswer(deposit),
+          ...base,
+          onChain,
+          note: `this RPC node shows no receipt for the transaction, but ${plan.exchangeLabel} lists it`,
+        };
+      }
+      if (seenByNode) {
         return {
           status: 'pending',
           ...base,
           onChain,
-          exchange: `${plan.exchangeLabel} lists no deposit with this transaction hash yet`,
+          exchange: 'the transaction is not mined yet, so the exchange cannot list it',
         };
       }
+      const usedNonces = await chain.confirmedNonce(plan.hotWallet);
       return {
-        status: deposit.status,
+        status: 'unknown',
         ...base,
-        onChain,
-        ...(deposit.status === 'credited' ? { amount: deposit.amount } : { depositAmount: deposit.amount }),
-        exchangeStatus: deposit.exchangeStatus,
+        onChain: { ...onChain, confirmedNonce: usedNonces },
+        message:
+          usedNonces > txNonce
+            ? `this RPC node shows no receipt and no transaction for this hash, and the hot wallet's nonce ` +
+              `${txNonce} has moved on (confirmed nonce ${usedNonces}); ${plan.exchangeLabel} lists no deposit ` +
+              'with this hash. Some RPC nodes lack receipts of mined transactions, so fundkit cannot tell ' +
+              'whether it was mined or replaced: check the explorer link. fundkit never sends it again.'
+            : `this RPC node shows no receipt and no transaction for this hash, and nonce ${txNonce} is still ` +
+              'unused: it may not have reached the network, or not yet this node. Check the explorer link; ' +
+              'fundkit never sends it again.',
       };
     } catch (statusError) {
       // A failed read says nothing about the transaction: never "nothing sent" here.
@@ -597,6 +599,15 @@ export function createTopupTools({ server, credentials, journal, makeVenue, make
         ...base,
       };
     }
+  }
+
+  /** The exchange's deposit record as a status answer. */
+  function depositAnswer(deposit) {
+    return {
+      status: deposit.status,
+      ...(deposit.status === 'credited' ? { amount: deposit.amount } : { depositAmount: deposit.amount }),
+      exchangeStatus: deposit.exchangeStatus,
+    };
   }
 
   return { prepare, confirm, status };

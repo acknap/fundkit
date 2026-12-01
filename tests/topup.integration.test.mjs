@@ -491,7 +491,7 @@ test('status: a legacy "rejected" journal entry is checked on-chain too', async 
   await followToCredit(w, session, answer.plan.planId, first.answer.txHash);
 });
 
-test('status: a transaction the node never saw is unknown; failed once its nonce is used by another transaction', async (t) => {
+test('status: a transaction the node never saw is unknown, and stays unknown (never failed) once its nonce is used', async (t) => {
   const w = await world(t, { broadcastFault: 'swallow' });
   const session = await w.open();
   const { answer } = await prepare(session, { exchange: 'binance', amount: '2' });
@@ -502,7 +502,8 @@ test('status: a transaction the node never saw is unknown; failed once its nonce
   assert.equal(unknown.status, 'unknown', JSON.stringify(unknown));
   assert.equal(unknown.onChain.mined, false);
   assert.equal(unknown.onChain.seenByNode, false);
-  // Another transaction from the hot wallet takes the same nonce.
+  // Another transaction from the hot wallet takes the same nonce. The node still shows no receipt
+  // for our hash, but that alone cannot prove our transaction was not mined (review round 2, B2).
   const { anvil } = w.chains.bsc;
   await anvil.client.impersonateAccount({ address: TEST_KEY_ADDRESS });
   const other = await anvil.client.sendTransaction({
@@ -512,10 +513,53 @@ test('status: a transaction the node never saw is unknown; failed once its nonce
     chain: null,
   });
   await anvil.client.waitForTransactionReceipt({ hash: other });
-  const failed = body(await session.call('topup_status', { planId: answer.plan.planId }));
-  assert.equal(failed.status, 'failed', JSON.stringify(failed));
-  assert.match(failed.reason, /nonce/);
+  const later = body(await session.call('topup_status', { planId: answer.plan.planId }));
+  assert.equal(later.status, 'unknown', JSON.stringify(later));
+  assert.match(later.message, /no receipt/);
+  assert.match(later.message, /nonce/);
+  assert.match(later.message, /explorer/);
+  assert.equal(later.explorer, `https://bscscan.com/tx/${first.answer.txHash}`);
+  assert.doesNotMatch(JSON.stringify(later), /moved no USDT|can never be mined/);
   assert.equal((await w.outgoing()).length, 0);
+});
+
+// Review round 2, B2: a mined, credited transfer read through a node that answers null for its
+// receipt and its transaction (load-balanced RPC, pruned transaction index) while the wallet's
+// nonce has moved on. On 483ee59 this was reported `failed ... it moved no USDT`.
+test('status: a mined transfer seen through a node without its receipt is credited/held when the exchange lists it, else unknown, never failed', async (t) => {
+  const w = await world(t, { rpcProxy: true });
+  const session = await w.open();
+  const { answer } = await prepare(session, { exchange: 'binance', amount: '2' });
+  const { planId } = answer.plan;
+  const sent = await confirm(session, planId);
+  assert.equal(sent.answer.status, 'sent', JSON.stringify(sent.answer));
+  const { txHash } = sent.answer;
+  assert.equal((await w.outgoing()).length, 1, 'the transfer was mined');
+  w.clients.binance.state.deposits = [binanceDeposit({ txId: txHash, status: 1, amount: '2' })];
+  const consistent = body(await session.call('topup_status', { planId }));
+  assert.equal(consistent.status, 'credited', JSON.stringify(consistent));
+
+  w.proxy.fault = 'noReceipt';
+  const credited = body(await session.call('topup_status', { planId }));
+  assert.equal(credited.status, 'credited', JSON.stringify(credited));
+  assert.equal(credited.amount, '2');
+  assert.equal(credited.txHash, txHash);
+  assert.equal(credited.onChain.receiptVisible, false);
+
+  w.clients.binance.state.deposits = [binanceDeposit({ txId: txHash, status: 8 })];
+  const held = body(await session.call('topup_status', { planId }));
+  assert.equal(held.status, 'held', JSON.stringify(held));
+  assert.equal(held.exchangeStatus.text, 'Waiting User confirm');
+
+  w.clients.binance.state.deposits = [];
+  const unknown = body(await session.call('topup_status', { planId }));
+  assert.equal(unknown.status, 'unknown', JSON.stringify(unknown));
+  assert.match(unknown.message, /this RPC node shows no receipt/);
+  assert.match(unknown.message, /nonce .* has moved on/);
+  assert.match(unknown.message, /explorer/);
+  assert.equal(unknown.explorer, `https://bscscan.com/tx/${txHash}`);
+  assert.doesNotMatch(JSON.stringify(unknown), /moved no USDT|can never be mined/);
+  assert.equal(await w.hotTxCount(), 1, 'nothing was sent again');
 });
 
 test('without elicitation support the client gets a refusal and nothing is sent', async (t) => {

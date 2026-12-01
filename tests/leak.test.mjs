@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { binanceDeposit } from './fakes.mjs';
 import { body, deliverSecret, privateDir, TEST_KEY } from './helpers.mjs';
 import { APPROVE, world } from './world.mjs';
 
@@ -40,7 +41,7 @@ function assertClean(texts, where) {
 
 test('the hot-wallet key never appears in any tool result, MCP message, log line, output or journal', async (t) => {
   const output = captureProcessOutput(t);
-  const w = await world(t);
+  const w = await world(t, { rpcProxy: true });
   const results = [];
   const call = async (session, name, args) => {
     const result = await session.call(name, args);
@@ -106,6 +107,12 @@ test('the hot-wallet key never appears in any tool result, MCP message, log line
   assert.equal(sent.status, 'sent');
   await call(session, 'topup_confirm', { planId: planned.plan.planId });
   await call(session, 'topup_status', { planId: planned.plan.planId });
+  // Status through an RPC node that lacks the receipt: unknown, then the exchange's record.
+  w.proxy.fault = 'noReceipt';
+  assert.equal((await call(session, 'topup_status', { planId: planned.plan.planId })).status, 'unknown');
+  w.clients.binance.state.deposits = [binanceDeposit({ txId: sent.txHash, status: 1, amount: '2' })];
+  assert.equal((await call(session, 'topup_status', { planId: planned.plan.planId })).status, 'credited');
+  w.proxy.fault = null;
 
   for (const args of [
     { exchange: 'binance', amount: '0.1234567', network: 'arbitrum' },

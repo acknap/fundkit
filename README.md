@@ -96,7 +96,7 @@ appears in a result, a log line or an error.
 | --- | --- | --- |
 | `topup_prepare` | `exchange` (`binance`/`bybit`), `amount` (exact decimal string, e.g. `"2"`), `network?` (`bsc`/`arbitrum`) | a plan: plan id, hot-wallet address, exchange, network and chain id, token contract, deposit address with its source and UTC read time, amount, hot-wallet USDT balance, deposit minimum (or `Destination deposit minimum unknown.`), the Binance `depositDust` threshold when published, expiry (15 minutes), plan hash; or a hold with its code and reason |
 | `topup_confirm` | `planId` | opens exactly one confirmation card with every plan field; the card waits for the owner until the plan expires. Only on approval: checks the expiry, re-reads the deposit address (it must be identical), checks decimals and balance, signs, journals the signed transaction, broadcasts it once. Returns `status: "sent"`, the transaction hash and an explorer link. A repeated confirm returns the first hash and sends nothing |
-| `topup_status` | `planId` | the on-chain receipt (read by hash for every journaled transaction) and the exchange's deposit record matched by transaction hash: `pending`, `credited` (with `amount`), `held` (with the exchange's own status text), `failed` (reverted, or its nonce used by another transaction), or `unknown` (the node has neither the transaction nor a receipt, and its nonce is unused) |
+| `topup_status` | `planId` | the on-chain receipt (read by hash for every journaled transaction) and the exchange's deposit record matched by transaction hash: `pending`, `credited` (with `amount`), `held` (with the exchange's own status text), `failed` (only when the receipt shows a revert), or `unknown` (no receipt on this RPC node and no deposit record at the exchange; the answer says whether the wallet's nonce has moved on and points to the explorer link) |
 | `fundkit_credentials` | `provider` (`doppler`/`manual`), `exchanges`, `resume?` | the next private card to open |
 | `fundkit_secret_submit` | `stepId`, `file` | the next card, or `ready` (with `resume`) |
 | `fundkit_secret_cancel` | `stepId` | `cancelled`; a manual entry in progress keeps nothing |
@@ -111,10 +111,13 @@ repeated confirms, restarts and timeouts. Only a broadcast the node accepted is 
 outcome once the transaction is journaled (an error answer from the node, including "insufficient funds" for
 the fee, a timeout, a dropped connection, or a failure to journal the outcome) is `status: "unknown"` with the
 hash and the explorer link, never "nothing sent", and is never retried or re-signed. `nothingSent: true` is
-said only when the broadcast was never attempted. `topup_status` then reads the chain by hash: mined
-(`pending`/`credited`/`held`, or `failed` if reverted); in the node's pool (`pending`); `failed` when the
-hot wallet's confirmed nonce (read before the receipt) is past the transaction's nonce and there is still no
-receipt for this hash, so another transaction used the nonce; otherwise `unknown`.
+said only when the broadcast was never attempted. `topup_status` then reads the chain by hash and the
+exchange's deposit record: a receipt that shows a revert is `failed`, and nothing else is. Otherwise, if the
+exchange lists the hash, its record decides (`pending`/`credited`/`held`/`failed`), whether or not the RPC node
+shows a receipt (some load-balanced or pruned nodes lack receipts of mined transactions). With a receipt and no
+record yet: `pending`. With no receipt and no record: `pending` while the node still has the transaction,
+otherwise `unknown`, saying that this RPC node shows no receipt and whether the hot wallet's nonce has moved on,
+so the owner checks the explorer link. fundkit never infers `failed` or "moved no USDT" from the nonce.
 
 **The card** stays open until the plan expires (not the MCP SDK's 60-second default). A card that gets no
 answer by then, or that the client fails to show, is `CARD_NO_ANSWER`: nothing sent, and the plan stays
