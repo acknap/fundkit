@@ -20,6 +20,8 @@ import { chooseNetwork } from '../venues/choose.mjs';
 import { LOOKUP_MARGIN_MS } from '../venues/common.mjs';
 
 const NOTHING_SENT = 'Nothing was sent.';
+/** Journal states at or after signing: the record's transaction may have been sent. */
+const SIGNED_STATES = new Set(['signed', 'broadcast', 'unknown', 'rejected']);
 
 function holdBody(error, extra = {}) {
   return { error: error.code, hold: true, message: error.message, nothingSent: true, ...extra };
@@ -197,16 +199,55 @@ export function createTopupTools({ server, credentials, journal, makeVenue, make
     }
     const record = journal.load(planId);
     if (!record) return { error: { error: 'PLAN_UNKNOWN', message: `no plan ${planId} in the journal` } };
-    if (record.plan?.hash !== planHash(record.plan)) {
+    if (!intact(record)) return { error: corrupt(record, planId, 'fails its hash check') };
+    return { record };
+  }
+
+  function intact(record) {
+    try {
+      return Boolean(record.plan) && record.plan.hash === planHash(record.plan);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * PLAN_CORRUPT for a journal record that fails its integrity check: never signed or sent again.
+   * When the record holds a transaction, or a state at or after signing, it may have been sent:
+   * its hash is reported as the damaged record gives it, and the payment status is unknown.
+   */
+  function corrupt(record, planId, what) {
+    const holdsTx = Boolean(record?.tx) || SIGNED_STATES.has(record?.state);
+    if (!holdsTx) {
       return {
-        error: {
-          error: 'PLAN_CORRUPT',
-          message: `the journaled plan ${planId} fails its hash check`,
-          nothingSent: true,
-        },
+        error: 'PLAN_CORRUPT',
+        message: `the journaled plan ${planId} ${what}; it holds no transaction. ${NOTHING_SENT}`,
+        nothingSent: true,
+        planId,
       };
     }
-    return { record };
+    const hash = typeof record.tx?.hash === 'string' ? record.tx.hash : null;
+    const key = record.plan?.network?.key;
+    const network = typeof key === 'string' && Object.hasOwn(NETWORKS, key) ? NETWORKS[key] : null;
+    return {
+      error: 'PLAN_CORRUPT',
+      status: 'unknown',
+      planId,
+      ...(hash
+        ? {
+            txHash: hash,
+            txHashSource: 'a damaged journal record (it fails its integrity check; not verified)',
+          }
+        : {}),
+      ...(hash && network ? { explorer: explorerLink(network, hash) } : {}),
+      journalState: typeof record.state === 'string' ? record.state : null,
+      message:
+        `the journaled plan ${planId} ${what}, so fundkit signs and sends nothing more for it. The damaged ` +
+        `record holds a transaction${hash ? ` (${hash}, as the damaged record gives it)` : ''}, journaled as ` +
+        `${JSON.stringify(record.state ?? null)}: it may have been sent, and its payment status is unknown. ` +
+        `${hash ? 'Check the explorer link for that hash' : 'Check the hot wallet on a block explorer'}; ` +
+        'fundkit never signs or sends this plan again.',
+    };
   }
 
   /** The answer for a plan that already has a journaled transaction: never signed or sent again. */
@@ -364,12 +405,7 @@ export function createTopupTools({ server, credentials, journal, makeVenue, make
     const reread = loadPlan(planId);
     if (reread.error) return reread.error;
     if (reread.record.plan.hash !== plan.hash) {
-      return {
-        error: 'PLAN_CORRUPT',
-        message: `the journaled plan ${planId} changed while the card was open. ${NOTHING_SENT}`,
-        nothingSent: true,
-        planId,
-      };
+      return corrupt(reread.record, planId, 'changed while the card was open');
     }
     record = reread.record;
     const changed = settled(record, planId);

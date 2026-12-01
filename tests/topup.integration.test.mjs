@@ -766,3 +766,68 @@ test('status: receipt status explicit success / explicit revert / omitted / unre
   }
   assert.equal(await w.hotTxCount(), 1);
 });
+
+// Review round 3, D4: a journal record that fails its integrity check is never signed again, but
+// when it holds a transaction (or a state at or after signing) no answer may claim that nothing
+// was sent: the damaged record's hash is reported as such, with the payment status unknown. On
+// 7fdef90 both topup_confirm and topup_status answered PLAN_CORRUPT with nothingSent: true.
+function assertCorruptWithHash(answer, txHash) {
+  assert.equal(answer.error, 'PLAN_CORRUPT', JSON.stringify(answer));
+  assert.notEqual(answer.nothingSent, true, JSON.stringify(answer));
+  assert.doesNotMatch(JSON.stringify(answer), /nothing was sent|not sent|nothing sent/i);
+  assert.equal(answer.status, 'unknown');
+  assert.equal(answer.txHash, txHash);
+  assert.match(answer.txHashSource, /damaged/);
+  assert.equal(answer.explorer, `https://bscscan.com/tx/${txHash}`);
+  assert.match(answer.message, /unknown/);
+}
+
+test('corrupt journal after a broadcast: confirm and status keep the hash, never "nothing sent", never sign', async (t) => {
+  const w = await world(t);
+  const session = await w.open();
+  const { answer } = await prepare(session, { exchange: 'binance', amount: '2' });
+  const { planId } = answer.plan;
+  const sent = await confirm(session, planId);
+  assert.equal(sent.answer.status, 'sent', JSON.stringify(sent.answer));
+  const file = path.join(w.stateDir, 'plans', `${planId}.json`);
+  const record = JSON.parse(fs.readFileSync(file, 'utf8'));
+  record.plan.hotWalletBalance = '1000000';
+  fs.writeFileSync(file, JSON.stringify(record));
+  const counter = countSignatures(session);
+  for (let i = 0; i < 2; i += 1) {
+    assertCorruptWithHash((await confirm(session, planId)).answer, sent.answer.txHash);
+    assertCorruptWithHash(body(await session.call('topup_status', { planId })), sent.answer.txHash);
+  }
+  assert.equal(counter.signs, 0);
+  assert.equal(session.cards.length, 1);
+  assert.equal((await w.outgoing()).length, 1);
+  assert.equal(await w.hotTxCount(), 1);
+});
+
+test('corrupt journal while the card is open (post-card re-read): the record holds a transaction -> its hash, never "nothing sent"', async (t) => {
+  const w = await world(t);
+  const session = await w.open();
+  const { journal } = session.app;
+  const counter = countSignatures(session);
+  const otherHash = `0x${'ab'.repeat(32)}`;
+  const tx = { raw: '0x02', hash: otherHash, signedAt: new Date().toISOString() };
+  // (a) The record turns signed and its plan fails the hash check.
+  const first = (await prepare(session, { exchange: 'binance', amount: '2' })).answer.plan.planId;
+  w.answers.elicit = () => {
+    const record = journal.load(first);
+    journal.save({ ...record, state: 'signed', tx, plan: { ...record.plan, hotWalletBalance: '999' } });
+    return APPROVE();
+  };
+  assertCorruptWithHash((await confirm(session, first)).answer, otherHash);
+  // (b) The record turns signed with another, self-consistent plan (a different plan hash).
+  const second = (await prepare(session, { exchange: 'binance', amount: '2' })).answer.plan.planId;
+  w.answers.elicit = () => {
+    const record = journal.load(second);
+    const plan = { ...record.plan, amount: '3', amountUnits: (3n * UNITS.bsc).toString() };
+    journal.save({ ...record, state: 'signed', tx, plan: { ...plan, hash: planHash(plan) } });
+    return APPROVE();
+  };
+  assertCorruptWithHash((await confirm(session, second)).answer, otherHash);
+  assert.equal(counter.signs, 0, 'nothing signed');
+  assert.equal(await w.hotTxCount(), 0);
+});
