@@ -31,6 +31,14 @@ const UNBLOCK = 'README.md, section "Unblocking a held wallet"';
 const STUCK_LOCK = 'README.md, section "A wallet lock that will not clear"';
 /** Where the owner's procedure for a damaged journal record is documented (decision 13). */
 const HALT = 'README.md, section "A damaged journal record halts all signing"';
+/**
+ * When a damaged record may be set aside (H2, repair round 9): only a mined transaction with its nonce
+ * ends the case; a signed transaction no node shows now can still be broadcast and mined later.
+ */
+const SET_ASIDE =
+  "Set a damaged record aside only once the explorer shows a mined transaction from the hot wallet with that record's " +
+  "nonce on that chain (the recorded transaction itself, which is then reconciled, or the owner's replacement or " +
+  'cancellation); equal pending and latest nonces do not prove that the recorded transaction can no longer be mined.';
 
 /** How long a confirm waits for another confirm on the same wallet and chain (signing, broadcast). */
 const WALLET_LOCK_WAIT_MS = 30_000;
@@ -339,7 +347,7 @@ export function createTopupTools({
           : 'It names no readable transaction hash: check the hot wallet on the BSC and Arbitrum One explorers ' +
             "for this plan's transfer. ") +
         'While a damaged record is in the journal, fundkit signs nothing on any wallet or chain. ' +
-        `What to do: ${HALT}.`,
+        `What to do: ${HALT}. ${SET_ASIDE}`,
     };
   }
 
@@ -665,7 +673,8 @@ export function createTopupTools({
         'fundkit signs nothing on any wallet or chain until the owner resolves it. This plan was not signed. ' +
         `${NOTHING_SENT} ` +
         (plans.length > 0 ? `Check ${plans.map((id) => `plan ${id}`).join(', ')} with topup_status; ` : '') +
-        `what to do: ${HALT}. Then call topup_confirm for this plan again before it expires at ${plan.expiresAt}.`,
+        `what to do: ${HALT}. ${SET_ASIDE} Then call topup_confirm for this plan again before it expires at ` +
+        `${plan.expiresAt}.`,
       { damagedRecords, unblock: HALT },
     );
   }

@@ -263,8 +263,9 @@ used on chain. To unblock it, the owner:
      from the file; follow **A damaged journal record halts all signing** instead. `inspect` never creates
      the state directory or anything in it.
    - **Cancel it.** In the owner's wallet app, send any transaction from the hot wallet with that nonce (for
-     example 0 BNB/ETH to the wallet itself, with the nonce set by hand). The approved transfer can then never
-     be mined; `topup_status` of the old plan stays `unknown` (the nonce has moved on).
+     example 0 BNB/ETH to the wallet itself, with the nonce set by hand). Once that transaction is mined (check
+     it on the explorer), the approved transfer can never be mined; until then either may be.
+     `topup_status` of the old plan then stays `unknown` (the nonce has moved on).
 4. Calls `topup_confirm` for the held plan again before it expires, or prepares a new plan.
 
 **A wallet lock that will not clear.** A confirm holds the wallet+chain lock file
@@ -292,14 +293,26 @@ damaged record, and never sends it again. The owner:
    that passed their checks and the damaged fields. A record may keep only its transaction hash (its signed
    transaction is missing or unreadable, so there is no nonce): that hash never gets a receipt if the
    transaction never reached the network, so nothing on chain can ever end the hold.
-2. Checks on the explorers what happened: whether that hash was mined, and whether the hot wallet has a pending
-   transaction left (on each chain, its pending and latest nonce are equal) and sent this plan's transfer (its
-   amount to its deposit address) or not. If the hash shows a transaction, `topup_status` of the plan's exchange
-   deposit history (or the exchange's web page) tells whether it was credited. Nothing in a damaged record is
-   verified, so the owner never publishes anything from it (its signed bytes may not be the approved transfer);
-   if the hot wallet's next nonce stays unused because of it, the owner may cancel that nonce as described in
-   **Unblocking a held wallet** (step 3, "Cancel it").
-3. Moves the file out of `plans/` and keeps it, for example
+2. Establishes on the explorer of the record's chain (every chain in `explorers` when the network is not
+   verified) which transaction used this record's nonce from the hot wallet. A signed transaction that no node
+   shows now can still be broadcast later (any node or relay that received it may pass it on) and be mined for
+   as long as its nonce is unused, so only a mined transaction with that nonce ends the case:
+   - **The recorded transaction itself was mined** (the journaled `txHash` shows a mined transaction from the hot
+     wallet): the original payment went out with that nonce.
+   - **A replacement or cancellation the owner sent was mined** with that nonce (the nonce under `unverified`,
+     or the one `fundkit inspect` reports there, as the damaged signed bytes decode it; for example by "Cancel
+     it" in **Unblocking a held wallet**, step 3): the recorded transaction can never be mined.
+
+   Equal pending and latest nonces, and a wallet history without this plan's transfer, do not resolve it: they
+   do not prove that the recorded transaction can no longer be mined (it was observed mining after both). Until
+   one of the two mined transactions above is found, the case is unresolved, the record stays in `plans/` and
+   the hold stays. A record whose transaction hash shows nothing and whose signed bytes give no nonce cannot be
+   resolved this way (step 1). Nothing in a damaged record is verified, so the owner never publishes anything
+   from it (its signed bytes may not be the approved transfer).
+3. Only once the explorer shows that mined transaction with the record's nonce (step 2), and, when it is the
+   recorded transaction itself, after reconciling it (the owner looks its hash up in the exchange's deposit
+   history, on the exchange's web page, to see whether it was credited, and keeps the hash), moves the file out
+   of `plans/` and keeps it, for example
    `mkdir -p "$FUNDKIT_STATE_DIR/set-aside" && mv "$FUNDKIT_STATE_DIR/plans/<file>" "$FUNDKIT_STATE_DIR/set-aside/"`.
    fundkit reads only `plans/`, so signing resumes on the next `topup_confirm`. A moved plan is no longer known
    to `topup_status`; the owner follows that transfer on the explorer and at the exchange.
