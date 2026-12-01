@@ -26,7 +26,6 @@ const MAX_KEY_LENGTH = 512;
 const isHexByte = (b) => (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x46) || (b >= 0x61 && b <= 0x66);
 const isLetter = (b) => (b >= 0x41 && b <= 0x5a) || (b >= 0x61 && b <= 0x7a);
 const isDigit = (b) => b >= 0x30 && b <= 0x39;
-const isSpace = (b) => b === 0x20 || (b >= 0x09 && b <= 0x0d);
 const isVisibleAscii = (b) => b >= 0x21 && b <= 0x7e;
 // Base58 (Bitcoin alphabet): digits 1-9, letters without 0, O, I, l.
 const isBase58 = (b) =>
@@ -34,50 +33,68 @@ const isBase58 = (b) =>
   (b >= 0x41 && b <= 0x5a && b !== 0x49 && b !== 0x4f) ||
   (b >= 0x61 && b <= 0x7a && b !== 0x6c);
 
-function trimmedRange(bytes) {
-  let start = 0;
-  let end = bytes.length;
-  while (start < end && isSpace(bytes[start])) start += 1;
-  while (end > start && isSpace(bytes[end - 1])) end -= 1;
-  return [start, end];
-}
+const isAlphanumeric = (b) => isLetter(b) || isDigit(b);
 
-/** A raw 32-byte private key, with or without 0x: 64 hex digits only. */
-function isHexPrivateKey(bytes, start, end) {
-  let from = start;
-  if (end - from === 66 && bytes[from] === 0x30 && (bytes[from + 1] === 0x78 || bytes[from + 1] === 0x58)) {
-    from += 2;
+/** Contiguous hex digits that make a 32-byte private key (with or without 0x before them). */
+const KEY_HEX_DIGITS = 64;
+/** The shortest BIP-39 seed phrase, in words; any longer run contains one. */
+const SEED_WORDS = 12;
+
+/**
+ * A run of 64 or more contiguous hex digits anywhere in the value: a raw private key, however it
+ * is wrapped (`0x…`, quotes, `NAME=…`, JSON, whitespace, other text around it). Binance and Bybit
+ * API keys and secrets never contain one (see README, "Exchange keys").
+ */
+function hasHexKeyRun(bytes) {
+  let run = 0;
+  for (const b of bytes) {
+    run = isHexByte(b) ? run + 1 : 0;
+    if (run >= KEY_HEX_DIGITS) return true;
   }
-  if (end - from !== 64) return false;
-  for (let i = from; i < end; i += 1) if (!isHexByte(bytes[i])) return false;
-  return true;
+  return false;
 }
 
-/** 12 to 24 words of ASCII letters separated by whitespace (a BIP-39 seed phrase shape). */
-function isMnemonic(bytes, start, end) {
+/**
+ * Twelve or more consecutive words of ASCII letters (any case) anywhere in the value, separated by
+ * anything that is neither a letter nor a digit (spaces, newlines, commas, quotes, brackets): the
+ * shape of a BIP-39 seed phrase (12, 15, 18, 21 or 24 words), however it is wrapped. A token that
+ * holds a digit breaks the run. API keys and secrets are one alphanumeric word.
+ */
+function hasSeedPhraseRun(bytes) {
   let words = 0;
-  let inWord = false;
-  for (let i = start; i < end; i += 1) {
-    const b = bytes[i];
-    if (isLetter(b)) {
-      if (!inWord) words += 1;
-      inWord = true;
-    } else if (isSpace(b)) {
-      inWord = false;
+  let token = 0;
+  let letters = true;
+  const endToken = () => {
+    if (token > 0) words = letters ? words + 1 : 0;
+    token = 0;
+    letters = true;
+  };
+  for (const b of bytes) {
+    if (isAlphanumeric(b)) {
+      token += 1;
+      if (isDigit(b)) letters = false;
     } else {
-      return false;
+      endToken();
     }
+    if (words >= SEED_WORDS) return true;
   }
-  return words >= 12 && words <= 24;
+  endToken();
+  return words >= SEED_WORDS;
 }
 
-/** A BIP-32 extended private key: [tuvxyz]prv followed by at least 100 base58 characters. */
-function isExtendedPrivateKey(bytes, start, end) {
-  if (end - start < 104) return false;
-  if (![0x74, 0x75, 0x76, 0x78, 0x79, 0x7a].includes(bytes[start])) return false;
-  if (bytes[start + 1] !== 0x70 || bytes[start + 2] !== 0x72 || bytes[start + 3] !== 0x76) return false;
-  for (let i = start + 4; i < end; i += 1) if (!isBase58(bytes[i])) return false;
-  return true;
+/**
+ * A BIP-32 extended private key anywhere in the value: [tuvxyz]prv followed by at least 100
+ * base58 characters.
+ */
+function hasExtendedPrivateKey(bytes) {
+  for (let i = 0; i + 104 <= bytes.length; i += 1) {
+    if (![0x74, 0x75, 0x76, 0x78, 0x79, 0x7a].includes(bytes[i])) continue;
+    if (bytes[i + 1] !== 0x70 || bytes[i + 2] !== 0x72 || bytes[i + 3] !== 0x76) continue;
+    let run = 0;
+    while (i + 4 + run < bytes.length && isBase58(bytes[i + 4 + run])) run += 1;
+    if (run >= 100) return true;
+  }
+  return false;
 }
 
 /** A PEM private key block anywhere in the value. */
@@ -87,18 +104,16 @@ function isPemPrivateKey(bytes) {
 }
 
 /**
- * Why the raw `bytes` look like a wallet secret (seed phrase or private key), or null. Used on
- * every private card before the value is decoded: fundkit never takes a wallet secret there.
+ * Why the raw `bytes` hold wallet-key material (a seed phrase or a private key) anywhere, or null.
+ * Used on every private card before the value is decoded: fundkit never takes a wallet secret
+ * there, whatever wraps it.
  */
 export function walletSecretProblem(bytes) {
-  const [start, end] = trimmedRange(bytes);
-  if (isMnemonic(bytes, start, end)) return 'this looks like a wallet seed phrase, which fundkit never takes';
-  if (
-    isHexPrivateKey(bytes, start, end) ||
-    isExtendedPrivateKey(bytes, start, end) ||
-    isPemPrivateKey(bytes)
-  ) {
-    return 'this looks like a wallet private key, which fundkit never takes';
+  if (hasSeedPhraseRun(bytes)) {
+    return 'this contains what looks like a wallet seed phrase, which fundkit never takes';
+  }
+  if (hasHexKeyRun(bytes) || hasExtendedPrivateKey(bytes) || isPemPrivateKey(bytes)) {
+    return 'this contains what looks like a wallet private key, which fundkit never takes';
   }
   return null;
 }
