@@ -93,7 +93,10 @@ function assert(condition, message) {
  * direction is kept in `messages` (serialized).
  */
 export async function connect(options = {}, { elicit = null } = {}) {
-  const fundkit = createFundkitServer(options);
+  // Never write into the real state directory from a test.
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fundkit-state-'));
+  const env = { FUNDKIT_STATE_DIR: stateDir, ...(options.env ?? {}) };
+  const fundkit = createFundkitServer({ ...options, env });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const messages = [];
   const tap = (transport) => {
