@@ -12,10 +12,12 @@ import {
   nowIso,
   only,
   sameHash,
+  thresholdFrom,
 } from './common.mjs';
 
 const VENUE = 'Binance';
 const MIN_FIELD = 'Binance networkList depositMin';
+const DUST_FIELD = 'Binance networkList depositDust';
 /**
  * Deposit history (https://developers.binance.com/docs/wallet/capital/deposite-history): filters
  * `txId`, `startTime`/`endTime` ("time between startTime and endTime must be less than 90 days";
@@ -88,15 +90,28 @@ export function createBinanceVenue(client) {
       }
     },
 
-    /** {enabled, reason?, minimum} for USDT deposits on `network`; holds on a bad row. */
+    /**
+     * {enabled, reason?, minimum, dust} for USDT deposits on `network`; holds on a bad row.
+     * The legacy rule (fundkit-legacy lib/venues/index.mjs:189-207): Binance documents no meaning
+     * for `depositDust`, so it is never the minimum; when the row publishes no `depositMin`, an
+     * unreadable `depositDust` holds and a readable one is a threshold the amount must exceed.
+     */
     async networkStatus(network) {
       const row = await networkRow(network);
       const minimum = minimumFrom(row, MIN_FIELD, { venue: VENUE, network });
+      const dust = minimum.known
+        ? null
+        : thresholdFrom(row.depositDust, DUST_FIELD, {
+            venue: VENUE,
+            network,
+            code: 'DEPOSIT_DUST_UNREADABLE',
+          });
       if (row.depositEnable !== true) {
         return {
           enabled: false,
           reason: `Binance has USDT deposits on ${network.label} disabled now`,
           minimum,
+          dust,
         };
       }
       if (row.busy === true) {
@@ -104,9 +119,10 @@ export function createBinanceVenue(client) {
           enabled: false,
           reason: `Binance marks USDT deposits on ${network.label} busy now`,
           minimum,
+          dust,
         };
       }
-      return { enabled: true, minimum };
+      return { enabled: true, minimum, dust };
     },
 
     /** The default USDT deposit address on `network`, read twice and cross-checked. */

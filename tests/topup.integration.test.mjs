@@ -204,6 +204,31 @@ test('hold: a published deposit minimum is enforced', async (t) => {
   assert.equal(fine.plan.depositMinimum.known, true);
 });
 
+test('hold: an amount at or below a readable Binance depositDust holds; the plan and card show it (finding 5)', async (t) => {
+  const w = await world(t, { binance: { networks: { bsc: { depositDust: '2' } } } });
+  const session = await w.open();
+  for (const amount of ['2', '1.5', '2.000']) {
+    const { answer } = await prepare(session, { exchange: 'binance', amount });
+    assert.equal(answer.error, 'BELOW_DEPOSIT_DUST', `${amount}: ${JSON.stringify(answer)}`);
+    assert.match(answer.message, /depositDust/);
+    assert.match(answer.message, /2 USDT/);
+  }
+  const { answer: above } = await prepare(session, { exchange: 'binance', amount: '2.01' });
+  assert.equal(above.status, 'planned', JSON.stringify(above));
+  assert.equal(above.plan.depositDust.value, '2');
+  assert.equal(above.plan.depositMinimum.text, 'Destination deposit minimum unknown.');
+  const sent = await confirm(session, above.plan.planId);
+  assert.equal(sent.answer.status, 'sent', JSON.stringify(sent.answer));
+  assert.match(session.cards[0].message, /depositDust/);
+  assert.match(session.cards[0].message, /2 USDT/);
+  w.clients.binance.state.networks = { bsc: { depositDust: 'n/a' } };
+  assert.equal(
+    (await prepare(session, { exchange: 'binance', amount: '3' })).answer.error,
+    'DEPOSIT_DUST_UNREADABLE',
+  );
+  assert.equal((await w.outgoing()).length, 1);
+});
+
 test('gas failure: USDT but no native coin -> not sent, in plain words', async (t) => {
   const w = await world(t);
   const session = await w.open();

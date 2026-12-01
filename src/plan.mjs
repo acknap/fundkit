@@ -38,6 +38,18 @@ export function planMinimum(minimum) {
   };
 }
 
+/** The dust threshold as the plan records it, or null. */
+export function planDust(dust) {
+  if (!dust) return null;
+  return {
+    value: dust.value,
+    field: dust.field,
+    text:
+      `Destination dust threshold: ${dust.value} USDT (${dust.field}; meaning undocumented, not the ` +
+      'minimum). fundkit sends only amounts above it.',
+  };
+}
+
 export function buildPlan({
   exchange,
   exchangeLabel,
@@ -48,6 +60,7 @@ export function buildPlan({
   amountUnits,
   balance,
   minimum,
+  dust = null,
   now,
 }) {
   const plan = {
@@ -64,6 +77,7 @@ export function buildPlan({
     amountUnits: amountUnits.toString(),
     hotWalletBalance: balance,
     depositMinimum: planMinimum(minimum),
+    depositDust: planDust(dust),
   };
   plan.hash = planHash(plan);
   return plan;

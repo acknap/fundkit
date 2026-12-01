@@ -38,6 +38,23 @@ export function minimumFrom(row, field, { venue, network }) {
   return { known: true, value, field };
 }
 
+/**
+ * An exact decimal field of undocumented meaning (Binance `depositDust`): null when absent
+ * (undefined or null), {value, field} when it is an exact nonnegative decimal, a hold otherwise.
+ */
+export function thresholdFrom(raw, field, { venue, network, code }) {
+  if (raw === undefined || raw === null) return null;
+  const value = typeof raw === 'number' && Number.isFinite(raw) ? String(raw) : raw;
+  if (typeof value !== 'string' || !DECIMAL.test(value)) {
+    throw hold(
+      code,
+      `${venue} ${field} for USDT on ${network.label} is not an exact decimal ` +
+        `(${JSON.stringify(raw)}), so the network row is not healthy`,
+    );
+  }
+  return { value, field };
+}
+
 /** A tag/memo value read from an exchange: null when empty, a hold when one is required. */
 export function noMemo(raw, { venue, field, network }) {
   if (raw === undefined || raw === null || raw === '') return null;

@@ -24,6 +24,7 @@ export function cardText(plan) {
     `Amount: ${plan.amount} USDT (${plan.amountUnits} token units)`,
     `Hot-wallet USDT balance: ${plan.hotWalletBalance} USDT`,
     plan.depositMinimum.text,
+    ...(plan.depositDust ? [plan.depositDust.text] : []),
     `Created: ${plan.createdAt}; expires: ${plan.expiresAt}`,
     `Plan hash: ${plan.hash}`,
     'One on-chain transfer only. The network fee is paid in the native coin from the hot wallet. ' +

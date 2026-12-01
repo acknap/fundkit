@@ -129,9 +129,10 @@ export function createBybitVenue(client) {
           enabled: false,
           reason: `Bybit has USDT deposits on ${network.label} suspended now`,
           minimum,
+          dust: null,
         };
       }
-      return { enabled: true, minimum };
+      return { enabled: true, minimum, dust: null };
     },
 
     /** The USDT deposit address on `network`: ccxt's read and the raw read must agree. */

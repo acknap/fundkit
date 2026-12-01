@@ -106,10 +106,19 @@ repeated confirms, restarts and timeouts. When the broadcast outcome is unclear 
 the result is `status: "unknown"` with the hash; it is never retried.
 
 **Exchange deposit status mapping.** Binance (`sapi/v1/capital/deposit/hisrec`, [docs](https://developers.binance.com/docs/wallet/capital/deposite-history)):
-`0` pending, `1` and `6` credited, `2` failed, `7` (Wrong Deposit) and `8` (Waiting User confirm) held, `0` with
-`travelRuleStatus` 1 held. Bybit (`/v5/asset/deposit/query-record`, [docs](https://bybit-exchange.github.io/docs/v5/enum#depositstatus)):
-`3`, `10012`, `70012` credited; `4`, `70011` failed; `0`, `1`, `2`, `7`, `10011`, `70013` pending. Any
-undocumented value is reported as `pending` with the raw value.
+`0` pending, `1` and `6` credited, `2` failed, `7` (Wrong Deposit) and `8` (Waiting User confirm) held; any
+row with `travelRuleStatus` 1 (travel rule information required) is held whatever its status. Bybit
+(`/v5/asset/deposit/query-record`, [status docs](https://bybit-exchange.github.io/docs/v5/enum#depositstatus),
+[record docs](https://bybit-exchange.github.io/docs/v5/asset/deposit/deposit-record)): `3`, `10012`, `70012`
+credited; `4`, `70011` failed; `0`, `1`, `2`, `7`, `10011`, `70013` pending; whatever the status, `depositType`
+20 (AML check, materials required) or 50 (blocked deposit) and `travelRuleStatus` 1 (counterparty information
+required) are held, with the exchange's meaning in `exchangeStatus.text`. Any undocumented value is reported as
+`pending` with the raw value.
+
+**Deposit lookup.** `topup_status` queries the exchange's deposit history filtered by the transaction hash
+(Binance `txId`, Bybit `txID`) from 10 minutes before the plan was created, within each API's maximum window
+(Binance 90 days, Bybit 30 days). When the filter finds nothing, it pages through that window and matches the
+hash itself (case-insensitive, with or without `0x`).
 
 ### Hold and refusal codes
 
@@ -130,6 +139,7 @@ Every hold says that nothing was sent (`nothingSent: true`) and gives a plain re
 | `ADDRESS_INVALID`, `ADDRESS_CHECKSUM`, `ADDRESS_ZERO`, `ADDRESS_IS_CONTRACT`, `ADDRESS_IS_HOT_WALLET` | the deposit address is not a usable EVM recipient |
 | `DEPOSIT_MINIMUM_UNREADABLE` | the exchange publishes a minimum that is not an exact decimal |
 | `BELOW_DEPOSIT_MINIMUM` | the amount is below the exchange's published deposit minimum |
+| `BELOW_DEPOSIT_DUST`, `DEPOSIT_DUST_UNREADABLE` | Binance publishes no `depositMin` but a `depositDust` on the network row: the amount is at or below it, or it is not an exact decimal. `depositDust` has no documented meaning, so it is never shown as the minimum; the plan and the card show it as the dust threshold |
 | `KEY_CANNOT_READ`, `KEY_NOT_MAIN_ACCOUNT`, `EXCHANGE_ERROR` | the exchange key cannot do the reads, or the exchange call failed |
 | `CREDENTIALS_NEEDED` | the exchange has no API credentials in this session (with `choiceStep`) |
 | `HOT_WALLET_LOCKED` | no Doppler session, or the signer is not running |

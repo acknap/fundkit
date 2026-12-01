@@ -147,6 +147,37 @@ test('binance: depositDust is never taken as the minimum', async () => {
   assert.equal(status.minimum.known, false);
 });
 
+// Review finding 5: the legacy depositDust rule (fundkit-legacy lib/venues/index.mjs:189-207).
+test('binance: a readable depositDust is reported as the dust threshold, not the minimum', async () => {
+  const status = await createVenue('binance', fakeBinanceClient()).networkStatus(NETWORKS.bsc);
+  assert.deepEqual(status.dust, { value: '0.01', field: 'Binance networkList depositDust' });
+  const numeric = fakeBinanceClient({ networks: { bsc: { depositDust: 0.5 } } });
+  assert.equal((await createVenue('binance', numeric).networkStatus(NETWORKS.bsc)).dust.value, '0.5');
+  const absent = fakeBinanceClient({ networks: { bsc: { depositDust: undefined } } });
+  assert.equal((await createVenue('binance', absent).networkStatus(NETWORKS.bsc)).dust, null);
+});
+
+for (const bad of ['n/a', '', '-1', '1e-3', true]) {
+  test(`binance: an unreadable depositDust (${JSON.stringify(bad)}) holds`, async () => {
+    const client = fakeBinanceClient({ networks: { bsc: { depositDust: bad } } });
+    assert.equal(
+      await holdCode(createVenue('binance', client).networkStatus(NETWORKS.bsc)),
+      'DEPOSIT_DUST_UNREADABLE',
+    );
+  });
+}
+
+test('binance: with a published depositMin, depositDust is not consulted (legacy rule)', async () => {
+  const client = fakeBinanceClient({ networks: { bsc: { depositMin: '1', depositDust: 'n/a' } } });
+  const status = await createVenue('binance', client).networkStatus(NETWORKS.bsc);
+  assert.equal(status.minimum.value, '1');
+  assert.equal(status.dust, null);
+});
+
+test('bybit: no dust threshold', async () => {
+  assert.equal((await createVenue('bybit', fakeBybitClient()).networkStatus(NETWORKS.bsc)).dust, null);
+});
+
 const BINANCE_STATUSES = [
   [0, 'pending'],
   [1, 'credited'],

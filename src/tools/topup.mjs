@@ -131,6 +131,15 @@ export function createTopupTools({ server, credentials, journal, makeVenue, make
             `(${networkStatus.minimum.field}); ${args.amount} USDT is below it`,
         );
       }
+      const dust = networkStatus.dust ?? null;
+      if (dust && scaled(args.amount) <= scaled(dust.value)) {
+        throw hold(
+          'BELOW_DEPOSIT_DUST',
+          `${label} reports ${dust.field} ${dust.value} USDT on ${network.label}; ${args.amount} USDT is at ` +
+            `or below it. ${label} documents no meaning for that field, so it is not the minimum, but ` +
+            'fundkit does not send at or below it',
+        );
+      }
       const deposit = await fromExchange(label, 'read the deposit address', () =>
         venue.depositAddress(network),
       );
@@ -161,6 +170,7 @@ export function createTopupTools({ server, credentials, journal, makeVenue, make
         amountUnits,
         balance: formatUnits(balance, network.decimals),
         minimum: networkStatus.minimum,
+        dust,
         now: now(),
       });
       journal.save({ version: 1, state: 'prepared', plan });
@@ -170,7 +180,7 @@ export function createTopupTools({ server, credentials, journal, makeVenue, make
         plan,
         next:
           'Show the owner every plan field (amount, exchange, network, deposit address with its source and ' +
-          'read time, hot-wallet balance, minimum, expiry), then call topup_confirm with plan.planId. ' +
+          'read time, hot-wallet balance, minimum, dust threshold if any, expiry), then call topup_confirm with plan.planId. ' +
           'fundkit opens one confirmation card; only the owner approves it.',
       };
     } catch (error) {
