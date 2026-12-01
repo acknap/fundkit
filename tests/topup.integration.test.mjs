@@ -3,6 +3,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { encodeAbiParameters, keccak256 } from 'viem';
 import { NETWORKS } from '../src/networks.mjs';
 import { planHash } from '../src/plan.mjs';
@@ -112,6 +114,71 @@ test('refusals send nothing: declined or dismissed card', async (t) => {
   w.answers.elicit = APPROVE;
   assert.equal((await confirm(session, answer.plan.planId)).answer.error, 'CARD_DECLINED');
   assert.equal(await w.hotTxCount(), 0);
+});
+
+// Review finding 1: the card waits until the plan's expiry, not the SDK's 60 s default; no answer
+// (timeout or transport error) is not a decline and leaves the plan confirmable.
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const planState = (w, planId) =>
+  JSON.parse(fs.readFileSync(path.join(w.stateDir, 'plans', `${planId}.json`), 'utf8')).state;
+
+test('card: an approval after 65 seconds sends exactly one transfer', async (t) => {
+  const w = await world(t, {
+    elicit: async () => {
+      await sleep(65_000);
+      return APPROVE();
+    },
+  });
+  const session = await w.open();
+  const { answer } = await prepare(session, { exchange: 'binance', amount: '2' });
+  const sent = await confirm(session, answer.plan.planId, { timeout: 120_000 });
+  assert.equal(sent.answer.status, 'sent', JSON.stringify(sent.answer));
+  assert.equal(session.cards.length, 1);
+  assert.equal((await w.outgoing()).length, 1);
+});
+
+test('card: no answer until the plan expires -> nothing sent, not declined, a later confirm opens a new card', async (t) => {
+  const w = await world(t, { elicit: () => new Promise(() => {}) });
+  const session = await w.open();
+  const { answer } = await prepare(session, { exchange: 'binance', amount: '2' });
+  const planId = answer.plan.planId;
+  // The plan expires 3 seconds from now on the server's clock: the card waits exactly that long.
+  w.clock.offsetMs = 15 * 60_000 - 3_000;
+  const started = Date.now();
+  const silent = await confirm(session, planId, { timeout: 120_000 });
+  const waited = Date.now() - started;
+  assert.equal(silent.answer.error, 'CARD_NO_ANSWER', JSON.stringify(silent.answer));
+  assert.match(silent.answer.message, /no answer/i);
+  assert.match(silent.answer.message, /nothing was sent/i);
+  assert.equal(silent.answer.nothingSent, true);
+  assert.ok(waited >= 2_500 && waited < 30_000, `the card waited until the expiry (${waited} ms)`);
+  assert.equal(planState(w, planId), 'prepared', 'the plan is not marked declined');
+  assert.equal(await w.hotTxCount(), 0);
+  // Before expiry (the server clock set back), a new confirm opens a new card.
+  w.clock.offsetMs = 0;
+  w.answers.elicit = APPROVE;
+  const sent = await confirm(session, planId);
+  assert.equal(sent.answer.status, 'sent', JSON.stringify(sent.answer));
+  assert.equal(session.cards.length, 2);
+  assert.equal((await w.outgoing()).length, 1);
+});
+
+test('card: a transport error is no answer, not a decline; the plan stays confirmable', async (t) => {
+  const w = await world(t, {
+    elicit: () => {
+      throw new Error('the host lost the card');
+    },
+  });
+  const session = await w.open();
+  const { answer } = await prepare(session, { exchange: 'binance', amount: '2' });
+  const failed = await confirm(session, answer.plan.planId);
+  assert.equal(failed.answer.error, 'CARD_NO_ANSWER', JSON.stringify(failed.answer));
+  assert.match(failed.answer.message, /no answer/i);
+  assert.equal(planState(w, answer.plan.planId), 'prepared');
+  w.answers.elicit = APPROVE;
+  assert.equal((await confirm(session, answer.plan.planId)).answer.status, 'sent');
+  assert.equal(session.cards.length, 2);
+  assert.equal((await w.outgoing()).length, 1);
 });
 
 test('refusals send nothing: expired plan', async (t) => {

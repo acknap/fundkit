@@ -121,7 +121,9 @@ export async function connect(options = {}, { elicit = null } = {}) {
   }
   await fundkit.connect(serverTransport);
   await client.connect(clientTransport);
-  const call = async (name, args = {}) => client.callTool({ name, arguments: args });
+  // `callOptions`: MCP request options of the client's tools/call (e.g. a longer `timeout`).
+  const call = async (name, args = {}, callOptions = undefined) =>
+    client.callTool({ name, arguments: args }, undefined, callOptions);
   return {
     client,
     fundkit,

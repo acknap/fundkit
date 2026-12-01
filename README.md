@@ -95,7 +95,7 @@ appears in a result, a log line or an error.
 | Tool | Arguments | Result |
 | --- | --- | --- |
 | `topup_prepare` | `exchange` (`binance`/`bybit`), `amount` (exact decimal string, e.g. `"2"`), `network?` (`bsc`/`arbitrum`) | a plan: plan id, hot-wallet address, exchange, network and chain id, token contract, deposit address with its source and UTC read time, amount, hot-wallet USDT balance, deposit minimum (or `Destination deposit minimum unknown.`), expiry (15 minutes), plan hash; or a hold with its code and reason |
-| `topup_confirm` | `planId` | opens exactly one confirmation card with every plan field. Only on approval: checks the expiry, re-reads the deposit address (it must be identical), checks decimals and balance, signs, journals the signed transaction, broadcasts it once. Returns `status: "sent"`, the transaction hash and an explorer link. A repeated confirm returns the first hash and sends nothing |
+| `topup_confirm` | `planId` | opens exactly one confirmation card with every plan field; the card waits for the owner until the plan expires. Only on approval: checks the expiry, re-reads the deposit address (it must be identical), checks decimals and balance, signs, journals the signed transaction, broadcasts it once. Returns `status: "sent"`, the transaction hash and an explorer link. A repeated confirm returns the first hash and sends nothing |
 | `topup_status` | `planId` | the on-chain receipt and the exchange's deposit record matched by transaction hash: `pending`, `credited` (with `amount`), `held` (with the exchange's own status text) or `failed` |
 | `fundkit_credentials` | `provider` (`doppler`/`manual`), `exchanges`, `resume?` | the next private card to open |
 | `fundkit_secret_submit` | `stepId`, `file` | the next card, or `ready` (with `resume`) |
@@ -152,7 +152,8 @@ Every hold says that nothing was sent (`nothingSent: true`) and gives a plain re
 | `DECIMALS_MISMATCH` | the token's on-chain decimals differ from the table |
 | `INSUFFICIENT_BALANCE` | the amount is above the hot wallet's on-chain USDT balance |
 | `PLAN_UNKNOWN`, `PLAN_CORRUPT`, `PLAN_EXPIRED`, `PLAN_NOT_SENT` | no such plan, a journal entry failing its hash, an expired plan, a status query for a plan never sent |
-| `CARD_DECLINED` | the card was declined, cancelled or closed (final for the plan) |
+| `CARD_DECLINED` | the owner declined or dismissed the card (final for the plan) |
+| `CARD_NO_ANSWER` | the card got no answer before the plan expired, or the client could not show it (transport error); not a decline: the plan stays confirmable until it expires |
 | `ELICITATION_UNSUPPORTED` | the MCP client cannot show the card |
 | `ADDRESS_CHANGED` | the deposit address re-read after approval differs from the plan (final) |
 | `HOT_WALLET_CHANGED` | the signer's address is not the plan's hot wallet (final) |

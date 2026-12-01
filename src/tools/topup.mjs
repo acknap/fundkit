@@ -305,12 +305,27 @@ export function createTopupTools({ server, credentials, journal, makeVenue, make
       );
     }
 
-    const answer = await askApproval(server, plan);
+    const answer = await askApproval(server, plan, { now: now() });
+    if (answer === 'no-answer') {
+      // Not the owner's decision: nothing is journaled, so the plan stays confirmable until expiry.
+      log(`plan ${planId}: the card got no answer`);
+      return {
+        error: 'CARD_NO_ANSWER',
+        hold: true,
+        nothingSent: true,
+        planId,
+        message:
+          `The confirmation card got no answer (it timed out or the client could not show it). ${NOTHING_SENT} ` +
+          (isExpired(plan, now())
+            ? `Plan ${planId} expired at ${plan.expiresAt}; prepare a new one.`
+            : `Plan ${planId} stays valid until ${plan.expiresAt}; call topup_confirm again to open a new card.`),
+      };
+    }
     if (answer !== 'approved') {
       return finalRefusal(
         record,
         'CARD_DECLINED',
-        `The owner ${answer === 'declined' ? 'declined' : 'did not approve'} the card. ${NOTHING_SENT}`,
+        `The owner ${answer === 'declined' ? 'declined' : 'dismissed'} the card. ${NOTHING_SENT}`,
       );
     }
     log(`plan ${planId} approved on the card`);

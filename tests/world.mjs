@@ -159,7 +159,7 @@ export async function prepare(session, args) {
   return { result, answer: body(result) };
 }
 
-export async function confirm(session, planId) {
-  const result = await session.call('topup_confirm', { planId });
+export async function confirm(session, planId, options = undefined) {
+  const result = await session.call('topup_confirm', { planId }, options);
   return { result, answer: body(result) };
 }

@@ -2,8 +2,10 @@
 //
 // The form has a single field a host can fill (`decision: "approve"`, the same shape legacy
 // fundkit used, because T3 Code cancels forms with a required boolean it cannot fill). Only an
-// accepted form with that decision approves; declining, cancelling, closing, a failed request or
-// a host without elicitation support approves nothing.
+// accepted form with that decision approves. An explicit decline or dismissal (cancel) is the
+// owner's answer and final for the plan. A card that gets no answer before the plan expires, or
+// a failed request (transport error), is no answer at all: nothing is sent and the plan stays
+// confirmable until it expires. A host without elicitation support approves nothing.
 
 import { hold } from './errors.mjs';
 
@@ -47,23 +49,32 @@ export function canElicit(server) {
   return Boolean(server.server.getClientCapabilities()?.elicitation);
 }
 
+/** The shortest time a card stays open; otherwise it stays open for the plan's remaining life. */
+const MIN_CARD_MS = 1000;
+
 /**
- * Show the card once. Resolves to 'approved', 'declined' or 'cancelled'; a host without
+ * Show the card once and wait for the owner until the plan expires (`now`: the server clock in
+ * ms), never cut short by the MCP SDK's 60 s default request timeout. Resolves to 'approved',
+ * 'declined', 'dismissed', or 'no-answer' (timeout or failed request); a host without
  * elicitation support is a hold (nothing shown, nothing sent).
  */
-export async function askApproval(server, plan) {
+export async function askApproval(server, plan, { now = Date.now() } = {}) {
   if (!canElicit(server)) {
     throw hold(
       'ELICITATION_UNSUPPORTED',
       'this MCP client cannot show a confirmation card (no elicitation support), so fundkit sends nothing',
     );
   }
+  const timeout = Math.max(MIN_CARD_MS, Date.parse(plan.expiresAt) - now);
   let answer;
   try {
-    answer = await server.server.elicitInput({ message: cardText(plan), requestedSchema: cardSchema() });
+    answer = await server.server.elicitInput(
+      { message: cardText(plan), requestedSchema: cardSchema() },
+      { timeout },
+    );
   } catch {
-    return 'cancelled';
+    return 'no-answer';
   }
   if (answer?.action === 'accept' && answer.content?.decision === 'approve') return 'approved';
-  return answer?.action === 'decline' ? 'declined' : 'cancelled';
+  return answer?.action === 'decline' ? 'declined' : 'dismissed';
 }
