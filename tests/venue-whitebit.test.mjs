@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { NETWORKS } from '../src/networks.mjs';
 import { chooseNetwork } from '../src/venues/choose.mjs';
 import { ADDRESS, HASH, OTHER_HASH, outcome, wiredVenue } from './wired.mjs';
+import { prepare, world } from './world.mjs';
 
 const { bsc, arbitrum } = NETWORKS;
 const ASSETS = '/api/v4/public/assets';
@@ -57,17 +58,23 @@ function record(fields = {}) {
   };
 }
 
-function whitebit({ asset, account, records = [], historyText } = {}) {
+function required(fields = {}) {
+  return {
+    fixedFee: '0',
+    flexFee: { maxFee: '0', minFee: '0', percent: '0' },
+    maxAmount: '0',
+    minAmount: '1',
+    ...fields,
+  };
+}
+
+function whitebit({ asset, account, records = [], historyText, ...answer } = {}) {
   return {
     [`GET ${ASSETS}`]: { BTC: { name: 'Bitcoin', can_deposit: true }, USDT: asset ?? usdt() },
     [`POST ${ADDRESS_PATH}`]: {
       account: account ?? { address: ADDRESS, memo: '' },
-      required: {
-        fixedFee: '0',
-        flexFee: { maxFee: '0', minFee: '0', percent: '0' },
-        maxAmount: '0',
-        minAmount: '1',
-      },
+      required: required(),
+      ...answer,
     },
     [`POST ${HISTORY}`]:
       historyText ??
@@ -229,4 +236,95 @@ test('whitebit: keyCheck names the endpoint access the key needs', async () => {
   const got = await outcome(venue.keyCheck());
   assert.equal(got.error.code, 'KEY_CANNOT_READ');
   assert.match(got.error.message, /main-account\/history/);
+});
+
+// Repair round 1, item 2 (decision 6): the network-specific address answer's `required.minAmount`
+// is a minimum too; with the public limits.deposit[network].min, the higher of the two holds.
+test('whitebit: the deposit address answer carries required.minAmount as a minimum', async () => {
+  const one = await wiredVenue('whitebit', whitebit());
+  const read = await one.venue.depositAddress(bsc);
+  assert.deepEqual([read.minimum.known, read.minimum.value], [true, '1']);
+  assert.match(read.minimum.field, /required\.minAmount/);
+  const none = await wiredVenue('whitebit', whitebit({ required: undefined }));
+  assert.equal((await none.venue.depositAddress(bsc)).minimum.known, false);
+  const absent = await wiredVenue('whitebit', whitebit({ required: required({ minAmount: undefined }) }));
+  assert.equal((await absent.venue.depositAddress(bsc)).minimum.known, false);
+  const number = await wiredVenue('whitebit', whitebit({ required: required({ minAmount: 1 }) }));
+  assert.equal((await outcome(number.venue.depositAddress(bsc))).error?.code, 'DEPOSIT_MINIMUM_UNREADABLE');
+});
+
+test('whitebit: 0.5 USDT below required.minAmount "1" (no public limit) holds at prepare: no card, no send; the higher minimum holds', async (t) => {
+  const cards = [];
+  const state = { publicMin: undefined, minAmount: '1' };
+  const routes = whitebit();
+  routes[`GET ${ASSETS}`] = () => ({
+    USDT: usdt({
+      limits: {
+        deposit: state.publicMin === undefined ? {} : { BEP20: { min: state.publicMin } },
+        withdraw: {},
+      },
+    }),
+  });
+  routes[`POST ${ADDRESS_PATH}`] = () => ({
+    account: { address: ADDRESS, memo: '' },
+    required: required({ minAmount: state.minAmount }),
+  });
+  const wired = await wiredVenue('whitebit', routes);
+  const w = await world(t, {
+    elicit: (params) => {
+      cards.push(params);
+      return { action: 'accept', content: { decision: 'approve' } };
+    },
+    exchangeClients: { whitebit: wired.client },
+  });
+  const session = await w.open();
+  const run = async (amount) => (await prepare(session, { exchange: 'whitebit', amount })).answer;
+
+  const below = await run('0.5');
+  assert.equal(below.error, 'BELOW_DEPOSIT_MINIMUM', JSON.stringify(below));
+  assert.match(below.message, /required\.minAmount/);
+  // Public 2, address 1: 2 holds.
+  Object.assign(state, { publicMin: '2', minAmount: '1' });
+  const underPublic = await run('1.5');
+  assert.equal(underPublic.error, 'BELOW_DEPOSIT_MINIMUM', JSON.stringify(underPublic));
+  assert.match(underPublic.message, /limits\.deposit/);
+  // Public 1, address 3: 3 holds.
+  Object.assign(state, { publicMin: '1', minAmount: '3' });
+  const underAddress = await run('2');
+  assert.equal(underAddress.error, 'BELOW_DEPOSIT_MINIMUM', JSON.stringify(underAddress));
+  assert.match(underAddress.message, /required\.minAmount/);
+  const fine = await run('3');
+  assert.equal(fine.status, 'planned', JSON.stringify(fine));
+  assert.deepEqual([fine.plan.depositMinimum.known, fine.plan.depositMinimum.value], [true, '3']);
+  // Neither published: minimum unknown.
+  Object.assign(state, { publicMin: undefined, minAmount: undefined });
+  const unknown = await run('0.5');
+  assert.equal(unknown.status, 'planned', JSON.stringify(unknown));
+  assert.equal(unknown.plan.depositMinimum.known, false);
+  assert.equal(cards.length, 0);
+  assert.equal(await w.hotTxCount('bsc'), 0);
+  assert.equal(await w.hotTxCount('arbitrum'), 0);
+});
+
+// Repair round 1, item 4 (decision 8): `network` is documented "string, nullable". Present and
+// non-null, it must be the plan's network id; omitted or null, the record is accepted on hash,
+// ticker and amount.
+test('whitebit: history network omitted or null is accepted; another network is BAD_RESPONSE', async () => {
+  const cases = [
+    ['omitted', bsc, { network: undefined }, 'credited'],
+    ['null', bsc, { network: null }, 'credited'],
+    ['BEP20 on BSC', bsc, { network: 'BEP20' }, 'credited'],
+    ['ARBITRUM on Arbitrum', arbitrum, { network: 'ARBITRUM' }, 'credited'],
+    ['ERC20 on BSC', bsc, { network: 'ERC20' }, 'BAD_RESPONSE'],
+    ['ARBITRUM on BSC', bsc, { network: 'ARBITRUM' }, 'BAD_RESPONSE'],
+    ['bep20 on BSC', bsc, { network: 'bep20' }, 'BAD_RESPONSE'],
+    ['empty string', bsc, { network: '' }, 'BAD_RESPONSE'],
+    ['number', bsc, { network: 56 }, 'BAD_RESPONSE'],
+  ];
+  for (const [what, network, fields, expected] of cases) {
+    const { venue } = await wiredVenue('whitebit', whitebit({ records: [record(fields)] }));
+    const got = await outcome(venue.findDeposit(network, HASH, { since: since() }));
+    assert.equal(got.value?.status ?? got.error?.code, expected, `${what}: ${got.error?.message}`);
+    if (expected === 'credited') assert.equal(got.value.amount, '2', what);
+  }
 });

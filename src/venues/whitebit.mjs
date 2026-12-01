@@ -24,6 +24,7 @@ import {
   requestBudget,
   requireType,
   rowsOf,
+  sentType,
   statusFrom,
   typeProblem,
   unknownMinimum,
@@ -32,6 +33,7 @@ import { tracksWireTypes } from './wire.mjs';
 
 const VENUE = 'WhiteBIT';
 const MIN_FIELD = 'WhiteBIT assets limits.deposit[network].min';
+const ADDRESS_MIN_FIELD = 'WhiteBIT address required.minAmount';
 const AMOUNT_FIELD = 'WhiteBIT history amount';
 /**
  * History: "Results are sorted newest first"; no date filter; `limit` 1..500 (default 50; "above
@@ -158,9 +160,22 @@ export function createWhitebitVenue(client) {
       }
       requireType(account, 'address', 'string', { tracked, what: 'the WhiteBIT deposit address' });
       noMemo(account.memo, { venue: VENUE, field: 'memo', network });
+      const address = checkRecipient(account.address, network);
+      // required.minAmount (string): "Minimum deposit amount. A crypto deposit below the network
+      // minimum is not rejected. The deposit is recorded with status 22 (uncredited) ..." (repair
+      // round 1, item 2). topup_prepare applies the higher of it and limits.deposit[network].min.
+      const minimum = isObject(answer.required)
+        ? minimumFrom(answer.required, ADDRESS_MIN_FIELD, {
+            venue: VENUE,
+            network,
+            tracked,
+            key: 'minAmount',
+          })
+        : unknownMinimum(ADDRESS_MIN_FIELD);
       return {
-        address: checkRecipient(account.address, network),
+        address,
         memo: null,
+        minimum,
         source: `WhiteBIT POST /api/v4/main-account/address (ticker USDT, network ${id})`,
         readAt: nowIso(),
       };
@@ -212,9 +227,20 @@ export function createWhitebitVenue(client) {
       const what = 'the WhiteBIT deposit record';
       requireType(row, 'status', 'integer', { tracked, what });
       requireType(row, 'ticker', 'string', { tracked, what });
-      requireType(row, 'network', 'string', { tracked, optional: true, what });
       if (row.ticker !== COIN) {
         throw hold('BAD_RESPONSE', `${what} is for ${JSON.stringify(row.ticker)}, not USDT`);
+      }
+      // network: "string, nullable" (history docs; repair round 1, item 4). Omitted or null, the
+      // record is identified by its hash and ticker on the plan's chain; present, it must be the
+      // plan's network id.
+      if (!historyNetworkAbsent(row, tracked)) {
+        requireType(row, 'network', 'string', { tracked, what });
+        if (row.network !== network.ids.whitebit) {
+          throw hold(
+            'BAD_RESPONSE',
+            `${what} is on network ${JSON.stringify(row.network)}, not ${network.ids.whitebit}`,
+          );
+        }
       }
       const { status, text, raw } = statusFrom(DEPOSIT_STATUS, integerOf(row.status), row.status, VENUE);
       return {
@@ -225,6 +251,12 @@ export function createWhitebitVenue(client) {
       };
     },
   };
+}
+
+/** Whether a history record's `network` is omitted or JSON null on the wire (both allowed). */
+function historyNetworkAbsent(row, tracked) {
+  const sent = sentType(row, 'network', tracked);
+  return sent === 'absent' || sent === 'null';
 }
 
 /** A list of strings (WhiteBIT network ids), or a BAD_RESPONSE hold naming `what`. */

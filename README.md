@@ -368,8 +368,11 @@ credited; `2`, `3`, `4` pending; `1`, `6`, `8`, `11` held; `7`, `10` rejected. W
 (credited, on hold until the network fully confirms) credited; `15`, `23` pending; `5` (unconfirmed by user), `21`,
 `22`, `26`, `27`, `28` held; `4`, `9` rejected. "Rejected" is `held` with `exchangeRejected: true`, as above. For
 these exchanges an undocumented status is `unknown` with the raw value. Deposit minimum: OKX `minDep`, Bitget
-`minDepositAmount`, KuCoin `depositMinSize`, WhiteBIT `limits.deposit[network].min`; Gate and MEXC publish none
-(`Destination deposit minimum unknown.`). Token contract: checked against OKX `ctAddr`, Gate `contract_address`,
+`minDepositAmount`, KuCoin `depositMinSize`; WhiteBIT `limits.deposit[network].min` and the address answer's
+`required.minAmount`, the higher of the two when both are published; Gate the address answer's
+`min_deposit_amount`, only when that answer is unambiguous for the chain (exactly one `multichain_addresses` row,
+for the chosen chain, whose address is the top-level `address`). `topup_prepare` applies a minimum from the
+address read too. Otherwise, and on MEXC, `Destination deposit minimum unknown.` Token contract: checked against OKX `ctAddr`, Gate `contract_address`,
 Bitget and KuCoin `contractAddress`, MEXC `contract`; WhiteBIT publishes none, and an empty contract confirms
 nothing: the plan and card then say `Token contract not confirmed by <Exchange>.` Deposit address: Gate's and
 WhiteBIT's reads create the owner's address on first use; on the others, an account without one holds
@@ -404,7 +407,10 @@ windows of under one day (KuCoin documents no limit), pages of 500 by `currentPa
 only within the last 90 days (a plan older than that is `HISTORY_INCOMPLETE` unless found), one page of 1000 per
 window (a full page without the match is incomplete); WhiteBIT pages of 100, newest first, until a page ends the
 history or reaches records older than the plan (offset cap 10000). Hashes match case-insensitively, without the
-MEXC `:<digits>` and KuCoin `@…` suffixes.
+MEXC `:<digits>` and KuCoin `@…` suffixes. WhiteBIT documents the record's `network` as "string, nullable": when it
+is present and not null it must be the plan's network id (`BEP20`, `ARBITRUM`), anything else is `BAD_RESPONSE`;
+when it is omitted or `null`, the record is accepted on the hash, the ticker `USDT` and the amount, and its status
+maps as usual.
 
 **Deposit lookup.** `topup_status` searches the exchange's deposit history from 10 minutes before the plan was
 created through the time of the lookup, in successive windows of just under each API's maximum (Binance 90 days,
