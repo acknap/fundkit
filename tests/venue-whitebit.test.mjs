@@ -1,0 +1,232 @@
+// Slice 2: WhiteBIT deposit side through the real pinned ccxt (local transport), from the
+// documented response shapes (GET /api/v4/public/assets, POST /api/v4/main-account/address,
+// POST /api/v4/main-account/history).
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { NETWORKS } from '../src/networks.mjs';
+import { chooseNetwork } from '../src/venues/choose.mjs';
+import { ADDRESS, HASH, OTHER_HASH, outcome, wiredVenue } from './wired.mjs';
+
+const { bsc, arbitrum } = NETWORKS;
+const ASSETS = '/api/v4/public/assets';
+const ADDRESS_PATH = '/api/v4/main-account/address';
+const HISTORY = '/api/v4/main-account/history';
+
+function usdt(fields = {}) {
+  return {
+    name: 'Tether US',
+    unified_cryptoasset_id: 825,
+    can_withdraw: true,
+    can_deposit: true,
+    min_withdraw: '5',
+    max_withdraw: '0',
+    maker_fee: '0.1',
+    taker_fee: '0.1',
+    min_deposit: '0',
+    max_deposit: '0',
+    currency_precision: 6,
+    is_memo: false,
+    memo: { deposit: false, withdraw: false },
+    networks: { deposits: ['ERC20', 'TRC20', 'BEP20', 'ARBITRUM'], withdraws: ['ERC20'], default: 'ERC20' },
+    limits: { deposit: { BEP20: { min: '1' }, ARBITRUM: { min: '0.5', max: '1000' } }, withdraw: {} },
+    confirmations: { BEP20: 15, ARBITRUM: 20 },
+    ...fields,
+  };
+}
+
+function record(fields = {}) {
+  return {
+    address: ADDRESS,
+    unique_id: null,
+    createdAt: Math.floor(Date.now() / 1000),
+    currency: 'Tether US',
+    ticker: 'USDT',
+    method: 1,
+    amount: '2',
+    description: '',
+    memo: '',
+    fee: '0',
+    status: 3,
+    network: 'BEP20',
+    transactionHash: HASH.slice(2),
+    transaction_id: '5e112b38-9652-11ed-a1eb-0242ac120002',
+    details: null,
+    confirmations: { actual: 15, required: 15 },
+    ...fields,
+  };
+}
+
+function whitebit({ asset, account, records = [], historyText } = {}) {
+  return {
+    [`GET ${ASSETS}`]: { BTC: { name: 'Bitcoin', can_deposit: true }, USDT: asset ?? usdt() },
+    [`POST ${ADDRESS_PATH}`]: {
+      account: account ?? { address: ADDRESS, memo: '' },
+      required: {
+        fixedFee: '0',
+        flexFee: { maxFee: '0', minFee: '0', percent: '0' },
+        maxAmount: '0',
+        minAmount: '1',
+      },
+    },
+    [`POST ${HISTORY}`]:
+      historyText ??
+      ((request) => {
+        const { offset = 0, limit = 50 } = request.body;
+        if (offset + limit > 10000) return { status: 422, text: '{"code":0,"message":"Offset is too big"}' };
+        return { limit, offset, records: records.slice(offset, offset + limit), total: records.length };
+      }),
+  };
+}
+
+const since = () => Date.now() - 60 * 60_000;
+
+test('whitebit: network status: limits.deposit min, contract not confirmed, network choice', async () => {
+  const { venue } = await wiredVenue('whitebit', whitebit());
+  const status = await venue.networkStatus(bsc);
+  assert.deepEqual(
+    [status.enabled, status.minimum.known, status.minimum.value, status.contractUnconfirmed],
+    [true, true, '1', true],
+  );
+  assert.equal((await venue.networkStatus(arbitrum)).minimum.value, '0.5');
+  assert.equal((await chooseNetwork(venue)).network.key, 'bsc');
+
+  const noBsc = await wiredVenue(
+    'whitebit',
+    whitebit({ asset: usdt({ networks: { deposits: ['ARBITRUM'] } }) }),
+  );
+  assert.equal((await chooseNetwork(noBsc.venue)).network.key, 'arbitrum');
+  const none = await wiredVenue('whitebit', whitebit({ asset: usdt({ can_deposit: false, networks: {} }) }));
+  const held = await outcome(chooseNetwork(none.venue));
+  assert.equal(held.error.code, 'NO_NETWORK_ENABLED');
+  assert.match(held.error.message, /BNB Smart Chain \(BEP20\): .*Arbitrum One: /);
+  const noMin = await wiredVenue('whitebit', whitebit({ asset: usdt({ limits: undefined }) }));
+  assert.equal((await noMin.venue.networkStatus(bsc)).minimum.known, false);
+});
+
+test('whitebit: unreadable deposit flag, memo required, numeric minimum', async () => {
+  const flag = await wiredVenue('whitebit', whitebit({ asset: usdt({ can_deposit: 'true' }) }));
+  assert.equal((await outcome(flag.venue.networkStatus(bsc))).error.code, 'DEPOSIT_FLAG_UNREADABLE');
+  const memo = await wiredVenue(
+    'whitebit',
+    whitebit({ asset: usdt({ memo: { deposit: true, withdraw: true } }) }),
+  );
+  assert.equal((await outcome(memo.venue.networkStatus(bsc))).error.code, 'MEMO_REQUIRED');
+  const number = await wiredVenue(
+    'whitebit',
+    whitebit({ asset: usdt({ limits: { deposit: { BEP20: { min: 1 } } } }) }),
+  );
+  assert.equal((await outcome(number.venue.networkStatus(bsc))).error.code, 'DEPOSIT_MINIMUM_UNREADABLE');
+  const gone = await wiredVenue('whitebit', { [`GET ${ASSETS}`]: { BTC: {} } });
+  assert.equal((await outcome(gone.venue.networkStatus(bsc))).error.code, 'NETWORK_NOT_LISTED');
+});
+
+test('whitebit: deposit address: one, none, memo required; the request names ticker and network', async () => {
+  const one = await wiredVenue('whitebit', whitebit());
+  const read = await one.venue.depositAddress(arbitrum);
+  assert.equal(read.address, ADDRESS);
+  assert.deepEqual([one.requests.at(-1).body.ticker, one.requests.at(-1).body.network], ['USDT', 'ARBITRUM']);
+  for (const [account, code] of [
+    [{ address: '', memo: '' }, 'DEPOSIT_ADDRESS_MISSING'],
+    [{ memo: '' }, 'DEPOSIT_ADDRESS_MISSING'],
+    [{ address: ADDRESS, memo: '12345' }, 'MEMO_REQUIRED'],
+    [{ address: 5, memo: '' }, 'BAD_RESPONSE'],
+  ]) {
+    const { venue } = await wiredVenue('whitebit', whitebit({ account }));
+    assert.equal((await outcome(venue.depositAddress(bsc))).error?.code, code, JSON.stringify(account));
+  }
+  // WhiteBIT does not answer with a list, so "several rows" cannot occur; the reply is one account.
+});
+
+test('whitebit: history status mapping (documented codes; JSON integers or strings of digits)', async () => {
+  const cases = [
+    [3, 'credited'],
+    [7, 'credited'],
+    [29, 'credited'],
+    [15, 'pending'],
+    [23, 'pending'],
+    [5, 'held'],
+    [21, 'held'],
+    [22, 'held'],
+    [26, 'held'],
+    [27, 'held'],
+    [28, 'held'],
+    [4, 'failed'],
+    [9, 'failed'],
+    ['3', 'credited'],
+    ['21', 'held'],
+    [99, 'unknown'],
+  ];
+  for (const [status, expected] of cases) {
+    const { venue } = await wiredVenue('whitebit', whitebit({ records: [record({ status })] }));
+    const found = await venue.findDeposit(bsc, HASH, { since: since() });
+    assert.equal(found?.status, expected, JSON.stringify(status));
+    assert.equal(found.amount, '2');
+    assert.equal(found.network, 'BEP20');
+  }
+  for (const status of ['abc', 3.5, '-1', true]) {
+    const { venue } = await wiredVenue('whitebit', whitebit({ records: [record({ status })] }));
+    assert.equal(
+      (await outcome(venue.findDeposit(bsc, HASH, { since: since() }))).error.code,
+      'BAD_RESPONSE',
+    );
+  }
+});
+
+test('whitebit: not found after a complete search; stops at records older than the plan; incomplete searches', async () => {
+  const old = Math.floor((Date.now() - 2 * 86400_000) / 1000);
+  const many = Array.from({ length: 250 }, (_, i) =>
+    record({ transactionHash: OTHER_HASH, createdAt: old - i }),
+  );
+  const done = await wiredVenue(
+    'whitebit',
+    whitebit({ records: [record({ transactionHash: OTHER_HASH }), ...many] }),
+  );
+  assert.equal(await done.venue.findDeposit(bsc, HASH, { since: since() }), null);
+  assert.equal(
+    done.requests.filter((r) => r.path === HISTORY).length,
+    1,
+    'stops once records predate the plan',
+  );
+  assert.deepEqual(
+    [done.requests.at(-1).body.transactionMethod, done.requests.at(-1).body.ticker],
+    [1, 'USDT'],
+  );
+
+  const recent = Array.from({ length: 150 }, () => record({ transactionHash: OTHER_HASH }));
+  const paged = await wiredVenue('whitebit', whitebit({ records: [...recent, record()] }));
+  assert.equal((await paged.venue.findDeposit(bsc, HASH, { since: since() })).status, 'credited');
+
+  const endless = Array.from({ length: 10_100 }, () => record({ transactionHash: OTHER_HASH }));
+  const capped = await wiredVenue('whitebit', whitebit({ records: endless }));
+  const got = await outcome(capped.venue.findDeposit(bsc, HASH, { since: since() }));
+  assert.equal(got.error.code, 'HISTORY_INCOMPLETE');
+  const unreadable = await wiredVenue('whitebit', whitebit({ records: [record({ transactionHash: null })] }));
+  assert.equal(
+    (await outcome(unreadable.venue.findDeposit(bsc, HASH, { since: since() }))).error.code,
+    'HISTORY_INCOMPLETE',
+  );
+  const notList = await wiredVenue('whitebit', whitebit({ historyText: '{"limit":100,"offset":0}' }));
+  assert.equal(
+    (await outcome(notList.venue.findDeposit(bsc, HASH, { since: since() }))).error.code,
+    'BAD_RESPONSE',
+  );
+  const coin = await wiredVenue('whitebit', whitebit({ records: [record({ ticker: 'USDC' })] }));
+  assert.equal(
+    (await outcome(coin.venue.findDeposit(bsc, HASH, { since: since() }))).error.code,
+    'BAD_RESPONSE',
+  );
+});
+
+test('whitebit: keyCheck names the endpoint access the key needs', async () => {
+  const routes = whitebit();
+  // The answer ccxt 4.5.95 records for a key without that endpoint enabled (whitebit.js exceptions).
+  routes[`POST ${HISTORY}`] = {
+    status: 401,
+    text: '{"code":4,"message":"This API Key is not authorized to perform this action."}',
+  };
+  const { venue } = await wiredVenue('whitebit', routes);
+  const got = await outcome(venue.keyCheck());
+  assert.equal(got.error.code, 'KEY_CANNOT_READ');
+  assert.match(got.error.message, /main-account\/history/);
+});
