@@ -1,5 +1,6 @@
 // The MCP server: one McpServer with fundkit's six tools, and the in-memory state behind them.
 
+import crypto from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { createChain } from './chain.mjs';
 import { CredentialSession } from './credentials/session.mjs';
@@ -26,7 +27,8 @@ export const TOOL_NAMES = Object.freeze([
  * A new MCP server with every fundkit tool registered. Options (all injectable for tests):
  * - env: environment (FUNDKIT_* variables); default process.env
  * - startSigner: (dopplerToken) => Promise<signer>; default: the signer child process
- * - makeExchangeClient: (exchange, {apiKey, secret}) => ccxt-like client; default: ccxt
+ * - makeExchangeClient: (exchange, {apiKey, secret}) => ccxt-like client; default: ccxt. Called
+ *   once per exchange per session (again only when that exchange's credentials change).
  * - now: () => milliseconds, for plan expiry; default Date.now
  * - write: where log lines go; default stderr
  * The returned McpServer carries the state as `.fundkit` ({credentials, journal, log, env}).
@@ -41,11 +43,21 @@ export function createFundkitServer(options = {}) {
   const server = new McpServer(SERVER_INFO);
   const journal = new Journal(options.stateDir ?? defaultStateDir(env));
   const makeExchangeClient = options.makeExchangeClient ?? ccxtClient;
+  // One exchange client per exchange for the session, rebuilt only when its credentials change.
+  const exchangeClients = new Map();
+  const clientFor = async (exchange, keys) => {
+    const id = crypto.createHash('sha256').update(`${keys.apiKey}\0${keys.secret}`).digest('hex');
+    const known = exchangeClients.get(exchange);
+    if (known?.id === id) return known.client;
+    const client = await makeExchangeClient(exchange, keys);
+    exchangeClients.set(exchange, { id, client });
+    return client;
+  };
   const tools = createTopupTools({
     server,
     credentials,
     journal,
-    makeVenue: async (exchange, keys) => createVenue(exchange, await makeExchangeClient(exchange, keys)),
+    makeVenue: async (exchange, keys) => createVenue(exchange, await clientFor(exchange, keys)),
     makeChain: (network) => createChain(network, { env }),
     now: options.now ?? Date.now,
     log,
@@ -54,6 +66,7 @@ export function createFundkitServer(options = {}) {
   registerCredentialTools(server, credentials);
   const close = server.close.bind(server);
   server.close = async () => {
+    exchangeClients.clear();
     await credentials.close();
     await close();
   };

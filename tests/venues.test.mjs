@@ -413,3 +413,34 @@ test('ccxtClient builds pinned ccxt clients with every method the adapters call 
   const manifest = new URL('../node_modules/ccxt/package.json', import.meta.url);
   assert.equal(JSON.parse(fs.readFileSync(manifest, 'utf8')).version, '4.5.85');
 });
+
+// Review finding 9: Binance markets load without the margin endpoints a read-only key may not call.
+test('ccxtClient: binance loadMarkets calls no margin endpoint (fetchMargins: false, spot only)', async () => {
+  const { ccxtClient } = await import('../src/venues/index.mjs');
+  const client = await ccxtClient('binance', { apiKey: 'k'.repeat(16), secret: 's'.repeat(16) });
+  const called = [];
+  const stub = (name, answer) => {
+    client[name] = async () => {
+      called.push(name);
+      return answer;
+    };
+  };
+  // No request may reach the network.
+  client.fetch = async (url) => {
+    throw new Error(`unexpected network request ${url}`);
+  };
+  stub('publicGetExchangeInfo', { timezone: 'UTC', serverTime: Date.now(), symbols: [] });
+  stub('sapiGetCapitalConfigGetall', []);
+  stub('sapiGetMarginAllPairs', []);
+  stub('sapiGetMarginIsolatedAllPairs', []);
+  stub('fapiPublicGetExchangeInfo', { symbols: [] });
+  stub('dapiPublicGetExchangeInfo', { symbols: [] });
+  await client.loadMarkets();
+  assert.equal(client.options.fetchMargins, false);
+  assert.ok(called.includes('publicGetExchangeInfo'), called.join(','));
+  assert.deepEqual(
+    called.filter((name) => /Margin|fapi|dapi/.test(name)),
+    [],
+    'no margin or derivatives endpoint',
+  );
+});

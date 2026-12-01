@@ -94,6 +94,8 @@ export async function world(
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fundkit-state-'));
   const clients = { binance: fakeBinanceClient(binance), bybit: fakeBybitClient(bybit) };
   const clock = { offsetMs: 0 };
+  /** How many exchange clients each session built, per exchange. */
+  const builds = {};
   const env = {
     PATH: process.env.PATH,
     FUNDKIT_DOPPLER_API: doppler.url,
@@ -108,7 +110,10 @@ export async function world(
     const session = await connect(
       {
         env,
-        makeExchangeClient: async (exchange) => clients[exchange],
+        makeExchangeClient: async (exchange) => {
+          builds[exchange] = (builds[exchange] ?? 0) + 1;
+          return clients[exchange];
+        },
         now: () => Date.now() + clock.offsetMs,
         write: (line) => logs.push(line),
       },
@@ -132,7 +137,20 @@ export async function world(
     chains[key].anvil.client.getTransactionCount({ address: TEST_KEY_ADDRESS });
   const outgoing = async (key = 'bsc') =>
     (await chains[key].usdt.transfers()).filter((event) => event.args.from === TEST_KEY_ADDRESS);
-  return { chains, clients, clock, open, stateDir, hotTxCount, outgoing, logs, answers, doppler, token };
+  return {
+    chains,
+    clients,
+    builds,
+    clock,
+    open,
+    stateDir,
+    hotTxCount,
+    outgoing,
+    logs,
+    answers,
+    doppler,
+    token,
+  };
 }
 
 export async function prepare(session, args) {

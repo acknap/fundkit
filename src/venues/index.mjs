@@ -11,13 +11,15 @@ export function createVenue(exchange, client) {
   return factory(client);
 }
 
-/** A real ccxt client for `exchange` with the given API credentials (spot markets only). */
+/**
+ * A real ccxt client for `exchange` with the given API credentials: spot markets only, and on
+ * Binance without the margin pair lists (`fetchMargins: false`; ccxt 4.5.85
+ * js/src/binance.js:1365 and 3477-3484 otherwise call sapi/v1/margin/allPairs and
+ * sapi/v1/margin/isolated/allPairs in loadMarkets, which a read-only key may not be allowed to call).
+ */
 export async function ccxtClient(exchange, { apiKey, secret }) {
   const { default: ccxt } = await import('ccxt');
-  return new ccxt[exchange]({
-    apiKey,
-    secret,
-    enableRateLimit: true,
-    options: { fetchMarkets: { types: ['spot'] } },
-  });
+  const options = { fetchMarkets: { types: ['spot'] } };
+  if (exchange === 'binance') options.fetchMargins = false;
+  return new ccxt[exchange]({ apiKey, secret, enableRateLimit: true, options });
 }

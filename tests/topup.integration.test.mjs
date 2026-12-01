@@ -276,6 +276,17 @@ test('status: pending before mining, credited once the exchange reports the hash
   assert.ok(lookups.at(-1)[1].startTime <= created && lookups.at(-1)[1].startTime >= created - 3_600_000);
 });
 
+test('one exchange client per exchange is reused across prepare, confirm and status (finding 9)', async (t) => {
+  const w = await world(t);
+  const session = await w.open();
+  const { answer } = await prepare(session, { exchange: 'binance', amount: '2' });
+  await confirm(session, answer.plan.planId);
+  await session.call('topup_status', { planId: answer.plan.planId });
+  await prepare(session, { exchange: 'bybit', amount: '2' });
+  await prepare(session, { exchange: 'bybit', amount: '3' });
+  assert.deepEqual(w.builds, { binance: 1, bybit: 1 });
+});
+
 test('network choice through topup_prepare (criterion 5)', async (t) => {
   const w = await world(t, {
     binance: { networks: { bsc: { depositEnable: false }, arbitrum: { depositEnable: true } } },
