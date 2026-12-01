@@ -450,3 +450,5 @@ address of the local chain, so the network table is used unchanged. No test cont
 or a public RPC.
 
 Pinned dependencies: `ccxt` 4.5.95, `@modelcontextprotocol/sdk` 1.32.2, `zod` 3.25.76, `viem` 2.58.8.
+An npm `overrides` entry pins `ws` (used by ccxt and viem, which lock 8.21.0) to 8.23.1 for advisory
+GHSA-37g9-w4hg-h9qr.
