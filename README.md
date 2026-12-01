@@ -81,9 +81,14 @@ once and deletes it. The MCP process requests only the exchange names; it starts
 hands it the token over stdin, and the signer alone requests `HOT_WALLET_PRIVATE_KEY`. The MCP process never
 holds the key; tools only show the wallet address.
 
-Instead of Doppler, the exchange keys can be entered manually, one private card per value (seed phrases and
-private keys are refused there). Sending still needs the Doppler Service Token, because the signer reads the
-hot-wallet key from Doppler.
+Instead of Doppler, the exchange keys can be entered manually, one private card per value. Sending still needs
+the Doppler Service Token, because the signer reads the hot-wallet key from Doppler.
+
+Only the signer process ever fetches `HOT_WALLET_PRIVATE_KEY`; nobody is ever asked to paste it. If a wallet
+private key or seed phrase is pasted into a private card anyway (an exchange-key card or the Doppler Service
+Token card), fundkit must read the delivered file once to delete it, but it checks the raw bytes before turning
+them into text: the value is refused, the file deleted and the bytes overwritten with zeros, and it never
+appears in a result, a log line or an error.
 
 ## Tools
 

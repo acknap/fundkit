@@ -9,9 +9,15 @@
 
 import crypto from 'node:crypto';
 import { consumeSecretFile } from './handoff.mjs';
-import { DopplerClient, SERVICE_TOKEN_PATTERN } from './doppler.mjs';
+import { DopplerClient } from './doppler.mjs';
 import { dopplerNames, exchangeLabel, exchangeList } from './exchanges.mjs';
-import { fieldLabel, fieldProblem, manualFields } from './fields.mjs';
+import {
+  fieldBytesProblem,
+  fieldLabel,
+  isServiceTokenBytes,
+  manualFields,
+  walletSecretProblem,
+} from './fields.mjs';
 import { choiceStep, manualSecretStep, tokenSecretStep } from './steps.mjs';
 
 const STEP_TTL_MS = 10 * 60_000;
@@ -31,6 +37,7 @@ export class CredentialSession {
   #startSigner;
   #log;
   #stepTtlMs;
+  #consume;
   /** @type {DopplerClient|null} */
   #doppler = null;
   #signer = null;
@@ -46,8 +53,16 @@ export class CredentialSession {
    * @param {object} options.env              environment (FUNDKIT_DOPPLER_API)
    * @param {Function|null} options.startSigner  (token) => Promise<signer>; null: no signer
    * @param {Function} options.log            (line) => void
+   * @param {Function} [options.consume]     reads a delivered secret file (tests observe the buffer)
    */
-  constructor({ env = process.env, startSigner = null, log = () => {}, stepTtlMs = STEP_TTL_MS } = {}) {
+  constructor({
+    env = process.env,
+    startSigner = null,
+    log = () => {},
+    stepTtlMs = STEP_TTL_MS,
+    consume = consumeSecretFile,
+  } = {}) {
+    this.#consume = consume;
     this.#env = env;
     this.#startSigner = startSigner;
     this.#log = log;
@@ -168,20 +183,23 @@ export class CredentialSession {
     return this.#secretNeeded(provider, manualSecretStep(step, { remaining: needed }));
   }
 
-  /** fundkit_secret_submit: read the delivered file once, delete it, and use the value. */
+  /**
+   * fundkit_secret_submit: read the delivered file once, delete it, and use the value. The value
+   * is checked on its raw bytes first: a wallet secret, or anything that cannot be this card's
+   * value, is refused without ever being decoded into a string. Only an acceptable value is
+   * decoded. The buffer is zeroed on every path.
+   */
   async submit({ stepId, file }) {
     const step = this.#peek(stepId);
     if (!step) return this.#lateFile(stepId, file);
     let buffer;
     try {
-      buffer = consumeSecretFile(file, { delivery: { notBefore: step.issuedAt } });
+      buffer = this.#consume(file, { delivery: { notBefore: step.issuedAt } });
     } catch (error) {
       // The step stays open: the agent may submit the right file for it.
       return { error: error.code ?? 'FILE_UNSAFE', message: error.message, retry: this.#present(step) };
     }
     this.#take(step, 'used');
-    let value = buffer.toString('utf8');
-    buffer.fill(0);
     try {
       if (Date.now() >= step.expiresAt) {
         if (step.kind === 'manual') this.#partial.delete(step.exchange);
@@ -191,10 +209,26 @@ export class CredentialSession {
           'this card expired before its value arrived; it was deleted unused',
         );
       }
-      if (step.kind === 'doppler-token') return await this.#acceptToken(step, value);
-      return this.#acceptField(step, value);
+      if (step.kind === 'doppler-token') {
+        const wallet = walletSecretProblem(buffer);
+        if (wallet || !isServiceTokenBytes(buffer)) {
+          buffer.fill(0);
+          return this.#retryChoice(
+            step,
+            'TOKEN_FORMAT',
+            `${wallet ?? 'the value is not a Doppler Service Token (dp.st.…)'}; it was wiped, deleted and not sent anywhere`,
+          );
+        }
+        return await this.#acceptToken(step, buffer.toString('utf8'));
+      }
+      const problem = fieldBytesProblem(step.field, buffer);
+      if (problem) {
+        buffer.fill(0);
+        return this.#refuseField(step, problem);
+      }
+      return this.#acceptField(step, buffer.toString('utf8'));
     } finally {
-      value = null;
+      buffer.fill(0);
     }
   }
 
@@ -230,13 +264,6 @@ export class CredentialSession {
   // -------------------------------------------------------------------- internals
 
   async #acceptToken(step, value) {
-    if (!SERVICE_TOKEN_PATTERN.test(value)) {
-      return this.#retryChoice(
-        step,
-        'TOKEN_FORMAT',
-        'the value is not a Doppler Service Token (dp.st.…); it was deleted and not sent anywhere',
-      );
-    }
     if (this.#doppler) return this.#ready({ provider: 'doppler', already: true, resume: step.resume });
     let doppler;
     try {
@@ -273,25 +300,28 @@ export class CredentialSession {
     values.clear();
   }
 
+  /** A manual card's value refused: the same card again. `problem` never contains the value. */
+  #refuseField(step, problem) {
+    const label = fieldLabel(step.exchange, step.field);
+    const again = this.#issue({ ...step });
+    this.#log(`manual entry: ${label} refused`);
+    return {
+      error: 'VALUE_REFUSED',
+      message: `${label}: ${problem}. The file was deleted, the value wiped, and nothing was kept for it.`,
+      retry: manualSecretStep(again, { remaining: this.#remaining(step.exchanges) }),
+      next:
+        'Tell the user in one sentence why it was refused. Then open retry.request once more and submit ' +
+        'it; if they cancel that card, call retry.ifCancelled.',
+    };
+  }
+
+  /** A manual card's value that passed the byte checks (fieldBytesProblem). */
   #acceptField(step, value) {
     const { exchange, field } = step;
     const label = fieldLabel(exchange, field);
     const fields = this.#partial.get(exchange) ?? new Map();
-    let problem = fieldProblem(field, value);
-    if (!problem && [...fields.values()].includes(value)) {
-      problem = 'the value repeats another field of this exchange';
-    }
-    if (problem) {
-      const again = this.#issue({ ...step });
-      this.#log(`manual entry: ${label} refused`);
-      return {
-        error: 'VALUE_REFUSED',
-        message: `${label}: ${problem}. The file was deleted and nothing was kept for it.`,
-        retry: manualSecretStep(again, { remaining: this.#remaining(step.exchanges) }),
-        next:
-          'Tell the user in one sentence why it was refused. Then open retry.request once more and submit ' +
-          'it; if they cancel that card, call retry.ifCancelled.',
-      };
+    if ([...fields.values()].includes(value)) {
+      return this.#refuseField(step, 'the value repeats another field of this exchange');
     }
     fields.set(field, value);
     this.#partial.set(exchange, fields);
@@ -428,7 +458,7 @@ export class CredentialSession {
     }
     let wiped = false;
     try {
-      consumeSecretFile(file, { delivery: { notBefore: retired.step.issuedAt } }).fill(0);
+      this.#consume(file, { delivery: { notBefore: retired.step.issuedAt } }).fill(0);
       wiped = true;
     } catch {
       // Not a delivery for this step: leave it alone.
