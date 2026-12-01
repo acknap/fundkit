@@ -614,17 +614,18 @@ export function createTopupTools({
   }
 
   /**
-   * Every journal record other than this plan's, inspected, when all of them are intact; throws
-   * JOURNAL_DAMAGED naming every damaged one otherwise (decision 13).
+   * Every journal record other than this plan's, inspected, when every listed record is intact;
+   * throws JOURNAL_DAMAGED naming every damaged one otherwise (decision 13). This plan's own entry
+   * is inspected for damage like every other (H1, repair round 9: a read failure of its file during
+   * the scan holds); it is left out only of the returned list, which is for nonce accounting.
    */
   async function otherRecords(plan) {
     const intact = [];
     const broken = [];
     for (const entry of journal.list()) {
-      if (entry.id === plan.planId) continue;
       const info = await inspectRecord(entry);
       if (info.trusted) {
-        intact.push(info);
+        if (entry.id !== plan.planId) intact.push(info);
       } else {
         log(`journal record ${info.file} is damaged (${info.damage}); all signing is held`);
         broken.push(info);
