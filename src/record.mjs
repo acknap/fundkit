@@ -33,6 +33,10 @@ export const PRE_SIGNING_STATES = Object.freeze(['prepared', 'refused']);
 export const TX_STATES = Object.freeze(['signed', 'broadcast', 'unknown', 'rejected']);
 
 const HASH = /^0x[0-9a-fA-F]{64}$/;
+
+/** How a damaged record's transaction hash is labelled wherever it is shown (status and inspect). */
+export const JOURNALED_HASH_SOURCE =
+  'the transaction hash as journaled in a damaged record (the record fails its integrity checks, so this hash is not verified)';
 const UNITS = /^[1-9]\d*$/;
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);

@@ -192,10 +192,17 @@ function dangling(file) {
 export class Journal {
   #dir;
   #locks;
+  #readOnly;
 
-  constructor(stateDir) {
+  /**
+   * `readOnly` (for `fundkit inspect`): no directory is created and nothing can be written or
+   * locked; a plans directory that does not exist holds no records.
+   */
+  constructor(stateDir, { readOnly = false } = {}) {
     this.#dir = path.join(stateDir, 'plans');
     this.#locks = path.join(stateDir, 'locks');
+    this.#readOnly = readOnly;
+    if (readOnly) return;
     fs.mkdirSync(this.#dir, { recursive: true, mode: 0o700 });
     fs.mkdirSync(this.#locks, { recursive: true, mode: 0o700 });
   }
@@ -212,6 +219,7 @@ export class Journal {
    */
   list() {
     const entries = [];
+    if (this.#readOnly && !fs.existsSync(this.#dir)) return entries;
     for (const name of fs.readdirSync(this.#dir).sort()) {
       const match = PLAN_FILE.exec(name);
       if (match) {
@@ -226,6 +234,10 @@ export class Journal {
   /** The plans directory (for messages that tell the owner where a record is). */
   get plansDir() {
     return this.#dir;
+  }
+
+  #writable() {
+    if (this.#readOnly) throw new Error('this journal was opened read-only');
   }
 
   #file(id) {
@@ -292,6 +304,7 @@ export class Journal {
    * that text and parse (JOURNAL_VERIFY_FAILED otherwise: the file in place may be damaged).
    */
   save(record) {
+    this.#writable();
     const file = this.#file(record.plan.planId);
     const text = `${JSON.stringify({ ...record, updatedAt: new Date().toISOString() }, null, 2)}\n`;
     const buffer = Buffer.from(text, 'utf8');
@@ -347,6 +360,7 @@ export class Journal {
    * removeStale), then acquisition is retried.
    */
   lock(id) {
+    this.#writable();
     return acquire(`${this.#file(id)}.lock`);
   }
 
@@ -355,6 +369,7 @@ export class Journal {
    * another confirm, in this or another process, holds it. Same guarantees as `lock`.
    */
   walletLock(chainId, address) {
+    this.#writable();
     if (!Number.isInteger(chainId) || typeof address !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(address)) {
       throw codedError('BAD_WALLET', 'a wallet lock needs a chain id and an address');
     }

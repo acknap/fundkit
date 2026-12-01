@@ -2,20 +2,23 @@
 // command line (never through the MCP client). For a record fundkit finds intact (src/record.mjs)
 // it prints the verified fields of its signed transaction (signer, chain, nonce, token, recipient,
 // amount, hash) and the signed bytes, so the owner can check them before resubmitting that exact
-// transaction (README, "Unblocking a held wallet"). For a damaged record it prints only the damage
-// and the hash as journaled (unverified), never the signed bytes: they must never be published.
-// It changes nothing: no lock, no write, no network.
+// transaction (README, "Unblocking a held wallet"). For a damaged record it prints what
+// `topup_status` reports (possibly sent, the plan fields that passed their checks, every failed
+// check, the hash as journaled and unverified), never the signed bytes: they must never be
+// published. It changes nothing: no lock, no write, no directory created, no network.
 
 import { getAddress } from 'viem';
 import { Journal } from './journal.mjs';
 import { isPlanId } from './plan.mjs';
-import { inspectRecord } from './record.mjs';
+import { inspectRecord, JOURNALED_HASH_SOURCE } from './record.mjs';
 
 export const INSPECT_EXIT = Object.freeze({ intact: 0, unknown: 2, damaged: 3 });
 
 const DAMAGED_NOTE =
-  'This record fails its integrity checks: nothing in it is verified. Never publish, submit or broadcast ' +
-  'anything from it; follow README.md, section "A damaged journal record halts all signing".';
+  'This record fails its integrity checks (damage, damagedFields), so the plan is possibly sent and its payment ' +
+  'status is unknown. The fields under `verified` passed their checks: they describe the payment this plan was ' +
+  'for, not proof of what was signed or executed. Nothing else in the record is trusted. Never publish, submit ' +
+  'or broadcast anything from it; follow README.md, section "A damaged journal record halts all signing".';
 
 /** {code, report} for plan `planId` in the journal under `stateDir`. */
 export async function inspectPlan(stateDir, planId) {
@@ -25,7 +28,7 @@ export async function inspectPlan(stateDir, planId) {
       report: { error: 'PLAN_UNKNOWN', message: 'that is not a fundkit plan id' },
     };
   }
-  const journal = new Journal(stateDir);
+  const journal = new Journal(stateDir, { readOnly: true });
   const entry = journal.read(planId);
   if (!entry) {
     return {
@@ -40,10 +43,16 @@ export async function inspectPlan(stateDir, planId) {
       report: {
         planId,
         intact: false,
+        possiblySent: true,
         file: `${journal.plansDir}/${info.file}`,
         damage: info.damage,
         damagedFields: info.damagedFields,
-        ...(info.recordedHash ? { recordedTxHash: info.recordedHash } : {}),
+        verified: info.verified,
+        ...(info.recordedHash
+          ? { recordedTxHash: info.recordedHash, recordedTxHashSource: JOURNALED_HASH_SOURCE }
+          : {}),
+        journalState: info.journalState,
+        ...(info.unverified ? { unverified: info.unverified } : {}),
         note: DAMAGED_NOTE,
       },
     };

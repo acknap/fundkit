@@ -30,8 +30,9 @@ USDT from one EVM hot wallet. See README.md for behaviour, secrets and tools.
 - `src/chain.mjs`: viem public client per network (reads, one broadcast, receipts), no retries.
 - `src/signer/child.mjs`: the only process that holds the hot-wallet key (from Doppler); signs only ERC-20
   `transfer` on a configured chain id and token. `src/signer/client.mjs` spawns and talks to it.
-- `src/inspect.mjs`: `fundkit inspect <planId>`, a read-only report of one record for the owner (verified fields
-  and signed bytes only for an intact record).
+- `src/inspect.mjs`: `fundkit inspect <planId>`, a read-only report of one record for the owner (opens the
+  journal with `readOnly`: creates no directory; signed bytes only for an intact record; for a damaged one the
+  same `possiblySent`, `verified`, damage and journaled hash as `topup_status`).
 - `src/plan.mjs` (plan, canonical hash, expiry), `src/record.mjs` (whether a journal record is intact; for a
   damaged one, every failed check, the fields that passed and the hash as journaled), `src/journal.mjs` (atomic, fsynced journal, a per-plan lock
   and a per-wallet-and-chain lock, both exclusive between processes), `src/card.mjs` (the elicitation card; it waits until the plan expires),

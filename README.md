@@ -252,8 +252,12 @@ used on chain. To unblock it, the owner:
      exactly `signedTransaction`, for example with `cast publish --rpc-url <the chain's RPC URL>
      <signedTransaction>` (Foundry) or a block explorer's "broadcast transaction" page. It sends the planned
      amount to the planned address with the journaled nonce and hash, so `topup_status` of that plan then
-     follows it to the credit. If `inspect` prints `"intact": false` (exit code 3), it prints no signed bytes:
-     do not take any from the file; follow **A damaged journal record halts all signing** instead.
+     follows it to the credit. If `inspect` prints `"intact": false` (exit code 3), it prints what
+     `topup_status` reports for that record (`possiblySent: true`, the plan fields that passed their checks
+     under `verified`, which describe the intended payment and are no proof of what was signed or executed,
+     `damage`, `damagedFields`, and the hash as journaled, unverified) and no signed bytes: do not take any
+     from the file; follow **A damaged journal record halts all signing** instead. `inspect` never creates
+     the state directory or anything in it.
    - **Cancel it.** In the owner's wallet app, send any transaction from the hot wallet with that nonce (for
      example 0 BNB/ETH to the wallet itself, with the nonce set by hand). The approved transfer can then never
      be mined; `topup_status` of the old plan stays `unknown` (the nonce has moved on).

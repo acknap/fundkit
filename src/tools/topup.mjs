@@ -18,7 +18,7 @@ import { hold, isHold } from '../errors.mjs';
 import { redact } from '../log.mjs';
 import { NETWORKS, explorerLink } from '../networks.mjs';
 import { buildPlan, canonicalJson, isExpired, isPlanId } from '../plan.mjs';
-import { inspectRecord } from '../record.mjs';
+import { inspectRecord, JOURNALED_HASH_SOURCE } from '../record.mjs';
 import { chooseNetwork } from '../venues/choose.mjs';
 import { LOOKUP_MARGIN_MS, sameHash } from '../venues/common.mjs';
 
@@ -320,8 +320,7 @@ export function createTopupTools({
       ...(hash
         ? {
             txHash: hash,
-            txHashSource:
-              'the transaction hash as journaled in a damaged record (the record fails its integrity checks, so this hash is not verified)',
+            txHashSource: JOURNALED_HASH_SOURCE,
             ...(network ? { explorer: explorerLink(network, hash) } : { explorers: allExplorers(hash) }),
           }
         : {}),
