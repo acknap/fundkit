@@ -142,6 +142,74 @@ for (const [exchange, f] of Object.entries(FACTORIES)) {
   });
 }
 
+// Repair round 2, B1: the address-list row's `coin` is the network address space ("ETH for all
+// EVM-like network"), as a live read-only response of 2026-12-01 showed for BSC and Arbitrum.
+test('binance: the address row with coin "ETH" (live shape of 2026-12-01) is accepted on BSC and Arbitrum', async () => {
+  const client = fakeBinanceClient();
+  const venue = createVenue('binance', client);
+  for (const network of [NETWORKS.bsc, NETWORKS.arbitrum]) {
+    const read = await venue.depositAddress(network);
+    assert.equal(read.address, DEPOSIT_ADDRESS);
+    assert.equal(read.memo, null);
+  }
+  const listed = client.calls.filter(([name]) => name === 'sapiGetCapitalDepositAddressList');
+  assert.deepEqual(
+    listed.map(([, params]) => params),
+    [
+      { coin: 'USDT', network: 'BSC' },
+      { coin: 'USDT', network: 'ARBITRUM' },
+    ],
+  );
+});
+
+for (const coin of ['BTC', 'USDT', 'BNB', 'TRX', '', undefined, null]) {
+  test(`binance: an address row with coin ${JSON.stringify(coin)} holds (only the address space ETH is accepted)`, async () => {
+    const client = fakeBinanceClient({
+      addressRows: [{ coin, address: DEPOSIT_ADDRESS, tag: '', isDefault: 1 }],
+    });
+    for (const network of [NETWORKS.bsc, NETWORKS.arbitrum]) {
+      assert.equal(await holdCode(createVenue('binance', client).depositAddress(network)), 'WRONG_COIN');
+    }
+  });
+}
+
+test('binance: a non-empty tag on the ETH address row holds', async () => {
+  for (const tag of ['777', 'memo']) {
+    const client = fakeBinanceClient({
+      addressRows: [{ coin: 'ETH', address: DEPOSIT_ADDRESS, tag, isDefault: 1 }],
+    });
+    assert.equal(
+      await holdCode(createVenue('binance', client).depositAddress(NETWORKS.bsc)),
+      'MEMO_REQUIRED',
+    );
+  }
+});
+
+test('binance: of several address rows the isDefault 1 row is used; it must match fetchDepositAddress', async () => {
+  const other = '0x00000000000000000000000000000000000000Aa';
+  const rows = (defaultAddress) => [
+    { coin: 'ETH', address: other, tag: '', isDefault: 0 },
+    { coin: 'ETH', address: defaultAddress, tag: '', isDefault: 1 },
+  ];
+  const good = fakeBinanceClient({ addressRows: rows(DEPOSIT_ADDRESS) });
+  assert.equal(
+    (await createVenue('binance', good).depositAddress(NETWORKS.arbitrum)).address,
+    DEPOSIT_ADDRESS,
+  );
+  const mismatch = fakeBinanceClient({ addressRows: rows(other) });
+  assert.equal(
+    await holdCode(createVenue('binance', mismatch).depositAddress(NETWORKS.arbitrum)),
+    'READS_DISAGREE',
+  );
+  const noDefault = fakeBinanceClient({
+    addressRows: [{ coin: 'ETH', address: DEPOSIT_ADDRESS, tag: '', isDefault: 0 }],
+  });
+  assert.equal(
+    await holdCode(createVenue('binance', noDefault).depositAddress(NETWORKS.bsc)),
+    'NETWORK_NOT_LISTED',
+  );
+});
+
 test('binance: depositDust is never taken as the minimum', async () => {
   const status = await createVenue('binance', fakeBinanceClient()).networkStatus(NETWORKS.bsc);
   assert.equal(status.minimum.known, false);

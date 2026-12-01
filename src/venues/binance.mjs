@@ -24,6 +24,14 @@ const DUST_FIELD = 'Binance networkList depositDust';
  * default: the last 90 days), pages by `offset`/`limit` (limit max 1000).
  */
 const HISTORY_MAX_DAYS = 90;
+/**
+ * The address space Binance names in the `coin` field of a deposit-address-list row, per network
+ * id. The docs (https://developers.binance.com/docs/wallet/capital/fetch-deposit-address-list-with-network)
+ * say: "coin here means network address space, ETH for all EVM-like network". A live read-only
+ * call on 2026-12-01 answered `"coin":"ETH"` for both `{coin: USDT, network: BSC}` and
+ * `{coin: USDT, network: ARBITRUM}`. Any other value holds.
+ */
+const ADDRESS_SPACE = Object.freeze({ BSC: 'ETH', ARBITRUM: 'ETH' });
 const HISTORY_PAGE = 1000;
 const HISTORY_MAX_PAGES = 20;
 
@@ -143,8 +151,13 @@ export function createBinanceVenue(client) {
         list.filter((entry) => entry?.isDefault === 1),
         'default Binance deposit address (isDefault: 1)',
       );
-      if (current.coin !== undefined && current.coin !== COIN) {
-        throw hold('WRONG_COIN', `the Binance address row is for ${current.coin}, not USDT`);
+      const space = ADDRESS_SPACE[network.ids.binance];
+      if (space === undefined || current.coin !== space) {
+        throw hold(
+          'WRONG_COIN',
+          `the Binance deposit address row names address space ${JSON.stringify(current.coin ?? null)}, ` +
+            `not ${JSON.stringify(space ?? null)} (the documented EVM address space) for ${network.label}`,
+        );
       }
       noMemo(current.tag, { venue: VENUE, field: 'tag', network });
       noMemo(gated?.info?.tag, { venue: VENUE, field: 'tag', network });

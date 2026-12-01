@@ -14,6 +14,7 @@ function failing(error) {
  * A fake Binance client. `state` fields (all optional) change its answers:
  * networks: {bsc: {depositEnable, contractAddress, sameAddress, busy, depositMin?}, arbitrum: ...}
  * address: the deposit address (both reads), addressListAddress / gatedAddress: override one read
+ * addressListCoin: the address row's `coin` (default 'ETH'); addressRows: the whole address list
  * tag: the address tag; deposits: rows for sapiGetCapitalDepositHisrec; restrictions: key check.
  */
 export function fakeBinanceClient(state = {}) {
@@ -77,13 +78,25 @@ export function fakeBinanceClient(state = {}) {
         info: { coin: code, address, tag: s.tag, url: 'https://example.invalid' },
       };
     },
+    // The row shape matches a live, read-only response of 2026-12-01 for {coin: 'USDT', network:
+    // 'BSC'} and {coin: 'USDT', network: 'ARBITRUM'} (the same address on both):
+    //   [{"coin":"ETH","address":"0x<40 hex>","tag":"","isDefault":1}]
+    // Binance documents `coin` here as the network address space, "ETH for all EVM-like network"
+    // (https://developers.binance.com/docs/wallet/capital/fetch-deposit-address-list-with-network).
+    // `addressRows` replaces the whole answer; `addressListCoin` / `addressListAddress` change the row.
     async sapiGetCapitalDepositAddressList(params) {
       calls.push(['sapiGetCapitalDepositAddressList', params]);
       failing(s.error);
+      if (!networkFor(params.network)) return [];
+      if (s.addressRows) return s.addressRows;
       return [
-        { coin: 'USDT', address: '0x00000000000000000000000000000000000000AA', tag: '', isDefault: 0 },
-        { coin: 'USDT', address: s.addressListAddress ?? s.address, tag: s.tag, isDefault: 1 },
-      ].filter(() => networkFor(params.network));
+        {
+          coin: s.addressListCoin ?? 'ETH',
+          address: s.addressListAddress ?? s.address,
+          tag: s.tag,
+          isDefault: 1,
+        },
+      ];
     },
     // Like Binance: filters by coin and txId (exact string), a [startTime, endTime] window on
     // insertTime that defaults to the last 90 days, newest first, offset/limit pages (limit 1000).
