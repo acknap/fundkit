@@ -244,6 +244,11 @@ test('status: pending before mining, credited once the exchange reports the hash
   assert.equal(credited.status, 'credited');
   assert.equal(credited.amount, '2');
   assert.equal(credited.txHash, sent.answer.txHash);
+  // The lookup filters by the hash and starts shortly before the plan was created (finding 7).
+  const lookups = w.clients.binance.calls.filter(([name]) => name === 'sapiGetCapitalDepositHisrec');
+  const created = Date.parse(answer.plan.createdAt);
+  assert.equal(lookups.at(-1)[1].txId, sent.answer.txHash);
+  assert.ok(lookups.at(-1)[1].startTime <= created && lookups.at(-1)[1].startTime >= created - 3_600_000);
 });
 
 test('network choice through topup_prepare (criterion 5)', async (t) => {

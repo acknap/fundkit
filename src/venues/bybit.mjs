@@ -4,10 +4,27 @@
 
 import { checkRecipient } from '../address.mjs';
 import { hold } from '../errors.mjs';
-import { COIN, contractMatches, minimumFrom, noMemo, nowIso, only, sameHash } from './common.mjs';
+import {
+  COIN,
+  contractMatches,
+  lookupWindow,
+  minimumFrom,
+  noMemo,
+  nowIso,
+  only,
+  sameHash,
+} from './common.mjs';
 
 const VENUE = 'Bybit';
 const MIN_FIELD = 'Bybit coin info chains[].depositMin';
+/**
+ * Deposit records (https://bybit-exchange.github.io/docs/v5/asset/deposit/deposit-record): filters
+ * `txID`, `startTime`/`endTime` ("endTime - startTime should be less than 30 days"; default: the
+ * last 30 days), pages of `limit` [1, 50] chained by `cursor` = `nextPageCursor`.
+ */
+const RECORDS_MAX_DAYS = 30;
+const RECORDS_PAGE = 50;
+const RECORDS_MAX_PAGES = 40;
 
 /**
  * Deposit record `status` values (depositStatus), from the official docs:
@@ -144,9 +161,27 @@ export function createBybitVenue(client) {
       };
     },
 
-    async findDeposit(network, txHash) {
-      const result = ok(await client.privateGetV5AssetDepositQueryRecord({ coin: COIN }), 'deposit records');
-      const row = (result.rows ?? []).find((entry) => sameHash(entry?.txID, txHash));
+    /**
+     * The deposit record with this transaction hash, classified; null when none is listed yet.
+     * `since` (ms): the earliest time the deposit can have been made. The query filters by `txID`
+     * first; when that finds nothing, the window is paged through and matched here.
+     */
+    async findDeposit(network, txHash, { since } = {}) {
+      const window = lookupWindow(since, RECORDS_MAX_DAYS);
+      const page = async (params) =>
+        ok(
+          await client.privateGetV5AssetDepositQueryRecord({ coin: COIN, ...window, ...params }),
+          'deposit records',
+        );
+      const match = (result) => (result.rows ?? []).find((entry) => sameHash(entry?.txID, txHash));
+      let row = match(await page({ txID: txHash }));
+      let cursor;
+      for (let n = 0; !row && n < RECORDS_MAX_PAGES; n += 1) {
+        const result = await page({ limit: RECORDS_PAGE, ...(cursor ? { cursor } : {}) });
+        row = match(result);
+        cursor = result.nextPageCursor;
+        if (!cursor) break;
+      }
       if (!row) return null;
       const { status, text, raw } = bybitDepositStatus(row);
       return { status, amount: String(row.amount), network: row.chain, exchangeStatus: { raw, text } };

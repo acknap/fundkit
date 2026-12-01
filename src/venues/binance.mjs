@@ -3,10 +3,27 @@
 
 import { checkRecipient } from '../address.mjs';
 import { hold } from '../errors.mjs';
-import { COIN, contractMatches, minimumFrom, noMemo, nowIso, only, sameHash } from './common.mjs';
+import {
+  COIN,
+  contractMatches,
+  lookupWindow,
+  minimumFrom,
+  noMemo,
+  nowIso,
+  only,
+  sameHash,
+} from './common.mjs';
 
 const VENUE = 'Binance';
 const MIN_FIELD = 'Binance networkList depositMin';
+/**
+ * Deposit history (https://developers.binance.com/docs/wallet/capital/deposite-history): filters
+ * `txId`, `startTime`/`endTime` ("time between startTime and endTime must be less than 90 days";
+ * default: the last 90 days), pages by `offset`/`limit` (limit max 1000).
+ */
+const HISTORY_MAX_DAYS = 90;
+const HISTORY_PAGE = 1000;
+const HISTORY_MAX_PAGES = 20;
 
 /**
  * Deposit history `status` values, from the official docs:
@@ -125,11 +142,26 @@ export function createBinanceVenue(client) {
       };
     },
 
-    /** The deposit record with this transaction hash, classified; null when none is listed yet. */
-    async findDeposit(network, txHash) {
-      const rows = await client.sapiGetCapitalDepositHisrec({ coin: COIN });
-      if (!Array.isArray(rows)) throw hold('BAD_RESPONSE', 'the Binance deposit history is not a list');
-      const row = rows.find((entry) => sameHash(entry?.txId, txHash));
+    /**
+     * The deposit record with this transaction hash, classified; null when none is listed yet.
+     * `since` (ms): the earliest time the deposit can have been made (the plan's creation, minus
+     * a margin). The query filters by `txId` first; when that finds nothing (the exchange may
+     * write the hash differently), the window is paged through and matched here.
+     */
+    async findDeposit(network, txHash, { since } = {}) {
+      const window = lookupWindow(since, HISTORY_MAX_DAYS);
+      const page = async (params) => {
+        const rows = await client.sapiGetCapitalDepositHisrec({ coin: COIN, ...window, ...params });
+        if (!Array.isArray(rows)) throw hold('BAD_RESPONSE', 'the Binance deposit history is not a list');
+        return rows;
+      };
+      let row = (await page({ txId: txHash })).find((entry) => sameHash(entry?.txId, txHash));
+      for (let offset = 0, n = 0; !row && n < HISTORY_MAX_PAGES; n += 1) {
+        const rows = await page({ offset, limit: HISTORY_PAGE });
+        row = rows.find((entry) => sameHash(entry?.txId, txHash));
+        if (rows.length < HISTORY_PAGE) break;
+        offset += rows.length;
+      }
       if (!row) return null;
       const { status, text, raw } = binanceDepositStatus(row);
       return { status, amount: String(row.amount), network: row.network, exchangeStatus: { raw, text } };

@@ -4,6 +4,7 @@
 import { NETWORKS } from '../src/networks.mjs';
 
 export const DEPOSIT_ADDRESS = '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed';
+const DAY = 24 * 60 * 60_000;
 
 function failing(error) {
   if (error) throw Object.assign(new Error(error.message ?? 'fake exchange error'), error);
@@ -84,16 +85,39 @@ export function fakeBinanceClient(state = {}) {
         { coin: 'USDT', address: s.addressListAddress ?? s.address, tag: s.tag, isDefault: 1 },
       ].filter(() => networkFor(params.network));
     },
-    async sapiGetCapitalDepositHisrec(params) {
+    // Like Binance: filters by coin and txId (exact string), a [startTime, endTime] window on
+    // insertTime that defaults to the last 90 days, newest first, offset/limit pages (limit 1000).
+    async sapiGetCapitalDepositHisrec(params = {}) {
       calls.push(['sapiGetCapitalDepositHisrec', params]);
       failing(s.error);
-      return s.deposits;
+      const now = s.now ?? Date.now();
+      const end = params.endTime ?? now;
+      const start = params.startTime ?? end - 90 * DAY;
+      const both = params.startTime !== undefined && params.endTime !== undefined;
+      if (both && end - start >= 90 * DAY) {
+        throw new Error('binance {"code":-1127,"msg":"More than 90 days."}');
+      }
+      const limit = Math.min(params.limit ?? 1000, 1000);
+      const offset = params.offset ?? 0;
+      return s.deposits
+        .filter((entry) => params.coin === undefined || entry.coin === params.coin)
+        .filter((entry) => params.txId === undefined || entry.txId === params.txId)
+        .filter((entry) => (entry.insertTime ?? now) >= start && (entry.insertTime ?? now) <= end)
+        .sort((a, b) => (b.insertTime ?? now) - (a.insertTime ?? now))
+        .slice(offset, offset + limit);
     },
   };
 }
 
 /** A Binance deposit history row. */
-export function binanceDeposit({ txId, amount = '2', status = 1, network = 'BSC', travelRuleStatus = 0 }) {
+export function binanceDeposit({
+  txId,
+  amount = '2',
+  status = 1,
+  network = 'BSC',
+  travelRuleStatus = 0,
+  insertTime = Date.now(),
+}) {
   return {
     id: '769800519366885376',
     amount,
@@ -103,7 +127,7 @@ export function binanceDeposit({ txId, amount = '2', status = 1, network = 'BSC'
     address: DEPOSIT_ADDRESS,
     addressTag: '',
     txId,
-    insertTime: 1_700_000_000_000,
+    insertTime,
     transferType: 0,
     confirmTimes: '12/12',
     unlockConfirm: 0,
@@ -193,16 +217,43 @@ export function fakeBybitClient(state = {}) {
         result: { coin: 'USDT', chains: network ? [addressRow(network, s.rawAddress ?? s.address)] : [] },
       };
     },
-    async privateGetV5AssetDepositQueryRecord(params) {
+    // Like Bybit: filters by coin and txID (exact string), a [startTime, endTime] window on
+    // successAt that defaults to the last 30 days (endTime - startTime < 30 days), pages of
+    // `limit` (default and maximum 50) chained by nextPageCursor.
+    async privateGetV5AssetDepositQueryRecord(params = {}) {
       calls.push(['privateGetV5AssetDepositQueryRecord', params]);
       failing(s.error);
-      return { retCode: 0, retMsg: 'success', result: { rows: s.deposits, nextPageCursor: '' } };
+      const now = s.now ?? Date.now();
+      const end = params.endTime ?? now;
+      const start = params.startTime ?? end - 30 * DAY;
+      if (params.startTime !== undefined && params.endTime !== undefined && end - start >= 30 * DAY) {
+        return { retCode: 10001, retMsg: 'endTime - startTime should be less than 30 days', result: {} };
+      }
+      const limit = Math.min(params.limit ?? 50, 50);
+      const offset = params.cursor ? Number(params.cursor) : 0;
+      const time = (row) => Number(row.successAt ?? now);
+      const rows = s.deposits
+        .filter((row) => params.coin === undefined || row.coin === params.coin)
+        .filter((row) => params.txID === undefined || row.txID === params.txID)
+        .filter((row) => time(row) >= start && time(row) <= end)
+        .sort((a, b) => time(b) - time(a));
+      const page = rows.slice(offset, offset + limit);
+      const next = offset + limit < rows.length ? String(offset + limit) : '';
+      return { retCode: 0, retMsg: 'success', result: { rows: page, nextPageCursor: next } };
     },
   };
 }
 
 /** A Bybit deposit record row. */
-export function bybitDeposit({ txID, amount = '2', status = 3, chain = 'BSC' }) {
+export function bybitDeposit({
+  txID,
+  amount = '2',
+  status = 3,
+  chain = 'BSC',
+  depositType = '0',
+  travelRuleStatus,
+  successAt = Date.now(),
+}) {
   return {
     coin: 'USDT',
     chain,
@@ -212,11 +263,12 @@ export function bybitDeposit({ txID, amount = '2', status = 3, chain = 'BSC' }) 
     toAddress: DEPOSIT_ADDRESS,
     tag: '',
     depositFee: '',
-    successAt: '1700000000000',
+    successAt: String(successAt),
     confirmations: '20',
     txIndex: '0',
     blockHash: '0xabc',
     batchReleaseLimit: '-1',
-    depositType: '0',
+    depositType,
+    ...(travelRuleStatus === undefined ? {} : { travelRuleStatus }),
   };
 }

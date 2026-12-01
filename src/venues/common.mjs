@@ -60,6 +60,21 @@ export function sameHash(a, b) {
   return left.length > 0 && left === bareHash(b);
 }
 
+const DAY_MS = 24 * 60 * 60_000;
+/** How far before the plan's creation a deposit lookup starts (clock skew between us and the exchange). */
+export const LOOKUP_MARGIN_MS = 10 * 60_000;
+
+/**
+ * The time window of a deposit-history query: from `since` (ms) to `since` plus just under the
+ * API's maximum interval, never past now. Without `since`, no window (the API default applies).
+ */
+export function lookupWindow(since, maxDays, now = Date.now()) {
+  if (!Number.isFinite(since)) return {};
+  const startTime = Math.max(0, Math.floor(since));
+  const endTime = Math.max(startTime, Math.min(startTime + maxDays * DAY_MS - 60_000, now));
+  return { startTime, endTime };
+}
+
 export function nowIso() {
   return new Date().toISOString();
 }

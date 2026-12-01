@@ -214,6 +214,61 @@ for (const exchange of ['binance', 'bybit']) {
   });
 }
 
+// Review finding 7: the lookup uses the hash filter and a window from the plan's creation time,
+// and pages through the history when the filter finds nothing.
+const DAY = 24 * 60 * 60_000;
+const LOOKUP = {
+  binance: {
+    fake: fakeBinanceClient,
+    row: (txId, time) => binanceDeposit({ txId, insertTime: time, status: 1 }),
+    method: 'sapiGetCapitalDepositHisrec',
+    hashParam: 'txId',
+    defaultWindowDays: 90,
+    pageSize: 1000,
+  },
+  bybit: {
+    fake: fakeBybitClient,
+    row: (txID, time) => bybitDeposit({ txID, successAt: time, status: 3 }),
+    method: 'privateGetV5AssetDepositQueryRecord',
+    hashParam: 'txID',
+    defaultWindowDays: 30,
+    pageSize: 50,
+  },
+};
+
+for (const [exchange, l] of Object.entries(LOOKUP)) {
+  test(`${exchange}: deposit lookup finds a record beyond the first page (hash stored without 0x)`, async () => {
+    const now = Date.now();
+    const since = now - 2 * 60 * 60_000;
+    const others = Array.from({ length: l.pageSize * 2 + 7 }, (_, i) =>
+      l.row(`0x${i.toString(16).padStart(64, '0')}`, now - i * 1000),
+    );
+    // The exchange lists our deposit without 0x, older than every other row (last page).
+    const client = l.fake({ deposits: [...others, l.row(HASH.slice(2), since + 60_000)] });
+    const found = await createVenue(exchange, client).findDeposit(NETWORKS.bsc, HASH, { since });
+    assert.ok(found, 'the record on the last page is found');
+    assert.equal(found.status, 'credited');
+    const calls = client.calls.filter(([name]) => name === l.method).map(([, params]) => params);
+    assert.equal(calls[0][l.hashParam], HASH, 'the first query filters by the transaction hash');
+    for (const params of calls) assert.equal(params.startTime, since);
+    assert.ok(calls.length >= 3, `paged: ${calls.length} queries`);
+  });
+
+  test(`${exchange}: deposit lookup finds a record older than the default window`, async () => {
+    const now = Date.now();
+    const since = now - (l.defaultWindowDays + 10) * DAY;
+    const client = l.fake({ deposits: [l.row(HASH, since + 10 * 60_000)] });
+    const venue = createVenue(exchange, client);
+    const found = await venue.findDeposit(NETWORKS.bsc, HASH, { since });
+    assert.ok(found, 'found with startTime from the plan');
+    assert.equal(found.status, 'credited');
+    const [params] = client.calls.filter(([name]) => name === l.method).map(([, p]) => p);
+    assert.equal(params[l.hashParam], HASH);
+    assert.equal(params.startTime, since);
+    assert.ok(params.endTime - params.startTime < l.defaultWindowDays * DAY, 'within the API maximum window');
+  });
+}
+
 // Criterion 5: network choice.
 for (const exchange of ['binance', 'bybit']) {
   const f = FACTORIES[exchange];

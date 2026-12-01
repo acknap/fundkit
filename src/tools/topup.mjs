@@ -17,6 +17,7 @@ import { redact } from '../log.mjs';
 import { NETWORKS, explorerLink } from '../networks.mjs';
 import { buildPlan, isExpired, isPlanId, planHash } from '../plan.mjs';
 import { chooseNetwork } from '../venues/choose.mjs';
+import { LOOKUP_MARGIN_MS } from '../venues/common.mjs';
 
 const NOTHING_SENT = 'Nothing was sent.';
 const DECIMAL_SCALE = 36;
@@ -476,7 +477,9 @@ export function createTopupTools({ server, credentials, journal, makeVenue, make
       });
       if (needed) return needed;
       const deposit = await fromExchange(plan.exchangeLabel, 'read its deposit records', () =>
-        venue.findDeposit(network, record.tx.hash),
+        venue.findDeposit(network, record.tx.hash, {
+          since: Date.parse(plan.createdAt) - LOOKUP_MARGIN_MS,
+        }),
       );
       if (!deposit) {
         return {
