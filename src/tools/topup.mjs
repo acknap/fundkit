@@ -189,6 +189,9 @@ export function createTopupTools({
         balance: formatUnits(balance, network.decimals),
         minimum: networkStatus.minimum,
         dust,
+        tokenContractNote: networkStatus.contractUnconfirmed
+          ? `Token contract not confirmed by ${label}.`
+          : null,
         now: now(),
       });
       journal.save({ version: 1, state: 'prepared', plan });

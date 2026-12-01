@@ -2,9 +2,14 @@
 
 import { createBinanceVenue } from './binance.mjs';
 import { createBybitVenue } from './bybit.mjs';
+import { createGateVenue } from './gate.mjs';
 import { trackWireTypes } from './wire.mjs';
 
-const FACTORIES = Object.freeze({ binance: createBinanceVenue, bybit: createBybitVenue });
+const FACTORIES = Object.freeze({
+  binance: createBinanceVenue,
+  bybit: createBybitVenue,
+  gate: createGateVenue,
+});
 
 export function createVenue(exchange, client) {
   const factory = FACTORIES[exchange];

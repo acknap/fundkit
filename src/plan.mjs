@@ -61,6 +61,7 @@ export function buildPlan({
   balance,
   minimum,
   dust = null,
+  tokenContractNote = null,
   now,
 }) {
   const plan = {
@@ -80,6 +81,9 @@ export function buildPlan({
     hotWalletBalanceNetwork: network.key,
     depositMinimum: planMinimum(minimum),
     depositDust: planDust(dust),
+    // Slice 2, decision 5: only for an exchange that publishes no USDT contract for the network
+    // (absent otherwise, so Binance and Bybit plans are unchanged).
+    ...(tokenContractNote ? { tokenContractNote } : {}),
   };
   plan.hash = planHash(plan);
   return plan;

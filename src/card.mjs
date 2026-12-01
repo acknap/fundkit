@@ -21,6 +21,7 @@ export function cardText(plan) {
     `To: your ${plan.exchangeLabel} account (${plan.exchange})`,
     `Network: ${plan.network.label}, chain id ${plan.network.chainId}`,
     `Token: ${plan.token.symbol} contract ${plan.token.contract} (${plan.token.decimals} decimals)`,
+    ...(plan.tokenContractNote ? [plan.tokenContractNote] : []),
     `Deposit address: ${plan.depositAddress.address}`,
     `  read from: ${plan.depositAddress.source}`,
     `  read at (UTC): ${plan.depositAddress.readAt}`,

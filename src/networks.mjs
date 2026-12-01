@@ -4,6 +4,12 @@
 // (node_modules/ccxt/js/src/binance.js and bybit.js, `options.networks`):
 // Binance BEP20 -> 'BSC', ARBITRUM -> 'ARBITRUM'; Bybit BEP20 -> 'BSC', ARBITRUM -> 'ARBI'.
 // `ccxtCode` is ccxt's unified network code, used with ccxt's unified deposit-address calls.
+//
+// Slice 2 ids, each checked against the exchange's own docs (sources in src/venues/<exchange>.mjs):
+// OKX `chain` "USDT-Arbitrum One" (OKX lists no USDT on BSC: null); Gate `chain` BSC / ARBEVM;
+// Bitget Classic `chain` BEP20 / ArbitrumOne; KuCoin Classic `chainId` bsc / arbitrum; MEXC
+// `netWork` BSC / ARB (rows are matched through the currency-config row); WhiteBIT network
+// BEP20 / ARBITRUM.
 
 export const NETWORKS = Object.freeze({
   bsc: Object.freeze({
@@ -14,7 +20,16 @@ export const NETWORKS = Object.freeze({
     decimals: 18,
     nativeSymbol: 'BNB',
     explorer: 'https://bscscan.com/tx/',
-    ids: Object.freeze({ binance: 'BSC', bybit: 'BSC' }),
+    ids: Object.freeze({
+      binance: 'BSC',
+      bybit: 'BSC',
+      okx: null,
+      gate: 'BSC',
+      bitget: 'BEP20',
+      kucoin: 'bsc',
+      mexc: 'BSC',
+      whitebit: 'BEP20',
+    }),
     ccxtCode: 'BEP20',
     defaultRpc: 'https://bsc-dataseed.bnbchain.org',
     rpcEnv: 'FUNDKIT_RPC_BSC',
@@ -36,7 +51,16 @@ export const NETWORKS = Object.freeze({
     decimals: 6,
     nativeSymbol: 'ETH',
     explorer: 'https://arbiscan.io/tx/',
-    ids: Object.freeze({ binance: 'ARBITRUM', bybit: 'ARBI' }),
+    ids: Object.freeze({
+      binance: 'ARBITRUM',
+      bybit: 'ARBI',
+      okx: 'USDT-Arbitrum One',
+      gate: 'ARBEVM',
+      bitget: 'ArbitrumOne',
+      kucoin: 'arbitrum',
+      mexc: 'ARB',
+      whitebit: 'ARBITRUM',
+    }),
     ccxtCode: 'ARBITRUM',
     defaultRpc: 'https://arb1.arbitrum.io/rpc',
     rpcEnv: 'FUNDKIT_RPC_ARBITRUM',
