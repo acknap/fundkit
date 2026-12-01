@@ -238,7 +238,7 @@ test('bitget: keyCheck names the read permission', async () => {
 // Repair round 1, item 6: the echoed `chain` is compared with the requested id case-insensitively;
 // an empty or missing echo still holds WRONG_CHAIN.
 test('bitget: the address chain echo is compared case-insensitively; empty or missing is WRONG_CHAIN', async () => {
-  for (const [chain, network, expected] of [
+  for (const [echo, network, expected] of [
     ['bep20', bsc, ADDRESS],
     ['Bep20', bsc, ADDRESS],
     ['arbitrumone', arbitrum, ADDRESS],
@@ -247,9 +247,9 @@ test('bitget: the address chain echo is compared case-insensitively; empty or mi
     [null, bsc, 'WRONG_CHAIN'],
     ['bsc', bsc, 'WRONG_CHAIN'],
   ]) {
-    const address = { coin: 'USDT', address: ADDRESS, chain, tag: '' };
+    const address = { coin: 'USDT', address: ADDRESS, chain: echo, tag: '' };
     const { venue } = await wiredVenue('bitget', bitget({ address }));
     const got = await outcome(venue.depositAddress(network));
-    assert.equal(got.value?.address ?? got.error?.code, expected, JSON.stringify(chain));
+    assert.equal(got.value?.address ?? got.error?.code, expected, JSON.stringify(echo));
   }
 });
