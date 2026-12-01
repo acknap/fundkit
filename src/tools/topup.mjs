@@ -578,9 +578,9 @@ export function createTopupTools({ server, credentials, journal, makeVenue, make
     };
     try {
       // Every journaled transaction (sent, unknown, signed, or a legacy 'rejected') is looked up on
-      // chain by its hash. Only a receipt that shows a revert is `failed`. A missing receipt proves
-      // nothing (a load-balanced or pruned node may lack it even for a mined transaction), so then
-      // the exchange is asked too, and without its record the answer is `pending` or `unknown`.
+      // chain by its hash first. Only a receipt that shows a revert is `failed`. A missing receipt
+      // proves nothing (a load-balanced or pruned node may lack it even for a mined transaction), so
+      // then the exchange is asked too, and without its record the answer is `pending` or `unknown`.
       const chain = makeChain(network);
       const receipt = await chain.receipt(record.tx.hash);
       // viem maps the receipt's status 0x1 to 'success' and 0x0 to 'reverted'; a missing status is
@@ -594,20 +594,29 @@ export function createTopupTools({ server, credentials, journal, makeVenue, make
           reason: 'the transaction reverted on-chain; no USDT moved',
         };
       }
+      const success = receipt?.status === 'success';
+      let onChain;
+      if (receipt) {
+        onChain = { mined: true, receiptVisible: true, success: success ? true : null, blockNumber };
+      } else {
+        // `mined: false` means only that this RPC node shows no receipt.
+        const txNonce = parseTransaction(record.tx.raw).nonce;
+        const seenByNode = Boolean(await chain.transaction(record.tx.hash));
+        onChain = { mined: false, receiptVisible: false, seenByNode, nonce: txNonce };
+      }
       const { venue, needed } = await venueFor(plan.exchange, {
         tool: 'topup_status',
         arguments: { planId },
       });
-      if (needed) return needed;
+      if (needed) return awaitingCredit(needed, { record, base, onChain });
       const deposit = await fromExchange(plan.exchangeLabel, 'read its deposit records', () =>
         venue.findDeposit(network, record.tx.hash, {
           since: Date.parse(plan.createdAt) - LOOKUP_MARGIN_MS,
         }),
       );
       if (receipt) {
-        const success = receipt.status === 'success';
-        const onChain = { mined: true, receiptVisible: true, success: success ? true : null, blockNumber };
-        if (!deposit && success) {
+        if (deposit) return { ...depositAnswer(deposit), ...base, onChain };
+        if (success) {
           return {
             status: 'pending',
             ...base,
@@ -615,24 +624,17 @@ export function createTopupTools({ server, credentials, journal, makeVenue, make
             exchange: `${plan.exchangeLabel} lists no deposit with this transaction hash yet`,
           };
         }
-        if (!deposit) {
-          return {
-            status: 'unknown',
-            ...base,
-            onChain,
-            message:
-              `this RPC node returned a receipt for the transaction (block ${blockNumber ?? 'not given'}) ` +
-              'without a recognisable status, so fundkit cannot tell from it whether the transfer succeeded; ' +
-              `${plan.exchangeLabel} lists no deposit with this hash yet. Check the explorer link; fundkit ` +
-              'never sends it again.',
-          };
-        }
-        return { ...depositAnswer(deposit), ...base, onChain };
+        return {
+          status: 'unknown',
+          ...base,
+          onChain,
+          message:
+            `this RPC node returned a receipt for the transaction (block ${blockNumber ?? 'not given'}) ` +
+            'without a recognisable status, so fundkit cannot tell from it whether the transfer succeeded; ' +
+            `${plan.exchangeLabel} lists no deposit with this hash yet. Check the explorer link; fundkit ` +
+            'never sends it again.',
+        };
       }
-      const txNonce = parseTransaction(record.tx.raw).nonce;
-      const seenByNode = Boolean(await chain.transaction(record.tx.hash));
-      // `mined: false` means only that this RPC node shows no receipt.
-      const onChain = { mined: false, receiptVisible: false, seenByNode, nonce: txNonce };
       if (deposit) {
         // The exchange lists this hash, so the transaction is on chain whatever this node shows.
         return {
@@ -642,7 +644,7 @@ export function createTopupTools({ server, credentials, journal, makeVenue, make
           note: `this RPC node shows no receipt for the transaction, but ${plan.exchangeLabel} lists it`,
         };
       }
-      if (seenByNode) {
+      if (onChain.seenByNode) {
         return {
           status: 'pending',
           ...base,
@@ -650,6 +652,7 @@ export function createTopupTools({ server, credentials, journal, makeVenue, make
           exchange: 'the transaction is not mined yet, so the exchange cannot list it',
         };
       }
+      const txNonce = onChain.nonce;
       const usedNonces = await chain.confirmedNonce(plan.hotWallet);
       return {
         status: 'unknown',
@@ -675,6 +678,39 @@ export function createTopupTools({ server, credentials, journal, makeVenue, make
         ...base,
       };
     }
+  }
+
+  /**
+   * topup_status of a journaled transaction when the exchange has no credentials in this session:
+   * what the chain shows, with the hash and explorer link, and the credential request for the one
+   * part still unverified, the exchange credit. Never "nothing sent": the transaction is journaled.
+   */
+  function awaitingCredit(needed, { record, base, onChain }) {
+    const label = record.plan.exchangeLabel;
+    let seen;
+    if (onChain.receiptVisible && onChain.success) {
+      seen = `mined in block ${onChain.blockNumber}, receipt status success`;
+    } else if (onChain.receiptVisible) {
+      seen = `this RPC node returned a receipt (block ${onChain.blockNumber ?? 'not given'}) without a recognisable status`;
+    } else if (onChain.seenByNode) {
+      seen = "in the node's pool, not mined yet";
+    } else {
+      seen = 'this RPC node shows no receipt and no transaction for this hash yet';
+    }
+    return {
+      ...needed,
+      ...base,
+      onChain,
+      message:
+        `The transfer's transaction ${record.tx.hash} is journaled (${record.state}); on chain: ${seen}. ` +
+        `The ${label} credit is not verified yet: ${needed.message}.`,
+      awaiting: `the ${label} deposit record for this hash (the exchange credit); reading it needs ${label} API credentials in this session`,
+      next:
+        'Tell the owner the transaction hash, the explorer link and what the chain shows, and that the exchange ' +
+        'credit is not verified yet. Then show choiceStep (one question, two options, Doppler Service Token ' +
+        'first); only the option the operator selects runs. Once connected, call resume.tool with ' +
+        'resume.arguments to finish this status check. fundkit never sends this transaction again.',
+    };
   }
 
   /** The exchange's deposit record as a status answer. */

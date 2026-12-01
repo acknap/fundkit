@@ -831,3 +831,52 @@ test('corrupt journal while the card is open (post-card re-read): the record hol
   assert.equal(counter.signs, 0, 'nothing signed');
   assert.equal(await w.hotTxCount(), 0);
 });
+
+// Review round 3, D3: a fresh session without exchange credentials still reports a journaled
+// transfer: the hash, the explorer link and the receipt it observed, with the credential request
+// for the exchange credit (the part awaiting verification); never "Nothing was read or sent". On
+// 7fdef90 it answered only CREDENTIALS_NEEDED ("Nothing was read or sent"), without the hash.
+test('status in a fresh session without exchange credentials: hash, explorer and receipt with the credential request; resume finishes it', async (t) => {
+  const w = await world(t);
+  const first = await w.open();
+  const { answer } = await prepare(first, { exchange: 'bybit', amount: '2' });
+  const { planId } = answer.plan;
+  const sent = await confirm(first, planId);
+  assert.equal(sent.answer.status, 'sent', JSON.stringify(sent.answer));
+  const { txHash } = sent.answer;
+  await first.close();
+
+  const fresh = await w.open({ withDoppler: false });
+  const needed = body(await fresh.call('topup_status', { planId }));
+  assert.equal(needed.error, 'CREDENTIALS_NEEDED', JSON.stringify(needed));
+  assert.equal(needed.txHash, txHash);
+  assert.equal(needed.explorer, `https://bscscan.com/tx/${txHash}`);
+  assert.equal(needed.onChain.mined, true);
+  assert.equal(needed.onChain.receiptVisible, true);
+  assert.equal(needed.onChain.success, true);
+  assert.match(needed.onChain.blockNumber, /^\d+$/);
+  assert.match(needed.awaiting, /Bybit/);
+  assert.match(needed.awaiting, /credit/);
+  assert.doesNotMatch(JSON.stringify(needed), /nothing was read or sent|nothing was sent|not sent/i);
+  assert.notEqual(needed.nothingSent, true);
+  assert.deepEqual(needed.resume, { tool: 'topup_status', arguments: { planId } });
+  assert.equal(needed.choiceStep.options[0].id, 'doppler');
+
+  // The owner picks manual entry; the ready answer resumes the same plan's status.
+  const manual = needed.choiceStep.options.find((option) => option.id === 'manual').then;
+  let reply = body(await fresh.call(manual.tool, manual.arguments));
+  for (const value of [FAKE_KEYS.BYBIT_APIKEY, FAKE_KEYS.BYBIT_SECRET]) {
+    const file = deliverSecret(privateDir(), value);
+    reply = body(await fresh.call('fundkit_secret_submit', { stepId: reply.secretStep.stepId, file }));
+  }
+  assert.equal(reply.status, 'ready', JSON.stringify(reply));
+  assert.deepEqual(reply.resume, { tool: 'topup_status', arguments: { planId } });
+  const pending = body(await fresh.call(reply.resume.tool, reply.resume.arguments));
+  assert.equal(pending.status, 'pending', JSON.stringify(pending));
+  assert.equal(pending.txHash, txHash);
+  w.clients.bybit.state.deposits = [bybitDeposit({ txID: txHash, status: 3 })];
+  const credited = body(await fresh.call(reply.resume.tool, reply.resume.arguments));
+  assert.equal(credited.status, 'credited', JSON.stringify(credited));
+  assert.equal(credited.txHash, txHash);
+  assert.equal(await w.hotTxCount(), 1);
+});
