@@ -71,7 +71,13 @@ test("step 2: the transfer went out only on a successful transaction with the pl
     check,
     /went out only if the explorer shows the transaction succeeded \(status success, not reverted\) and a USDT `Transfer` event from the hot wallet to the plan's deposit address for the plan's amount/,
   );
-  assert.match(check, /Whether the exchange credited it is checked separately[^.]*`topup_status`/);
+  // Repair round 12: `topup_status` answers a damaged plan with PLAN_CORRUPT at once, so it cannot
+  // confirm the credit; the exchange's deposit history does. On a82c99d step 2 pointed to topup_status.
+  assert.doesNotMatch(check, /reconciles it with `topup_status`/);
+  assert.match(
+    check,
+    /Whether the exchange credited it is checked separately[^.]*exchange's deposit history \(its website, or its deposit list\)/,
+  );
   assert.match(check, /A reverted transaction moved no USDT for that nonce/);
 });
 

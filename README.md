@@ -309,8 +309,8 @@ damaged record. The owner:
    by itself, since a reverted transaction is mined too. The transfer went out only if the explorer shows the
    transaction succeeded (status success, not reverted) and a USDT `Transfer` event from the hot wallet to the
    plan's deposit address for the plan's amount. Whether the exchange credited it is checked separately: the
-   owner reconciles it with `topup_status` or on the exchange's web page (its deposit history, looked up by the
-   hash), and keeps the hash. A reverted transaction moved no USDT for that nonce. If the explorer shows nothing, the payment may
+   owner reconciles it in the exchange's deposit history (its website, or its deposit list), looked up by the
+   hash, since `topup_status` answers a damaged plan with `PLAN_CORRUPT` at once, and keeps the hash. A reverted transaction moved no USDT for that nonce. If the explorer shows nothing, the payment may
    still be mined later (a signed transaction that no node shows now can be passed on by any node or
    relay that received it while its nonce is unused) or never. Nothing in a damaged record is verified, so the
    owner never publishes anything from it (its signed bytes may not be the approved transfer).
