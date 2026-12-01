@@ -412,8 +412,36 @@ export function createTopupTools({
   async function finalRefusal(record, code, message) {
     const current = await stillPrepared(record.plan);
     if (current.answer) return current.answer;
-    journal.save({ ...current.record, state: 'refused', refusal: { code, message } });
+    // A refused plan is never signed, so it keeps no nonce reservation (repair round 12).
+    journal.save({ ...withoutReservation(current.record), state: 'refused', refusal: { code, message } });
     return { error: code, hold: true, message, nothingSent: true, planId: record.plan.planId };
+  }
+
+  /** `record` without its `nonceReservation`. */
+  function withoutReservation(record) {
+    const copy = { ...record };
+    delete copy.nonceReservation;
+    return copy;
+  }
+
+  /**
+   * Repair round 12: clear the nonce reservation this confirm journaled for `plan` when it ends
+   * without a journaled signed transaction (the signer refused or failed, a check held, the signed
+   * transaction's save failed), so that no intact record keeps a nonce another plan may reserve
+   * next (decision 13). Only this plan's intact `prepared` record still holding exactly
+   * `reservation` is rewritten; anything else is left as it is. Runs under the plan and wallet
+   * locks. A failure is logged; the next nonce selection on this wallet and chain clears it then.
+   */
+  async function releaseReservation(plan, reservation) {
+    try {
+      const current = await loadPlan(plan.planId);
+      if (current.error || current.record.plan.hash !== plan.hash) return;
+      if (current.record.state !== 'prepared') return;
+      if (canonicalJson(current.record.nonceReservation ?? null) !== canonicalJson(reservation)) return;
+      journal.save(withoutReservation(current.record));
+    } catch (error) {
+      log(`plan ${plan.planId}: its unused nonce reservation could not be cleared (${errorText(error)})`);
+    }
   }
 
   /** `signal`: the MCP request's abort signal (the client cancelled the call or it timed out). */
@@ -604,13 +632,16 @@ export function createTopupTools({
    * Otherwise returns {next, others, damagedHashes}: the lowest nonce above all of theirs (or null),
    * and, for the duplicate check, the list and the transaction hashes damaged records name.
    */
-  async function walletNonces(plan, network, chain) {
+  async function walletNonces(plan, network, chain, { reclaim = false } = {}) {
     const wallet = plan.hotWallet.toLowerCase();
     const others = [];
     const { intact, damagedHashes } = await otherRecords(plan);
     for (const info of intact) {
-      if (info.preSigning) continue;
       if (info.wallet.toLowerCase() !== wallet || info.chainId !== network.chainId) continue;
+      if (info.preSigning) {
+        if (reclaim && info.record.nonceReservation !== undefined) reclaimReservation(info, plan, network);
+        continue;
+      }
       others.push({
         planId: info.id,
         txHash: info.hash,
@@ -624,6 +655,36 @@ export function createTopupTools({
     const blocking = others.find((other) => other.nonce >= confirmed);
     if (blocking) throw unresolvedHold(blocking, { plan, network, confirmed });
     return { next: Math.max(...others.map((other) => other.nonce)) + 1, others, damagedHashes };
+  }
+
+  /**
+   * Repair round 12 (decision 13: nonces come from the reservations of healthy records): another
+   * plan's intact pre-signing record on this wallet and chain that still holds a nonce reservation
+   * has no journaled signed transaction, and while this confirm holds the wallet+chain lock no
+   * confirm can be signing it, so the reservation is abandoned (for example a crash between the
+   * reservation and the signature). It is cleared durably, under that plan's own lock, before its
+   * nonce can be reused. When that plan's lock is held (a confirm of it is running), this plan is
+   * not signed: WALLET_BUSY.
+   */
+  function reclaimReservation(info, plan, network) {
+    const release = journal.lock(info.id);
+    if (!release) {
+      throw hold(
+        'WALLET_BUSY',
+        `plan ${info.id} still holds an unused nonce reservation on this hot wallet on ${network.label} and ` +
+          `another confirmation of plan ${info.id} is running, so this plan was not signed. ${NOTHING_SENT} ` +
+          `Call topup_confirm again in a moment; the plan is valid until ${plan.expiresAt}.`,
+      );
+    }
+    try {
+      const entry = journal.read(info.id);
+      // Rewritten only when the record is still exactly the intact one inspected (unchanged since).
+      if (!entry?.record || canonicalJson(entry.record) !== canonicalJson(info.record)) return;
+      journal.save(withoutReservation(info.record));
+      log(`plan ${info.id}: its unused nonce reservation was cleared`);
+    } finally {
+      release();
+    }
   }
 
   /**
@@ -725,9 +786,10 @@ export function createTopupTools({
     });
   }
 
-  async function signAndBroadcast({ record, plan, network, chain, signer, amountUnits, progress }) {
+  async function signAndBroadcast(context) {
+    const { plan, network, chain, amountUnits, progress } = context;
     const { planId } = plan;
-    const { next, others, damagedHashes } = await walletNonces(plan, network, chain);
+    const { next, others, damagedHashes } = await walletNonces(plan, network, chain, { reclaim: true });
     const pending = await chain.nonce(plan.hotWallet);
     const nonce = next === null ? pending : Math.max(pending, next);
     const fees = await chain.fees();
@@ -751,7 +813,22 @@ export function createTopupTools({
     // (still `prepared`: nothing is signed yet). The signed transaction must carry exactly this
     // nonce, here and on every later inspection of the record (src/record.mjs).
     const reservation = { planId, planHash: plan.hash, chainId: network.chainId, nonce };
-    journal.save({ ...ready.record, nonceReservation: reservation });
+    try {
+      journal.save({ ...ready.record, nonceReservation: reservation });
+      return await signReserved({ ...context, reservation, others, damagedHashes, gas, fees });
+    } finally {
+      // Repair round 12: no signed transaction journaled (the signer refused or failed, a check
+      // held, the save failed): the reservation is cleared, under the plan and wallet locks.
+      if (!progress.signed) await releaseReservation(plan, reservation);
+    }
+  }
+
+  /** signAndBroadcast once this plan's nonce reservation is durable. */
+  async function signReserved(context) {
+    const { record, plan, network, chain, signer, amountUnits, progress } = context;
+    const { reservation, others, damagedHashes, gas, fees } = context;
+    const { planId } = plan;
+    const { nonce } = reservation;
     // G2/G3 (repair round 8), in this order once the reservation is durable: this plan's own record
     // read again (H1: damaged now, it is possibly sent and never signed, decision 13), then expiry,
     // then the signer call, with nothing awaited between the expiry check and the call.

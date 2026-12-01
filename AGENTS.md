@@ -78,6 +78,8 @@ USDT from one EVM hot wallet. See README.md for behaviour, secrets and tools.
   without a receipt from this node is "mined, outcome unknown", never "not mined".
 - A card whose `topup_confirm` request is cancelled (its abort signal) before the answer is unanswered.
 - Nonces: hold the wallet+chain lock from the nonce choice through the broadcast attempt, and never sign while
-  another plan's intact journaled transaction on that wallet and chain has an unused nonce.
+  another plan's intact journaled transaction on that wallet and chain has an unused nonce. No two intact records
+  hold the same `nonceReservation`: a confirm that ends without a journaled signed transaction clears its own, and
+  nonce selection (under the wallet+chain lock and that plan's lock) clears another pre-signing record's first.
 - No test may contact a real exchange, Doppler or a public RPC; use the fakes in `tests/`.
 - Pin dependencies exactly.

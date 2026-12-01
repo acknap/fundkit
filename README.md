@@ -146,7 +146,11 @@ Before signing, the nonce chosen for the plan is journaled as a field of its own
 plan hash, chain id, nonce); the signed transaction must carry exactly that nonce, before the broadcast and on
 every later inspection of the record. Once that reservation is durable, and in this order immediately before the
 signer is called, the plan's own record is read again (damaged now, the plan is possibly sent and is not signed,
-`PLAN_CORRUPT`) and the plan's expiry is checked (`PLAN_EXPIRED`). After the broadcast, its outcome is journaled only over the exact signed
+`PLAN_CORRUPT`) and the plan's expiry is checked (`PLAN_EXPIRED`). A confirm that ends without journaling a signed
+transaction (the signer refused, for example `WALLET_ADDRESS_MISMATCH`, or a check held) clears its reservation
+before it answers, and a refused plan keeps none; a reservation left by a confirm that stopped before signing is
+cleared by the next confirm on that wallet and chain, under the wallet+chain lock, before its nonce is chosen
+(`WALLET_BUSY` while a confirmation of that plan is running). No two intact records hold the same reservation. After the broadcast, its outcome is journaled only over the exact signed
 record this confirm wrote: a record that changed or was damaged meanwhile is left as it is (so that plan is
 possibly sent, see **A damaged journal record**) and the answer still carries the outcome and the hash, with
 `journalDamaged: true`; any later confirm of that plan returns the journaled hash without signing again, across
@@ -403,7 +407,7 @@ sent.
 | `ADDRESS_CHANGED` | the deposit address re-read after approval differs from the plan (final) |
 | `HOT_WALLET_CHANGED` | the signer's address is not the plan's hot wallet (final) |
 | `CONFIRM_IN_PROGRESS` | another confirm of the same plan is running and has not journaled a transaction yet (no hash); this call sent nothing. Once the transaction is journaled, a repeat confirm returns its hash |
-| `WALLET_BUSY` | the hot wallet's lock on that chain stayed held for 30 s (normally by another confirm; the message names the lock file and its pid); nothing signed, the plan stays confirmable; `unblock` points to **A wallet lock that will not clear** |
+| `WALLET_BUSY` | the hot wallet's lock on that chain stayed held for 30 s (normally by another confirm; the message names the lock file and its pid; `unblock` points to **A wallet lock that will not clear**), or another plan on that wallet and chain still holds an unused nonce reservation while a confirmation of that plan is running (the message names it); nothing signed, the plan stays confirmable |
 | `EARLIER_TRANSFER_UNRESOLVED` | another plan's intact journaled transaction from the same wallet on the same chain has a nonce the chain has not used yet (`blockingPlan`: its plan id, hash, nonce, state, explorer link); nothing signed, the plan stays confirmable; `unblock` points to **Unblocking a held wallet** |
 | `DUPLICATE_TRANSACTION` | the signed transaction is already journaled for another plan, or is the one a damaged record names (its hash as journaled or of its signed bytes); this confirm sent nothing (`nothingSent: true`): the signature is discarded, never journaled or sent. The identical transaction may already have been sent under the damaged record (or under the other plan) |
 | `GAS_ESTIMATE_FAILED` | not sent: the fee estimate failed before the broadcast attempt (e.g. too little BNB/ETH for the network fee), said in plain words. A refusal at or after the broadcast attempt is not a hold: it is `status: "unknown"` with the hash and the node's own words (see **Gas**) |
