@@ -259,25 +259,29 @@ function unverifiedValues(decoded) {
 }
 
 /**
- * Inspect one journal entry ({id, file?, record, text, problem} from Journal#read or #list).
- * Trusted: {id, file, trusted: true, record, preSigning, wallet, chainId, network, hash, nonce}.
- * Damaged: {id, file, trusted: false, damage (every failed check in words), damagedFields
+ * Inspect one journal entry ({id, file?, record, text, problem, misnamed?} from Journal#read or
+ * #list). Trusted: {id, file, trusted: true, record, preSigning, wallet, chainId, network, hash,
+ * nonce}. Damaged: {id, file, trusted: false, damage (every failed check in words), damagedFields
  * ([{field, problem}]), verified (plan fields that passed, only when the plan passes its hash
  * check), network (the verified network or null), recordedHash (the transaction hash as journaled,
  * unverified, or null), journalState, unverified (what damaged signed bytes decode to, or null),
- * record (parsed or null)}. Nothing of a damaged record is trusted (decision 13).
+ * record (parsed or null)}. Nothing of a damaged record is trusted (decision 13). A `misnamed` entry
+ * (another `.json` file in plans/) is always damaged (`file` names why); its content is still
+ * checked as a record of the plan it names, so its recorded hash and verified fields are reported.
  */
 export async function inspectRecord(entry) {
   const { id } = entry;
   const file = entry.file ?? `${id}.json`;
+  const named = entry.misnamed ? [{ field: 'file', problem: entry.misnamed }] : [];
   if (entry.problem) {
     const salvaged = salvageText(entry.text);
+    const damagedFields = [...named, { field: 'file', problem: entry.problem }];
     return {
       id,
       file,
       trusted: false,
-      damage: `the file ${entry.problem}`,
-      damagedFields: [{ field: 'file', problem: entry.problem }],
+      damage: `the file ${damagedFields.map((field) => field.problem).join('; ')}`,
+      damagedFields,
       verified: {},
       network: null,
       recordedHash: salvaged.hash ?? null,
@@ -287,7 +291,11 @@ export async function inspectRecord(entry) {
     };
   }
   const { record } = entry;
-  const { failed, planVerified, network, decoded } = await checkRecord(id, record);
+  // A misnamed file is checked as a record of the plan it names (its name is damage of its own).
+  const claimed = entry.misnamed && isObject(record) && isObject(record.plan) ? record.plan.planId : id;
+  const checked = await checkRecord(claimed, record);
+  const { planVerified, network, decoded } = checked;
+  const failed = [...named, ...checked.failed];
   if (failed.length > 0) {
     const tx = isObject(record) && isObject(record.tx) ? record.tx : null;
     const verified = verifiedFields(record, planVerified, failed);
@@ -295,7 +303,7 @@ export async function inspectRecord(entry) {
       id,
       file,
       trusted: false,
-      damage: `fails its integrity checks: ${failed.map(inWords).join('; ')}`,
+      damage: `${entry.misnamed ? 'the file ' : ''}fails its integrity checks: ${failed.map(inWords).join('; ')}`,
       damagedFields: failed,
       verified,
       network: verified.network ? NETWORKS[verified.network] : null,

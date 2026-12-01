@@ -119,6 +119,26 @@ function removeStale(file, seen) {
 }
 
 const PLAN_FILE = /^(tp-[0-9a-f]{32})\.json$/;
+const MISNAMED = 'is in the plans directory but is not named as a fundkit plan (tp-<32 hex digits>.json)';
+
+/** Whether a directory entry exists at `file` (a dangling symlink included). */
+function exists(file) {
+  try {
+    fs.lstatSync(file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Whether `file` is a symbolic link whose target is missing. */
+function dangling(file) {
+  try {
+    return fs.lstatSync(file).isSymbolicLink() && !fs.existsSync(file);
+  } catch {
+    return false;
+  }
+}
 
 export class Journal {
   #dir;
@@ -132,28 +152,23 @@ export class Journal {
   }
 
   /**
-   * Every journal record, as Journal#read gives it: [{id, file, record, text, problem}], in
-   * file-name order. A file that cannot be read or parsed is listed with its `problem` (never
-   * skipped). Any other `.json` file in the plans directory is listed as a record with a problem
-   * too (its `id` is its file name): it may be a journal record that was renamed or copied, and
-   * only the owner can tell (decision 13). Temporary files of an unfinished save (`.tmp-…`) and lock
-   * files are not records: a save that never finished its rename never replaced the record.
+   * Every journal record, as Journal#read gives it: [{id, file, record, text, problem, misnamed}],
+   * in file-name order. Every entry whose name is listed is a record: one that cannot be read (a
+   * dangling symlink, a directory, no permission) or parsed is listed with its `problem`, never
+   * skipped. Any other `.json` file in the plans directory is read and listed too, with `misnamed`
+   * saying why its name is wrong (its `id` is its file name): it may be a journal record that was
+   * renamed or copied, and only the owner can tell (decision 13); what it holds (a recorded hash, the
+   * fields that pass their checks) is reported. Temporary files of an unfinished save (`.tmp-…`) and
+   * lock files are not records: a save that never finished its rename never replaced the record.
    */
   list() {
     const entries = [];
     for (const name of fs.readdirSync(this.#dir).sort()) {
       const match = PLAN_FILE.exec(name);
       if (match) {
-        const entry = this.read(match[1]);
-        if (entry) entries.push(entry);
+        entries.push(this.#entry(match[1], name, { listed: true }));
       } else if (name.toLowerCase().endsWith('.json')) {
-        entries.push({
-          id: name,
-          file: name,
-          record: null,
-          text: null,
-          problem: 'is in the plans directory but is not named as a fundkit plan (tp-<32 hex digits>.json)',
-        });
+        entries.push({ ...this.#entry(name, name, { listed: true }), misnamed: MISNAMED });
       }
     }
     return entries;
@@ -172,25 +187,34 @@ export class Journal {
   /**
    * One plan's journal file: null when there is none, else {id, file, record, text, problem}. `problem`
    * is null when the file is readable JSON (`record` holds it), else why it is not ("is empty",
-   * "is not readable JSON", "could not be read (EACCES)"), with `record` null. Never throws for a
-   * damaged file: what such a record means is decided by src/record.mjs.
+   * "is not readable JSON", "could not be read (EACCES)"), with `record` null. An entry that exists
+   * under the plan's name but cannot be read (a dangling symlink, a directory) is such a problem,
+   * never "no record". Never throws for a damaged file: what such a record means is decided by
+   * src/record.mjs.
    */
   read(id) {
-    const file = this.#file(id);
+    return this.#entry(id, path.basename(this.#file(id)), { listed: false });
+  }
+
+  /**
+   * The entry named `name` in the plans directory (see read). `listed`: the name was enumerated
+   * from the directory, so it exists whatever a read says (a dangling symlink reads as ENOENT).
+   */
+  #entry(id, name, { listed }) {
+    const file = path.join(this.#dir, name);
     let text;
     try {
       text = fs.readFileSync(file, 'utf8');
     } catch (error) {
-      if (error.code === 'ENOENT') return null;
+      if (error.code === 'ENOENT' && !listed && !exists(file)) return null;
       return {
         id,
-        file: `${id}.json`,
+        file: name,
         record: null,
         text: null,
-        problem: `could not be read (${error.code ?? 'read error'})`,
+        problem: `could not be read (${error.code ?? 'read error'}${dangling(file) ? ': a symbolic link to a missing file' : ''})`,
       };
     }
-    const name = `${id}.json`;
     if (text.trim() === '') return { id, file: name, record: null, text, problem: 'is empty' };
     try {
       return { id, file: name, record: JSON.parse(text), text, problem: null };

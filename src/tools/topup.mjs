@@ -549,31 +549,43 @@ export function createTopupTools({
   async function walletNonces(plan, network, chain) {
     const wallet = plan.hotWallet.toLowerCase();
     const others = [];
-    const broken = [];
-    for (const entry of journal.list()) {
-      if (entry.id === plan.planId) continue;
-      const info = await inspectRecord(entry);
-      if (!info.trusted) {
-        log(`journal record ${info.file} is damaged (${info.damage}); all signing is held`);
-        broken.push(info);
-        continue;
-      }
+    for (const info of await otherRecords(plan)) {
       if (info.preSigning) continue;
       if (info.wallet.toLowerCase() !== wallet || info.chainId !== network.chainId) continue;
       others.push({
-        planId: entry.id,
+        planId: info.id,
         txHash: info.hash,
         journalState: info.record.state,
         nonce: info.nonce,
       });
     }
-    if (broken.length > 0) throw journalDamaged(broken, plan);
     if (others.length === 0) return { next: null, others };
     await chain.checkChainId();
     const confirmed = await chain.confirmedNonce(plan.hotWallet);
     const blocking = others.find((other) => other.nonce >= confirmed);
     if (blocking) throw unresolvedHold(blocking, { plan, network, confirmed });
     return { next: Math.max(...others.map((other) => other.nonce)) + 1, others };
+  }
+
+  /**
+   * Every journal record other than this plan's, inspected, when all of them are intact; throws
+   * JOURNAL_DAMAGED naming every damaged one otherwise (decision 13).
+   */
+  async function otherRecords(plan) {
+    const intact = [];
+    const broken = [];
+    for (const entry of journal.list()) {
+      if (entry.id === plan.planId) continue;
+      const info = await inspectRecord(entry);
+      if (info.trusted) {
+        intact.push(info);
+      } else {
+        log(`journal record ${info.file} is damaged (${info.damage}); all signing is held`);
+        broken.push(info);
+      }
+    }
+    if (broken.length > 0) throw journalDamaged(broken, plan);
+    return intact;
   }
 
   /** JOURNAL_DAMAGED: every damaged record named; this plan was not signed (decision 13). */
@@ -583,10 +595,16 @@ export function createTopupTools({
       ...(isPlanId(info.id) ? { planId: info.id } : {}),
       damage: info.damage,
       damagedFields: info.damagedFields,
+      verified: info.verified,
       ...(info.recordedHash ? { recordedTxHash: info.recordedHash } : {}),
       journalState: info.journalState,
     }));
-    const list = broken.map((info) => `${info.file} (${info.damage})`).join('; ');
+    const list = broken
+      .map(
+        (info) =>
+          `${info.file} (${info.damage}${info.recordedHash ? `; recorded transaction ${info.recordedHash}, not verified` : ''})`,
+      )
+      .join('; ');
     const plans = broken.filter((info) => isPlanId(info.id)).map((info) => info.id);
     return hold(
       'JOURNAL_DAMAGED',
@@ -634,6 +652,15 @@ export function createTopupTools({
     } catch (estimateError) {
       throw gasHold('GAS_ESTIMATE_FAILED', 'the network fee estimate failed', estimateError, network, plan);
     }
+    // Decision 13, after the last RPC wait and immediately before the signer call: the whole journal
+    // is read again (a record damaged while the nonce, fees or gas were read stops signing here),
+    // this plan's own record included.
+    const ready = await stillPrepared(plan);
+    if (ready.answer) {
+      log(`plan ${planId}: the record changed before signing; nothing was signed`);
+      return ready.answer;
+    }
+    await otherRecords(plan);
     // Expiry, checked after every read, wait and estimate and immediately before the signer call.
     if (isExpired(plan, now())) return expiredBeforeSigning(record, plan, 'before it was signed');
     const signed = await signer.signTransfer({
