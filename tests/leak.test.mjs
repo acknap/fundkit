@@ -142,19 +142,25 @@ test('the hot-wallet key never appears in any tool result, MCP message, log line
     'CARD_NO_ANSWER',
   );
 
-  // Gas failure (no native coin: the node refuses the broadcast -> unknown with the hash), its
-  // status, and a changed address.
+  // A changed address, then a gas failure (no native coin: the node refuses the broadcast ->
+  // unknown with the hash) and its status; the next plan on that wallet and chain holds, naming it.
   w.answers.elicit = APPROVE;
-  await w.chains.bsc.anvil.client.setBalance({ address: planned.plan.hotWallet, value: 0n });
-  const gasPlan = await call(session, 'topup_prepare', { exchange: 'binance', amount: '1' });
-  assert.equal((await call(session, 'topup_confirm', { planId: gasPlan.plan.planId })).status, 'unknown');
-  assert.equal((await call(session, 'topup_status', { planId: gasPlan.plan.planId })).status, 'unknown');
   const movedPlan = await call(session, 'topup_prepare', { exchange: 'bybit', amount: '1' });
   w.clients.bybit.state.address = '0x00000000000000000000000000000000000000cc';
   assert.equal(
     (await call(session, 'topup_confirm', { planId: movedPlan.plan.planId })).error,
     'ADDRESS_CHANGED',
   );
+  await w.chains.bsc.anvil.client.setBalance({ address: planned.plan.hotWallet, value: 0n });
+  const gasPlan = await call(session, 'topup_prepare', { exchange: 'binance', amount: '1' });
+  assert.equal((await call(session, 'topup_confirm', { planId: gasPlan.plan.planId })).status, 'unknown');
+  assert.equal((await call(session, 'topup_status', { planId: gasPlan.plan.planId })).status, 'unknown');
+  const heldPlan = await call(session, 'topup_prepare', { exchange: 'binance', amount: '1' });
+  assert.equal(
+    (await call(session, 'topup_confirm', { planId: heldPlan.plan.planId })).error,
+    'EARLIER_TRANSFER_UNRESOLVED',
+  );
+  await call(session, 'topup_status', { planId: heldPlan.plan.planId });
 
   // The signer stops: the next call restarts it (or holds) without leaking anything.
   await session.app.credentials.signer().close();

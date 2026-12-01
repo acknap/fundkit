@@ -31,6 +31,7 @@ export const TOOL_NAMES = Object.freeze([
  *   once per exchange per session (again only when that exchange's credentials change).
  * - now: () => milliseconds, for plan expiry; default Date.now
  * - write: where log lines go; default stderr
+ * - walletLockWaitMs: how long a confirm waits for the wallet+chain lock; default 30 s
  * The returned McpServer carries the state as `.fundkit` ({credentials, journal, log, env}).
  */
 export function createFundkitServer(options = {}) {
@@ -61,6 +62,7 @@ export function createFundkitServer(options = {}) {
     makeChain: (network) => createChain(network, { env }),
     now: options.now ?? Date.now,
     log,
+    ...(options.walletLockWaitMs === undefined ? {} : { walletLockWaitMs: options.walletLockWaitMs }),
   });
   registerTopupTools(server, tools);
   registerCredentialTools(server, credentials);

@@ -116,12 +116,37 @@ function removeStale(file, seen) {
   }
 }
 
+const PLAN_FILE = /^(tp-[0-9a-f]{32})\.json$/;
+
 export class Journal {
   #dir;
+  #locks;
 
   constructor(stateDir) {
     this.#dir = path.join(stateDir, 'plans');
+    this.#locks = path.join(stateDir, 'locks');
     fs.mkdirSync(this.#dir, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(this.#locks, { recursive: true, mode: 0o700 });
+  }
+
+  /**
+   * Every journaled plan: [{id, record}], `record` null when the file is not readable JSON (never
+   * written by this version: every save is atomic).
+   */
+  list() {
+    const entries = [];
+    for (const name of fs.readdirSync(this.#dir).sort()) {
+      const match = PLAN_FILE.exec(name);
+      if (!match) continue;
+      let record = null;
+      try {
+        record = JSON.parse(fs.readFileSync(path.join(this.#dir, name), 'utf8'));
+      } catch (error) {
+        if (error.code === 'ENOENT') continue;
+      }
+      entries.push({ id: match[1], record });
+    }
+    return entries;
   }
 
   #file(id) {
@@ -162,25 +187,40 @@ export class Journal {
    * removeStale), then acquisition is retried.
    */
   lock(id) {
-    const lockFile = `${this.#file(id)}.lock`;
-    if (HELD.has(lockFile)) return null;
-    const mine = ownerText();
-    for (let attempt = 0; attempt < LOCK_ATTEMPTS; attempt += 1) {
-      if (linkExclusive(lockFile, mine)) {
-        HELD.add(lockFile);
-        let released = false;
-        return () => {
-          if (released) return;
-          released = true;
-          HELD.delete(lockFile);
-          if (readText(lockFile) === mine) fs.rmSync(lockFile, { force: true });
-        };
-      }
-      const seen = readText(lockFile);
-      if (seen === null) continue;
-      if (ownerLive(seen)) return null;
-      removeStale(lockFile, seen);
-    }
-    return null;
+    return acquire(`${this.#file(id)}.lock`);
   }
+
+  /**
+   * Take the exclusive lock of one hot wallet on one chain (its nonces), or return null when
+   * another confirm, in this or another process, holds it. Same guarantees as `lock`.
+   */
+  walletLock(chainId, address) {
+    if (!Number.isInteger(chainId) || typeof address !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(address)) {
+      throw codedError('BAD_WALLET', 'a wallet lock needs a chain id and an address');
+    }
+    return acquire(path.join(this.#locks, `wallet-${chainId}-${address.toLowerCase()}.lock`));
+  }
+}
+
+/** Take the lock file, or null when a live owner holds it (see Journal#lock). */
+function acquire(lockFile) {
+  if (HELD.has(lockFile)) return null;
+  const mine = ownerText();
+  for (let attempt = 0; attempt < LOCK_ATTEMPTS; attempt += 1) {
+    if (linkExclusive(lockFile, mine)) {
+      HELD.add(lockFile);
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        HELD.delete(lockFile);
+        if (readText(lockFile) === mine) fs.rmSync(lockFile, { force: true });
+      };
+    }
+    const seen = readText(lockFile);
+    if (seen === null) continue;
+    if (ownerLive(seen)) return null;
+    removeStale(lockFile, seen);
+  }
+  return null;
 }

@@ -159,11 +159,12 @@ export async function world(
   };
   const logs = [];
   const answers = { elicit };
-  const open = async ({ withDoppler = true, elicitation = true } = {}) => {
+  const open = async ({ withDoppler = true, elicitation = true, walletLockWaitMs = undefined } = {}) => {
     // withDoppler: connect the Doppler Service Token through the real card flow.
     const session = await connect(
       {
         env,
+        ...(walletLockWaitMs === undefined ? {} : { walletLockWaitMs }),
         makeExchangeClient: async (exchange) => {
           builds[exchange] = (builds[exchange] ?? 0) + 1;
           return clients[exchange];

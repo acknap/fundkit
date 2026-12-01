@@ -771,14 +771,14 @@ test('status: receipt status explicit success / explicit revert / omitted / unre
 // when it holds a transaction (or a state at or after signing) no answer may claim that nothing
 // was sent: the damaged record's hash is reported as such, with the payment status unknown. On
 // 7fdef90 both topup_confirm and topup_status answered PLAN_CORRUPT with nothingSent: true.
-function assertCorruptWithHash(answer, txHash) {
+function assertCorruptWithHash(answer, txHash, explorer = 'https://bscscan.com/tx/') {
   assert.equal(answer.error, 'PLAN_CORRUPT', JSON.stringify(answer));
   assert.notEqual(answer.nothingSent, true, JSON.stringify(answer));
   assert.doesNotMatch(JSON.stringify(answer), /nothing was sent|not sent|nothing sent/i);
   assert.equal(answer.status, 'unknown');
   assert.equal(answer.txHash, txHash);
   assert.match(answer.txHashSource, /damaged/);
-  assert.equal(answer.explorer, `https://bscscan.com/tx/${txHash}`);
+  assert.equal(answer.explorer, `${explorer}${txHash}`);
   assert.match(answer.message, /unknown/);
 }
 
@@ -819,17 +819,20 @@ test('corrupt journal while the card is open (post-card re-read): the record hol
     return APPROVE();
   };
   assertCorruptWithHash((await confirm(session, first)).answer, otherHash);
-  // (b) The record turns signed with another, self-consistent plan (a different plan hash).
-  const second = (await prepare(session, { exchange: 'binance', amount: '2' })).answer.plan.planId;
+  // (b) The record turns signed with another, self-consistent plan (a different plan hash). On
+  // Arbitrum: on BSC the wallet is now held by (a)'s journaled transaction (review round 3, D1).
+  const second = (await prepare(session, { exchange: 'binance', amount: '2', network: 'arbitrum' })).answer
+    .plan.planId;
   w.answers.elicit = () => {
     const record = journal.load(second);
-    const plan = { ...record.plan, amount: '3', amountUnits: (3n * UNITS.bsc).toString() };
+    const plan = { ...record.plan, amount: '3', amountUnits: (3n * UNITS.arbitrum).toString() };
     journal.save({ ...record, state: 'signed', tx, plan: { ...plan, hash: planHash(plan) } });
     return APPROVE();
   };
-  assertCorruptWithHash((await confirm(session, second)).answer, otherHash);
+  assertCorruptWithHash((await confirm(session, second)).answer, otherHash, 'https://arbiscan.io/tx/');
   assert.equal(counter.signs, 0, 'nothing signed');
-  assert.equal(await w.hotTxCount(), 0);
+  assert.equal(await w.hotTxCount('bsc'), 0);
+  assert.equal(await w.hotTxCount('arbitrum'), 0);
 });
 
 // Review round 3, D3: a fresh session without exchange credentials still reports a journaled

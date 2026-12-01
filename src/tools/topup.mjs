@@ -17,17 +17,36 @@ import { redact } from '../log.mjs';
 import { NETWORKS, explorerLink } from '../networks.mjs';
 import { buildPlan, isExpired, isPlanId, planHash } from '../plan.mjs';
 import { chooseNetwork } from '../venues/choose.mjs';
-import { LOOKUP_MARGIN_MS } from '../venues/common.mjs';
+import { LOOKUP_MARGIN_MS, sameHash } from '../venues/common.mjs';
 
 const NOTHING_SENT = 'Nothing was sent.';
 /** Journal states at or after signing: the record's transaction may have been sent. */
 const SIGNED_STATES = new Set(['signed', 'broadcast', 'unknown', 'rejected']);
 
+/** How long a confirm waits for another confirm on the same wallet and chain (signing, broadcast). */
+const WALLET_LOCK_WAIT_MS = 30_000;
+
 function holdBody(error, extra = {}) {
-  return { error: error.code, hold: true, message: error.message, nothingSent: true, ...extra };
+  return {
+    error: error.code,
+    hold: true,
+    message: error.message,
+    nothingSent: true,
+    ...(error.blockingPlan ? { blockingPlan: error.blockingPlan } : {}),
+    ...extra,
+  };
 }
 
-export function createTopupTools({ server, credentials, journal, makeVenue, makeChain, now, log }) {
+export function createTopupTools({
+  server,
+  credentials,
+  journal,
+  makeVenue,
+  makeChain,
+  now,
+  log,
+  walletLockWaitMs = WALLET_LOCK_WAIT_MS,
+}) {
   /** A hold, or an unexpected error turned into a plain refusal (with secret values redacted). */
   function refusal(error, extra = {}) {
     if (isHold(error)) return holdBody(error, extra);
@@ -375,6 +394,9 @@ export function createTopupTools({ server, credentials, journal, makeVenue, make
         `the signer's address is not the plan's hot wallet. ${NOTHING_SENT}`,
       );
     }
+    // No card for a plan that could not be signed now (checked again under the wallet lock).
+    const chain = makeChain(network);
+    await walletNonces(plan, network, chain);
 
     const answer = await askApproval(server, plan, { now: now() });
     if (answer === 'no-answer') {
@@ -431,7 +453,6 @@ export function createTopupTools({ server, credentials, journal, makeVenue, make
         `${label} now returns deposit address ${deposit.address}, not the planned ${plan.depositAddress.address}. ${NOTHING_SENT}`,
       );
     }
-    const chain = makeChain(network);
     await chain.checkChainId();
     await checkDecimals(chain, network);
     const amountUnits = BigInt(plan.amountUnits);
@@ -442,7 +463,97 @@ export function createTopupTools({ server, credentials, journal, makeVenue, make
         `the hot wallet now holds ${formatUnits(balance, network.decimals)} USDT on ${network.label}, less than ${plan.amount} USDT. ${NOTHING_SENT}`,
       );
     }
-    const nonce = await chain.nonce(plan.hotWallet);
+    // The wallet's nonces on this chain belong to one confirm at a time, in every process: the
+    // lock is held from the nonce choice through journaling the signed transaction and the
+    // broadcast attempt.
+    const releaseWallet = await walletLock(network, plan.hotWallet);
+    if (!releaseWallet) {
+      throw hold(
+        'WALLET_BUSY',
+        `another confirmation is signing or broadcasting from the hot wallet on ${network.label} right now, ` +
+          `so this plan was not signed. ${NOTHING_SENT} Call topup_confirm again in a moment; the plan is ` +
+          `valid until ${plan.expiresAt}.`,
+      );
+    }
+    try {
+      return await signAndBroadcast({ record, plan, network, chain, signer, amountUnits, progress });
+    } finally {
+      try {
+        releaseWallet();
+      } catch (releaseError) {
+        log(`plan ${planId}: wallet lock release failed (${errorText(releaseError)})`);
+      }
+    }
+  }
+
+  async function walletLock(network, address) {
+    const deadline = Date.now() + walletLockWaitMs;
+    for (;;) {
+      const release = journal.walletLock(network.chainId, address);
+      if (release || Date.now() >= deadline) return release;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
+
+  /**
+   * The journaled transactions of other plans from this plan's hot wallet on this network. Holds
+   * EARLIER_TRANSFER_UNRESOLVED while any of them has a nonce the chain has not used yet (or an
+   * unreadable one), naming that plan; otherwise returns {next, others}: the lowest nonce above
+   * all of them (or null) and the list, for the duplicate check.
+   */
+  async function walletNonces(plan, network, chain) {
+    const wallet = plan.hotWallet.toLowerCase();
+    const others = [];
+    for (const { id, record } of journal.list()) {
+      if (id === plan.planId) continue;
+      if (!record) {
+        log(`journal file of ${id} is not readable JSON; ignored for the nonce check`);
+        continue;
+      }
+      if (!record.tx) continue;
+      let tx = null;
+      try {
+        tx = parseTransaction(record.tx.raw);
+      } catch {
+        // An unreadable transaction: its nonce is unknown, so it counts as unresolved below.
+      }
+      const chainId = tx?.chainId ?? record.plan?.network?.chainId;
+      const from = typeof record.plan?.hotWallet === 'string' ? record.plan.hotWallet.toLowerCase() : null;
+      if (chainId !== network.chainId || from !== wallet) continue;
+      others.push({
+        planId: id,
+        txHash: typeof record.tx.hash === 'string' ? record.tx.hash : null,
+        journalState: typeof record.state === 'string' ? record.state : null,
+        nonce: typeof tx?.nonce === 'number' ? tx.nonce : null,
+      });
+    }
+    if (others.length === 0) return { next: null, others };
+    await chain.checkChainId();
+    const confirmed = await chain.confirmedNonce(plan.hotWallet);
+    const blocking = others.find((other) => other.nonce === null || other.nonce >= confirmed);
+    if (blocking) {
+      const explorer = blocking.txHash ? explorerLink(network, blocking.txHash) : null;
+      throw hold(
+        'EARLIER_TRANSFER_UNRESOLVED',
+        `plan ${blocking.planId} has a journaled transaction ${blocking.txHash ?? '(hash unreadable)'} ` +
+          `(nonce ${blocking.nonce ?? 'unreadable'}, journaled as ${JSON.stringify(blocking.journalState)}) from ` +
+          `this hot wallet on ${network.label} that the chain has not used yet (the wallet's confirmed nonce ` +
+          `is ${confirmed}). fundkit signs nothing more from this wallet on this chain until that nonce is ` +
+          `used on chain, so this plan was not signed. ${NOTHING_SENT} Check plan ${blocking.planId} with ` +
+          'topup_status and its explorer link; once that transaction is mined (or another transaction from ' +
+          `the wallet uses nonce ${blocking.nonce ?? 'it'}), call topup_confirm for this plan again before it ` +
+          `expires at ${plan.expiresAt}.`,
+        { blockingPlan: { ...blocking, ...(explorer ? { explorer } : {}) } },
+      );
+    }
+    return { next: Math.max(...others.map((other) => other.nonce)) + 1, others };
+  }
+
+  async function signAndBroadcast({ record, plan, network, chain, signer, amountUnits, progress }) {
+    const { planId } = plan;
+    const { next, others } = await walletNonces(plan, network, chain);
+    const pending = await chain.nonce(plan.hotWallet);
+    const nonce = next === null ? pending : Math.max(pending, next);
     const fees = await chain.fees();
     let gas;
     try {
@@ -464,6 +575,14 @@ export function createTopupTools({ server, credentials, journal, makeVenue, make
       ...fees,
     });
     checkSigned(signed.raw, plan, network);
+    const twin = others.find((other) => other.txHash === signed.hash);
+    if (twin) {
+      throw hold(
+        'DUPLICATE_TRANSACTION',
+        `the signed transaction is already journaled for plan ${twin.planId}, so it is not journaled or sent ` +
+          `for this plan. ${NOTHING_SENT}`,
+      );
+    }
 
     // Journal first (fsync), broadcast second: from here on this plan is never signed again. If this
     // save fails, the broadcast is never attempted, so nothing was sent.
@@ -563,9 +682,13 @@ export function createTopupTools({ server, credentials, journal, makeVenue, make
         message:
           record.state === 'refused'
             ? `plan ${planId} was refused (${record.refusal.code}): ${record.refusal.message}`
-            : `plan ${planId} has not been confirmed; nothing was sent`,
+            : `plan ${planId} has not been confirmed; nothing was sent. ` +
+              (isExpired(plan, now())
+                ? `It expired at ${plan.expiresAt}.`
+                : `It can be confirmed until ${plan.expiresAt}.`),
         nothingSent: true,
         planId,
+        state: record.state,
       };
     }
     const network = NETWORKS[plan.network.key];
@@ -576,6 +699,20 @@ export function createTopupTools({ server, credentials, journal, makeVenue, make
       broadcast: record.state,
       ...(failureDetail(record) ? { broadcastNote: failureDetail(record).slice(2, -1) } : {}),
     };
+    // One transaction moves USDT once: if an earlier-signed plan journals the same transaction
+    // (fundkit before 0.3.1 could write that), its exchange credit is reported for that plan only.
+    const twin = earlierTwin(planId, record);
+    if (twin) {
+      return {
+        status: 'unknown',
+        ...base,
+        sharedWith: twin,
+        message:
+          `the same transaction ${record.tx.hash} is also journaled for plan ${twin}, which signed it first. ` +
+          `One transaction moves USDT once, so its on-chain and exchange status is reported for plan ${twin} ` +
+          'only; use topup_status with that plan id and the explorer link. This plan has no transfer of its own.',
+      };
+    }
     try {
       // Every journaled transaction (sent, unknown, signed, or a legacy 'rejected') is looked up on
       // chain by its hash first. Only a receipt that shows a revert is `failed`. A missing receipt
@@ -678,6 +815,20 @@ export function createTopupTools({ server, credentials, journal, makeVenue, make
         ...base,
       };
     }
+  }
+
+  /** The id of another plan whose journal holds the same transaction and signed it earlier, or null. */
+  function earlierTwin(planId, record) {
+    const key = (entry) => [String(entry.record.tx.signedAt ?? ''), entry.id];
+    const mine = key({ id: planId, record });
+    for (const entry of journal.list()) {
+      if (entry.id === planId || !entry.record?.tx || !sameHash(entry.record.tx.hash, record.tx.hash)) {
+        continue;
+      }
+      const theirs = key(entry);
+      if (theirs[0] < mine[0] || (theirs[0] === mine[0] && theirs[1] < mine[1])) return entry.id;
+    }
+    return null;
   }
 
   /**
