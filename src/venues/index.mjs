@@ -3,6 +3,7 @@
 import { createBinanceVenue } from './binance.mjs';
 import { createBybitVenue } from './bybit.mjs';
 import { createGateVenue } from './gate.mjs';
+import { createMexcVenue } from './mexc.mjs';
 import { createWhitebitVenue } from './whitebit.mjs';
 import { trackWireTypes } from './wire.mjs';
 
@@ -10,6 +11,7 @@ const FACTORIES = Object.freeze({
   binance: createBinanceVenue,
   bybit: createBybitVenue,
   gate: createGateVenue,
+  mexc: createMexcVenue,
   whitebit: createWhitebitVenue,
 });
 

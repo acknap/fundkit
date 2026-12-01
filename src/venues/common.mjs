@@ -312,8 +312,9 @@ export function historyIncomplete(venue, why) {
  * Track one deposit-history search: `look(rows)` returns the row whose `key` (the transaction-hash
  * field) matches `txHash`, or undefined, and notes every row whose `key` is not a readable string
  * (its JSON type on the wire included). `unreadable()` names the first such row's problem, or null.
+ * `suffix`: a documented or observed suffix of the exchange's hash text, stripped before matching.
  */
-export function historySearch(txHash, key, { tracked = false } = {}) {
+export function historySearch(txHash, key, { tracked = false, suffix = null } = {}) {
   let unreadable = null;
   return {
     look(rows) {
@@ -324,7 +325,7 @@ export function historySearch(txHash, key, { tracked = false } = {}) {
           unreadable ??= `a deposit record's ${key} is ${problem}`;
           continue;
         }
-        if (found === undefined && sameHash(row[key], txHash)) found = row;
+        if (found === undefined && sameHash(withoutSuffix(row[key], suffix), txHash)) found = row;
       }
       return found;
     },
