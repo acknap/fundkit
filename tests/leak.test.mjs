@@ -125,11 +125,23 @@ test('the hot-wallet key never appears in any tool result, MCP message, log line
   await call(session, 'topup_confirm', { planId: 'tp-nope' });
   await call(session, 'topup_status', { planId: 'tp-nope' });
 
-  // Gas failure (no native coin) and a changed address.
+  // A card that gets no answer (the client fails the request): CARD_NO_ANSWER.
+  w.answers.elicit = () => {
+    throw new Error('the host lost the card');
+  };
+  const silentPlan = await call(session, 'topup_prepare', { exchange: 'bybit', amount: '1' });
+  assert.equal(
+    (await call(session, 'topup_confirm', { planId: silentPlan.plan.planId })).error,
+    'CARD_NO_ANSWER',
+  );
+
+  // Gas failure (no native coin: the node refuses the broadcast -> unknown with the hash), its
+  // status, and a changed address.
   w.answers.elicit = APPROVE;
   await w.chains.bsc.anvil.client.setBalance({ address: planned.plan.hotWallet, value: 0n });
   const gasPlan = await call(session, 'topup_prepare', { exchange: 'binance', amount: '1' });
-  assert.ok((await call(session, 'topup_confirm', { planId: gasPlan.plan.planId })).error);
+  assert.equal((await call(session, 'topup_confirm', { planId: gasPlan.plan.planId })).status, 'unknown');
+  assert.equal((await call(session, 'topup_status', { planId: gasPlan.plan.planId })).status, 'unknown');
   const movedPlan = await call(session, 'topup_prepare', { exchange: 'bybit', amount: '1' });
   w.clients.bybit.state.address = '0x00000000000000000000000000000000000000cc';
   assert.equal(

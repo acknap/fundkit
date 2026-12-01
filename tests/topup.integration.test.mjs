@@ -296,15 +296,23 @@ test('hold: an amount at or below a readable Binance depositDust holds; the plan
   assert.equal((await w.outgoing()).length, 1);
 });
 
-test('gas failure: USDT but no native coin -> not sent, in plain words', async (t) => {
+// The node refuses the broadcast for too little BNB (the gas estimate passes on anvil). Since
+// review finding 2 an error answer to the broadcast cannot prove the transaction never left, so
+// it is reported as unknown with the hash, in plain words, and never sent again.
+test('gas failure: USDT but no native coin -> reported in plain words with the hash; nothing moves', async (t) => {
   const w = await world(t);
   const session = await w.open();
   await w.chains.bsc.anvil.client.setBalance({ address: TEST_KEY_ADDRESS, value: 0n });
   const { answer } = await prepare(session, { exchange: 'binance', amount: '2' });
   const failed = await confirm(session, answer.plan.planId);
-  assert.equal(failed.result.isError, true);
-  assert.match(failed.answer.error, /^(GAS_ESTIMATE_FAILED|BROADCAST_REJECTED|INSUFFICIENT_GAS)$/);
-  assert.match(failed.answer.message, /not sent/i);
+  assert.equal(failed.answer.status, 'unknown', JSON.stringify(failed.answer));
+  assert.match(failed.answer.txHash, /^0x[0-9a-f]{64}$/);
+  assert.match(failed.answer.message, /too little BNB/);
+  const again = await confirm(session, answer.plan.planId);
+  assert.equal(again.answer.txHash, failed.answer.txHash);
+  const status = body(await session.call('topup_status', { planId: answer.plan.planId }));
+  assert.equal(status.status, 'unknown', JSON.stringify(status));
+  assert.match(status.broadcastNote, /too little BNB/);
   assert.match(failed.answer.message, /BNB/);
   assert.equal(await w.hotTxCount(), 0);
   assert.equal((await w.outgoing()).length, 0);
@@ -404,6 +412,110 @@ test('an unknown broadcast outcome is reported as unknown and never retried', as
   assert.equal((await w.outgoing()).length, 1);
   const status = body(await session.call('topup_status', { planId: answer.plan.planId }));
   assert.equal(status.onChain.mined, true);
+});
+
+// Review finding 2: once the signed transaction is journaled, only a confirmed success is reported
+// as sent; everything else is unknown with the hash, and topup_status reads the chain by hash.
+async function followToCredit(w, session, planId, txHash) {
+  const mined = body(await session.call('topup_status', { planId }));
+  assert.equal(mined.onChain.mined, true, JSON.stringify(mined));
+  assert.equal(mined.onChain.success, true);
+  assert.equal(mined.status, 'pending', JSON.stringify(mined));
+  assert.equal(mined.txHash, txHash);
+  w.clients.binance.state.deposits = [binanceDeposit({ txId: txHash, status: 1, amount: '2' })];
+  const credited = body(await session.call('topup_status', { planId }));
+  assert.equal(credited.status, 'credited', JSON.stringify(credited));
+  assert.equal(credited.amount, '2');
+}
+
+function assertUnknownWithHash(answer) {
+  assert.equal(answer.status, 'unknown', JSON.stringify(answer));
+  assert.match(answer.txHash, /^0x[0-9a-f]{64}$/);
+  assert.equal(answer.explorer, `https://bscscan.com/tx/${answer.txHash}`);
+  assert.notEqual(answer.nothingSent, true);
+  assert.doesNotMatch(answer.message, /nothing was sent|not sent/i);
+}
+
+test('broadcast: a journal write failing after the broadcast -> unknown with the hash, never "nothing sent"', async (t) => {
+  const w = await world(t);
+  const session = await w.open();
+  const { answer } = await prepare(session, { exchange: 'binance', amount: '2' });
+  const { journal } = session.app;
+  const save = journal.save.bind(journal);
+  journal.save = (record) => {
+    if (record.tx && record.state !== 'signed') {
+      throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+    }
+    return save(record);
+  };
+  const first = await confirm(session, answer.plan.planId);
+  journal.save = save;
+  assertUnknownWithHash(first.answer);
+  const transfers = await w.outgoing();
+  assert.equal(transfers.length, 1, 'the transfer was mined');
+  assert.equal(transfers[0].transactionHash, first.answer.txHash);
+  const again = await confirm(session, answer.plan.planId);
+  assert.equal(again.answer.txHash, first.answer.txHash);
+  assert.equal(await w.hotTxCount(), 1, 'never re-signed or re-broadcast');
+  await followToCredit(w, session, answer.plan.planId, first.answer.txHash);
+});
+
+test('broadcast: a JSON-RPC error answer after the node took the transaction -> unknown; status reads the chain', async (t) => {
+  const w = await world(t, { broadcastFault: 'error' });
+  const session = await w.open();
+  const { answer } = await prepare(session, { exchange: 'binance', amount: '2' });
+  const first = await confirm(session, answer.plan.planId);
+  assertUnknownWithHash(first.answer);
+  assert.equal((await w.outgoing()).length, 1, 'the transfer was mined');
+  const again = await confirm(session, answer.plan.planId);
+  assertUnknownWithHash(again.answer);
+  assert.equal(again.answer.txHash, first.answer.txHash);
+  assert.equal(await w.hotTxCount(), 1);
+  await followToCredit(w, session, answer.plan.planId, first.answer.txHash);
+});
+
+test('status: a legacy "rejected" journal entry is checked on-chain too', async (t) => {
+  const w = await world(t, { broadcastFault: 'error' });
+  const session = await w.open();
+  const { answer } = await prepare(session, { exchange: 'binance', amount: '2' });
+  const first = await confirm(session, answer.plan.planId);
+  // Rewrite the entry the way fundkit 0.3.0 at a3572aa journaled an RPC error answer.
+  const { journal } = session.app;
+  const record = journal.load(answer.plan.planId);
+  journal.save({
+    ...record,
+    state: 'rejected',
+    failure: { code: 'BROADCAST_REJECTED', message: 'Not sent: the network refused the transaction.' },
+  });
+  assertUnknownWithHash((await confirm(session, answer.plan.planId)).answer);
+  await followToCredit(w, session, answer.plan.planId, first.answer.txHash);
+});
+
+test('status: a transaction the node never saw is unknown; failed once its nonce is used by another transaction', async (t) => {
+  const w = await world(t, { broadcastFault: 'swallow' });
+  const session = await w.open();
+  const { answer } = await prepare(session, { exchange: 'binance', amount: '2' });
+  const first = await confirm(session, answer.plan.planId);
+  assertUnknownWithHash(first.answer);
+  assert.equal(await w.hotTxCount(), 0, 'the proxy never forwarded it');
+  const unknown = body(await session.call('topup_status', { planId: answer.plan.planId }));
+  assert.equal(unknown.status, 'unknown', JSON.stringify(unknown));
+  assert.equal(unknown.onChain.mined, false);
+  assert.equal(unknown.onChain.seenByNode, false);
+  // Another transaction from the hot wallet takes the same nonce.
+  const { anvil } = w.chains.bsc;
+  await anvil.client.impersonateAccount({ address: TEST_KEY_ADDRESS });
+  const other = await anvil.client.sendTransaction({
+    account: TEST_KEY_ADDRESS,
+    to: TEST_KEY_ADDRESS,
+    value: 0n,
+    chain: null,
+  });
+  await anvil.client.waitForTransactionReceipt({ hash: other });
+  const failed = body(await session.call('topup_status', { planId: answer.plan.planId }));
+  assert.equal(failed.status, 'failed', JSON.stringify(failed));
+  assert.match(failed.reason, /nonce/);
+  assert.equal((await w.outgoing()).length, 0);
 });
 
 test('without elicitation support the client gets a refusal and nothing is sent', async (t) => {

@@ -24,26 +24,40 @@ import {
 export const UNITS = { bsc: 10n ** 18n, arbitrum: 10n ** 6n };
 export const APPROVE = () => ({ action: 'accept', content: { decision: 'approve' } });
 
-/** A JSON-RPC proxy in front of anvil that forwards eth_sendRawTransaction and then drops the answer. */
-async function droppingProxy(target) {
+/**
+ * A JSON-RPC proxy in front of anvil that misbehaves on eth_sendRawTransaction only:
+ * - 'drop': forwards it, then drops the connection without an answer;
+ * - 'error': forwards it (anvil takes the transaction), then answers a JSON-RPC error -32603;
+ * - 'swallow': does not forward it and answers a JSON-RPC error -32603 (the node never sees it).
+ */
+async function faultyProxy(target, fault) {
   const server = http.createServer((req, res) => {
     let data = '';
     req.on('data', (chunk) => {
       data += chunk;
     });
     req.on('end', async () => {
+      const isBroadcast = data.includes('eth_sendRawTransaction');
+      const rpcError = () => {
+        const { id } = JSON.parse(data);
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32603, message: 'internal error' } }));
+      };
+      if (isBroadcast && fault === 'swallow') return rpcError();
       const upstream = await fetch(target, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: data,
       });
       const text = await upstream.text();
-      if (data.includes('eth_sendRawTransaction')) {
+      if (isBroadcast && fault === 'drop') {
         req.socket.destroy();
-        return;
+        return undefined;
       }
+      if (isBroadcast && fault === 'error') return rpcError();
       res.writeHead(upstream.status, { 'content-type': 'application/json' });
       res.end(text);
+      return undefined;
     });
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -60,6 +74,8 @@ async function droppingProxy(target) {
 /**
  * One test world: anvil chains (bsc 56, arbitrum 42161) with the mock USDT, the hot wallet funded
  * with `balance` USDT, fake exchanges and Doppler, a state directory, and a connected server.
+ * `broadcastFault` ('drop', 'error', 'swallow'; `dropBroadcast: true` = 'drop') puts a faulty
+ * proxy in front of the BSC chain (see faultyProxy).
  */
 export async function world(
   t,
@@ -70,6 +86,7 @@ export async function world(
     binance = {},
     bybit = {},
     dropBroadcast = false,
+    broadcastFault = dropBroadcast ? 'drop' : null,
   } = {},
 ) {
   const chains = {};
@@ -83,7 +100,7 @@ export async function world(
     await usdt.mint(TEST_KEY_ADDRESS, BigInt(whole + fraction.padEnd(decimals, '0')));
     chains[key] = { anvil, usdt, network };
   }
-  const proxy = dropBroadcast ? await droppingProxy(chains.bsc.anvil.url) : null;
+  const proxy = broadcastFault ? await faultyProxy(chains.bsc.anvil.url, broadcastFault) : null;
   if (proxy) t.after(() => proxy.close());
   const token = testToken();
   const doppler = await startFakeDoppler({

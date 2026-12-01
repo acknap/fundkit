@@ -1,14 +1,11 @@
 // On-chain reads and the broadcast, through a viem public client per network. No retries: a raw
-// transaction is sent at most once by fundkit, and an unclear outcome is reported as unknown.
+// transaction is sent at most once by fundkit, and any failed broadcast is reported as unknown.
 
 import {
   createPublicClient,
   encodeFunctionData,
   erc20Abi,
   http,
-  HttpRequestError,
-  RpcRequestError,
-  TimeoutError,
   TransactionNotFoundError,
   TransactionReceiptNotFoundError,
 } from 'viem';
@@ -24,19 +21,6 @@ export function errorText(error) {
 
 function findCause(error, type) {
   return typeof error?.walk === 'function' ? error.walk((cause) => cause instanceof type) : null;
-}
-
-/**
- * How a failed broadcast ended: `rejected` when the node answered with a JSON-RPC error (it did
- * not take the transaction), `unknown` for anything else (timeout, dropped connection, an
- * HTTP error, or an answer that says the node already knows the transaction).
- */
-export function broadcastOutcome(error) {
-  const text = `${error?.shortMessage ?? ''} ${error?.details ?? ''} ${error?.message ?? ''}`;
-  if (/already known|known transaction|already imported/i.test(text)) return 'unknown';
-  if (findCause(error, HttpRequestError) || findCause(error, TimeoutError)) return 'unknown';
-  if (findCause(error, RpcRequestError)) return 'rejected';
-  return 'unknown';
 }
 
 export function isInsufficientFunds(error) {
@@ -92,6 +76,11 @@ export function createChain(network, { env = process.env } = {}) {
       return read('the nonce', () => client.getTransactionCount({ address, blockTag: 'pending' }));
     },
 
+    /** How many transactions of `address` are mined (its next unused nonce in the latest block). */
+    confirmedNonce(address) {
+      return read('the nonce', () => client.getTransactionCount({ address, blockTag: 'latest' }));
+    },
+
     /** {gasPrice} on a chain without a base fee, else {maxFeePerGas, maxPriorityFeePerGas}. */
     async fees() {
       return read('the network fee', async () => {
@@ -110,7 +99,10 @@ export function createChain(network, { env = process.env } = {}) {
       return client.estimateGas({ account: from, to: network.usdt, data });
     },
 
-    /** Send the signed transaction once. Throws the viem error on failure (see broadcastOutcome). */
+    /**
+     * Send the signed transaction once. Throws the viem error on any failure; the caller treats
+     * every failure as an unknown outcome (the node may have taken the transaction anyway).
+     */
     broadcast(raw) {
       return client.sendRawTransaction({ serializedTransaction: raw });
     },

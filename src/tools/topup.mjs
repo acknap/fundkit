@@ -10,7 +10,7 @@
 import { parseTransaction, decodeFunctionData, erc20Abi } from 'viem';
 import { formatUnits, parseAmount } from '../amount.mjs';
 import { askApproval } from '../card.mjs';
-import { broadcastOutcome, errorText, isInsufficientFunds } from '../chain.mjs';
+import { errorText, isInsufficientFunds } from '../chain.mjs';
 import { exchangeLabel, normalizeExchange } from '../credentials/exchanges.mjs';
 import { hold, isHold } from '../errors.mjs';
 import { redact } from '../log.mjs';
@@ -233,21 +233,25 @@ export function createTopupTools({ server, credentials, journal, makeVenue, make
         message: `${plan.amount} USDT sent to ${plan.exchangeLabel} on ${plan.network.label}. Use topup_status to follow the credit.`,
       };
     }
-    if (record.state === 'rejected') {
-      return {
-        error: record.failure?.code ?? 'BROADCAST_REJECTED',
-        message: record.failure?.message ?? `The network refused the transaction. ${NOTHING_SENT}`,
-        nothingSent: true,
-        ...base,
-      };
-    }
+    // 'signed' (no outcome recorded), 'unknown', and 'rejected' (written by fundkit 0.3.0 at
+    // a3572aa for an RPC error answer, which does not prove the transaction never left): unknown.
+    const detail = failureDetail(record);
     return {
       status: 'unknown',
       ...base,
       message:
-        'The broadcast outcome is unknown: the transaction may or may not have reached the network. fundkit ' +
-        'never sends it again. Use topup_status (and the explorer link) to see whether it was mined.',
+        `The broadcast outcome is unknown${detail}: the transaction may or may not have reached the ` +
+        'network. fundkit never signs or broadcasts this plan again. Use topup_status (and the explorer ' +
+        'link) to see whether it was mined.',
     };
+  }
+
+  /** What the journal recorded about a failed broadcast, as a parenthesized remark, or ''. */
+  function failureDetail(record) {
+    // fundkit 0.3.0 (a3572aa) wrote 'rejected' with a "Not sent" message for any RPC error answer;
+    // that claim was never proven, so it is not repeated.
+    if (record.state === 'rejected') return ' (the node answered the broadcast with an error)';
+    return record.failure?.message ? ` (${record.failure.message})` : '';
   }
 
   function finalRefusal(record, code, message) {
@@ -267,16 +271,32 @@ export function createTopupTools({ server, credentials, journal, makeVenue, make
         nothingSent: true,
       };
     }
+    // `progress.signed`: the journaled signed transaction, once journal.save of it returned. From
+    // then on no failure may be reported as "nothing sent": only a confirmed broadcast is "sent",
+    // everything else is unknown with the hash.
+    const progress = { signed: null };
     try {
-      return await confirmLocked(planId);
+      return await confirmLocked(planId, progress);
     } catch (error) {
+      if (progress.signed) {
+        const message = redact(errorText(error), credentials.values());
+        log(`plan ${planId}: error after the transaction was journaled: ${message}`);
+        return journaled(
+          { ...progress.signed, state: 'unknown', failure: { code: 'UNEXPECTED_ERROR', message } },
+          false,
+        );
+      }
       return refusal(error, { planId });
     } finally {
-      release();
+      try {
+        release();
+      } catch (releaseError) {
+        log(`plan ${planId}: lock release failed (${errorText(releaseError)})`);
+      }
     }
   }
 
-  async function confirmLocked(planId) {
+  async function confirmLocked(planId, progress) {
     const { record, error } = loadPlan(planId);
     if (error) return error;
     const { plan } = record;
@@ -381,48 +401,63 @@ export function createTopupTools({ server, credentials, journal, makeVenue, make
     });
     checkSigned(signed.raw, plan, network);
 
-    // Journal first (fsync), broadcast second: from here on this plan is never signed again.
+    // Journal first (fsync), broadcast second: from here on this plan is never signed again. If this
+    // save fails, the broadcast is never attempted, so nothing was sent.
     const sent = {
       ...record,
       state: 'signed',
       tx: { raw: signed.raw, hash: signed.hash, signedAt: new Date().toISOString() },
     };
     journal.save(sent);
+    progress.signed = sent;
     log(`plan ${planId} signed: ${signed.hash}`);
+    let outcome;
     try {
       await chain.broadcast(signed.raw);
+      outcome = { state: 'broadcast', broadcastAt: new Date().toISOString() };
     } catch (broadcastError) {
-      const outcome = broadcastOutcome(broadcastError);
-      if (outcome === 'rejected') {
-        const failure = gasHold(
-          'BROADCAST_REJECTED',
-          'the network refused the transaction',
-          broadcastError,
-          network,
-          plan,
-        );
-        journal.save({
-          ...sent,
-          state: 'rejected',
-          failure: { code: failure.code, message: failure.message },
-        });
-        log(`plan ${planId} broadcast rejected`);
-        return journaled(
-          { ...sent, state: 'rejected', failure: { code: failure.code, message: failure.message } },
-          false,
-        );
-      }
-      journal.save({
-        ...sent,
+      // Any error answer or failure of eth_sendRawTransaction: the node may still have taken the
+      // transaction (or relayed it), so the outcome is unknown, never "not sent".
+      outcome = {
         state: 'unknown',
-        failure: { code: 'BROADCAST_UNKNOWN', message: errorText(broadcastError) },
-      });
-      log(`plan ${planId} broadcast outcome unknown`);
-      return journaled({ ...sent, state: 'unknown' }, false);
+        failure: { code: 'BROADCAST_UNKNOWN', message: broadcastErrorText(broadcastError, network, plan) },
+      };
     }
-    journal.save({ ...sent, state: 'broadcast', broadcastAt: new Date().toISOString() });
-    log(`plan ${planId} broadcast: ${signed.hash}`);
-    return journaled({ ...sent, state: 'broadcast' }, false);
+    const final = { ...sent, ...outcome };
+    try {
+      journal.save(final);
+    } catch (saveError) {
+      const message = redact(errorText(saveError), credentials.values());
+      log(`plan ${planId}: the broadcast outcome could not be journaled (${message})`);
+      return journaled(
+        {
+          ...final,
+          state: 'unknown',
+          failure: {
+            code: 'JOURNAL_WRITE_FAILED',
+            message:
+              `${final.state === 'broadcast' ? 'the node accepted it' : final.failure.message}, but ` +
+              `fundkit could not record that in its journal: ${message}`,
+          },
+        },
+        false,
+      );
+    }
+    log(
+      `plan ${planId} ${final.state === 'broadcast' ? 'broadcast' : 'broadcast outcome unknown'}: ${signed.hash}`,
+    );
+    return journaled(final, false);
+  }
+
+  /** The node's answer to a failed broadcast, in plain words (an insufficient fee says so). */
+  function broadcastErrorText(error, network, plan) {
+    if (isInsufficientFunds(error)) {
+      return (
+        `the node answered that the hot wallet ${plan.hotWallet} has too little ${network.nativeSymbol} on ` +
+        `${network.label} for the network fee; if so, the transaction was not taken`
+      );
+    }
+    return `the node answered: ${errorText(error)}`;
   }
 
   /** A plain-words hold for a fee or broadcast failure. */
@@ -474,21 +509,52 @@ export function createTopupTools({ server, credentials, journal, makeVenue, make
       txHash: record.tx.hash,
       explorer: explorerLink(network, record.tx.hash),
       broadcast: record.state,
+      ...(failureDetail(record) ? { broadcastNote: failureDetail(record).slice(2, -1) } : {}),
     };
-    if (record.state === 'rejected') {
-      return {
-        status: 'failed',
-        ...base,
-        reason: record.failure?.message ?? 'the network refused the transaction',
-      };
-    }
     try {
+      // Every journaled transaction (sent, unknown, signed, or a legacy 'rejected') is looked up on
+      // chain by its hash. The confirmed nonce is read before the receipt: if the nonce was already
+      // used and there is still no receipt for this hash, another transaction used it.
       const chain = makeChain(network);
+      const txNonce = parseTransaction(record.tx.raw).nonce;
+      const usedNonces = await chain.confirmedNonce(plan.hotWallet);
       const receipt = await chain.receipt(record.tx.hash);
-      const onChain = receipt
-        ? { mined: true, success: receipt.status === 'success', blockNumber: receipt.blockNumber.toString() }
-        : { mined: false, seenByNode: Boolean(await chain.transaction(record.tx.hash)) };
-      if (receipt && receipt.status !== 'success') {
+      if (!receipt) {
+        const seenByNode = Boolean(await chain.transaction(record.tx.hash));
+        const onChain = { mined: false, seenByNode, nonce: txNonce };
+        if (seenByNode) {
+          return {
+            status: 'pending',
+            ...base,
+            onChain,
+            exchange: 'the transaction is not mined yet, so the exchange cannot list it',
+          };
+        }
+        if (usedNonces > txNonce) {
+          return {
+            status: 'failed',
+            ...base,
+            onChain,
+            reason:
+              `nonce ${txNonce} of the hot wallet was used by another transaction and this one has no ` +
+              'receipt, so it can never be mined; it moved no USDT',
+          };
+        }
+        return {
+          status: 'unknown',
+          ...base,
+          onChain,
+          message:
+            `the node neither has this transaction nor a receipt for it, and nonce ${txNonce} is still ` +
+            'unused: it may not have reached the network, or not yet this node. fundkit never sends it again.',
+        };
+      }
+      const onChain = {
+        mined: true,
+        success: receipt.status === 'success',
+        blockNumber: receipt.blockNumber.toString(),
+      };
+      if (receipt.status !== 'success') {
         return {
           status: 'failed',
           ...base,
@@ -522,7 +588,14 @@ export function createTopupTools({ server, credentials, journal, makeVenue, make
         exchangeStatus: deposit.exchangeStatus,
       };
     } catch (statusError) {
-      return refusal(statusError, { ...base, nothingSent: undefined });
+      // A failed read says nothing about the transaction: never "nothing sent" here.
+      const message = redact(errorText(statusError), credentials.values());
+      if (!isHold(statusError)) log(`status read failed: ${message}`);
+      return {
+        error: typeof statusError?.code === 'string' ? statusError.code : 'STATUS_UNAVAILABLE',
+        message: `${message}. The transaction's state could not be read now; try topup_status again.`,
+        ...base,
+      };
     }
   }
 

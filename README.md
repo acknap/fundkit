@@ -96,7 +96,7 @@ appears in a result, a log line or an error.
 | --- | --- | --- |
 | `topup_prepare` | `exchange` (`binance`/`bybit`), `amount` (exact decimal string, e.g. `"2"`), `network?` (`bsc`/`arbitrum`) | a plan: plan id, hot-wallet address, exchange, network and chain id, token contract, deposit address with its source and UTC read time, amount, hot-wallet USDT balance, deposit minimum (or `Destination deposit minimum unknown.`), expiry (15 minutes), plan hash; or a hold with its code and reason |
 | `topup_confirm` | `planId` | opens exactly one confirmation card with every plan field; the card waits for the owner until the plan expires. Only on approval: checks the expiry, re-reads the deposit address (it must be identical), checks decimals and balance, signs, journals the signed transaction, broadcasts it once. Returns `status: "sent"`, the transaction hash and an explorer link. A repeated confirm returns the first hash and sends nothing |
-| `topup_status` | `planId` | the on-chain receipt and the exchange's deposit record matched by transaction hash: `pending`, `credited` (with `amount`), `held` (with the exchange's own status text) or `failed` |
+| `topup_status` | `planId` | the on-chain receipt (read by hash for every journaled transaction) and the exchange's deposit record matched by transaction hash: `pending`, `credited` (with `amount`), `held` (with the exchange's own status text), `failed` (reverted, or its nonce used by another transaction), or `unknown` (the node has neither the transaction nor a receipt, and its nonce is unused) |
 | `fundkit_credentials` | `provider` (`doppler`/`manual`), `exchanges`, `resume?` | the next private card to open |
 | `fundkit_secret_submit` | `stepId`, `file` | the next card, or `ready` (with `resume`) |
 | `fundkit_secret_cancel` | `stepId` | `cancelled`; a manual entry in progress keeps nothing |
@@ -107,8 +107,23 @@ When an exchange has no credentials, `topup_prepare`, `topup_confirm` and `topup
 
 **Exactly once.** The signed transaction and its hash are written to the journal (atomic write, fsync) before
 the broadcast; any later confirm of that plan returns the journaled hash without signing again, across
-repeated confirms, restarts and timeouts. When the broadcast outcome is unclear (timeout, dropped connection)
-the result is `status: "unknown"` with the hash; it is never retried.
+repeated confirms, restarts and timeouts. Only a broadcast the node accepted is `status: "sent"`. Any other
+outcome once the transaction is journaled (an error answer from the node, including "insufficient funds" for
+the fee, a timeout, a dropped connection, or a failure to journal the outcome) is `status: "unknown"` with the
+hash and the explorer link, never "nothing sent", and is never retried or re-signed. `nothingSent: true` is
+said only when the broadcast was never attempted. `topup_status` then reads the chain by hash: mined
+(`pending`/`credited`/`held`, or `failed` if reverted); in the node's pool (`pending`); `failed` when the
+hot wallet's confirmed nonce (read before the receipt) is past the transaction's nonce and there is still no
+receipt for this hash, so another transaction used the nonce; otherwise `unknown`.
+
+**The card** stays open until the plan expires (not the MCP SDK's 60-second default). A card that gets no
+answer by then, or that the client fails to show, is `CARD_NO_ANSWER`: nothing sent, and the plan stays
+confirmable until it expires. Only an explicit decline or dismissal ends the plan.
+
+**One confirm at a time.** A confirm holds the plan's lock file, exclusive between processes on the host: it
+appears atomically with its owner (pid and a random nonce, written to a temporary file and hard-linked into
+place), and a lock left by a dead process is reclaimed only by the one process that creates the reclaim
+marker for that owner, while the lock still names that owner.
 
 **Exchange deposit status mapping.** Binance (`sapi/v1/capital/deposit/hisrec`, [docs](https://developers.binance.com/docs/wallet/capital/deposite-history)):
 `0` pending, `1` and `6` credited, `2` failed, `7` (Wrong Deposit) and `8` (Waiting User confirm) held; any
@@ -127,7 +142,8 @@ hash itself (case-insensitive, with or without `0x`).
 
 ### Hold and refusal codes
 
-Every hold says that nothing was sent (`nothingSent: true`) and gives a plain reason.
+Every hold says that nothing was sent (`nothingSent: true`) and gives a plain reason. A `topup_status` read
+error (for example `RPC_UNAVAILABLE`) carries the hash and never says that nothing was sent.
 
 | Code | Meaning |
 | --- | --- |
@@ -158,7 +174,7 @@ Every hold says that nothing was sent (`nothingSent: true`) and gives a plain re
 | `ADDRESS_CHANGED` | the deposit address re-read after approval differs from the plan (final) |
 | `HOT_WALLET_CHANGED` | the signer's address is not the plan's hot wallet (final) |
 | `CONFIRM_IN_PROGRESS` | another confirm of the same plan is running |
-| `GAS_ESTIMATE_FAILED`, `BROADCAST_REJECTED` | not sent: e.g. too little BNB/ETH for the network fee, said in plain words |
+| `GAS_ESTIMATE_FAILED` | not sent (before signing): e.g. too little BNB/ETH for the network fee, said in plain words. A fee refusal at the broadcast is `status: "unknown"` with the hash, in the same plain words |
 | `SIGNED_TX_MISMATCH`, `UNEXPECTED_ERROR` | an internal check failed; nothing sent |
 | `TOKEN_FORMAT`, `TOKEN_REJECTED`, `MISSING_SECRETS`, `KEY_MALFORMED`, `DOPPLER_*` | the Doppler Service Token or a Doppler secret could not be used |
 | `VALUE_REFUSED`, `FILE_*`, `STEP_*` | a private card's value or file was refused, or the card is no longer open |
