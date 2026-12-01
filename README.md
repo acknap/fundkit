@@ -1,2 +1,182 @@
 # fundkit
-A lightweight toolkit for moving funds between crypto wallets and exchanges
+
+A lightweight toolkit for moving funds between crypto wallets and exchanges.
+
+fundkit is an MCP server for Claude Code. It tops up **your own** exchange accounts with USDT from one
+self-custody EVM hot wallet: you ask the assistant, fundkit reads the deposit address from your exchange
+account, shows you one confirmation card, sends the on-chain transfer only after you approve it, and reports
+when the exchange credits it.
+
+- **Phase A (this release, slice 1):** hot wallet → Binance and Bybit, USDT on BNB Smart Chain and Arbitrum One.
+- **Phase B (planned):** exchange withdrawals (exchange → wallet → exchange).
+
+## Support
+
+Status per exchange and network. "supported": works in this release; "planned": a later slice or phase;
+"no": the exchange has no USDT on that network.
+
+| Exchange | Network | Deposit (Phase A) | Withdrawal (Phase B) |
+| --- | --- | --- | --- |
+| Binance | BSC (BEP20) | supported | planned |
+| Binance | Arbitrum One | supported | planned |
+| Bybit | BSC (BEP20) | supported | planned |
+| Bybit | Arbitrum One | supported | planned |
+| OKX | BSC (BEP20) | no | no |
+| OKX | Arbitrum One | planned | planned |
+| Gate | BSC (BEP20) | planned | planned |
+| Gate | Arbitrum One | planned | planned |
+| Bitget | BSC (BEP20) | planned | planned |
+| Bitget | Arbitrum One | planned | planned |
+| KuCoin | BSC (BEP20) | planned | planned |
+| KuCoin | Arbitrum One | planned | planned |
+| MEXC | BSC (BEP20) | planned | planned |
+| MEXC | Arbitrum One | planned | planned |
+| WhiteBIT | BSC (BEP20) | planned | planned |
+| WhiteBIT | Arbitrum One | planned | planned |
+
+Only USDT. No TRON, TON or Solana; no gas management (the hot wallet must hold some BNB or ETH for the
+network fee); no spending limits; nothing is ever sent without your approval on the card.
+
+## Networks
+
+Without a named network, fundkit uses the first network in this order whose USDT deposit is enabled on the
+destination account (a live read). You may name one (`bsc` or `arbitrum`).
+
+| Order | Key | Chain id | USDT contract | Decimals | Default RPC (override) |
+| --- | --- | --- | --- | --- | --- |
+| 1 | `bsc` | 56 | `0x55d398326f99059fF775485246999027B3197955` | 18 | `https://bsc-dataseed.bnbchain.org` (`FUNDKIT_RPC_BSC`) |
+| 2 | `arbitrum` | 42161 | `0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9` | 6 | `https://arb1.arbitrum.io/rpc` (`FUNDKIT_RPC_ARBITRUM`) |
+
+Exchange network ids (ccxt 4.5.85): Binance `BSC` / `ARBITRUM`, Bybit `BSC` / `ARBI`. Before every send fundkit
+reads the token's `decimals()` on-chain and holds if it differs from this table.
+
+## Install
+
+Requirements: Node.js 22 or later, on the machine whose IP address your exchange API keys are bound to.
+
+```sh
+git clone https://github.com/pogorelov17/fundkit.git
+cd fundkit
+npm ci
+claude mcp add fundkit -- node "$PWD/bin/fundkit.mjs" mcp
+```
+
+In Claude Code, `/mcp` then lists the `fundkit` server with six tools: `topup_prepare`, `topup_confirm`,
+`topup_status`, `fundkit_credentials`, `fundkit_secret_submit`, `fundkit_secret_cancel`.
+
+## Secrets (Doppler)
+
+One Doppler config holds:
+
+| Name | What | Read by |
+| --- | --- | --- |
+| `BINANCE_APIKEY`, `BINANCE_SECRET` | Binance API key with reading enabled (deposit address, deposit history) | the MCP process |
+| `BYBIT_APIKEY`, `BYBIT_SECRET` | Bybit **main-account** API key (Bybit gives deposit addresses only to main-account keys) | the MCP process |
+| `HOT_WALLET_PRIVATE_KEY` | the hot wallet's EVM private key (64 hex characters, with or without `0x`) | only the signer process |
+
+The exchange keys need read access only and are IP-bound to the server. fundkit asks for a read-only
+**Doppler Service Token** (`dp.st.…`) through a private card (T3 Code `request_secret` with file delivery): the
+value never reaches the chat, an MCP message, argv, the environment or a log; fundkit reads the delivered file
+once and deletes it. The MCP process requests only the exchange names; it starts a separate **signer** process,
+hands it the token over stdin, and the signer alone requests `HOT_WALLET_PRIVATE_KEY`. The MCP process never
+holds the key; tools only show the wallet address.
+
+Instead of Doppler, the exchange keys can be entered manually, one private card per value (seed phrases and
+private keys are refused there). Sending still needs the Doppler Service Token, because the signer reads the
+hot-wallet key from Doppler.
+
+## Tools
+
+| Tool | Arguments | Result |
+| --- | --- | --- |
+| `topup_prepare` | `exchange` (`binance`/`bybit`), `amount` (exact decimal string, e.g. `"2"`), `network?` (`bsc`/`arbitrum`) | a plan: plan id, hot-wallet address, exchange, network and chain id, token contract, deposit address with its source and UTC read time, amount, hot-wallet USDT balance, deposit minimum (or `Destination deposit minimum unknown.`), expiry (15 minutes), plan hash; or a hold with its code and reason |
+| `topup_confirm` | `planId` | opens exactly one confirmation card with every plan field. Only on approval: checks the expiry, re-reads the deposit address (it must be identical), checks decimals and balance, signs, journals the signed transaction, broadcasts it once. Returns `status: "sent"`, the transaction hash and an explorer link. A repeated confirm returns the first hash and sends nothing |
+| `topup_status` | `planId` | the on-chain receipt and the exchange's deposit record matched by transaction hash: `pending`, `credited` (with `amount`), `held` (with the exchange's own status text) or `failed` |
+| `fundkit_credentials` | `provider` (`doppler`/`manual`), `exchanges`, `resume?` | the next private card to open |
+| `fundkit_secret_submit` | `stepId`, `file` | the next card, or `ready` (with `resume`) |
+| `fundkit_secret_cancel` | `stepId` | `cancelled`; a manual entry in progress keeps nothing |
+
+When an exchange has no credentials, `topup_prepare`, `topup_confirm` and `topup_status` answer
+`CREDENTIALS_NEEDED` with a `choiceStep` (Doppler Service Token first and default, manual entry second) and a
+`resume` call.
+
+**Exactly once.** The signed transaction and its hash are written to the journal (atomic write, fsync) before
+the broadcast; any later confirm of that plan returns the journaled hash without signing again, across
+repeated confirms, restarts and timeouts. When the broadcast outcome is unclear (timeout, dropped connection)
+the result is `status: "unknown"` with the hash; it is never retried.
+
+**Exchange deposit status mapping.** Binance (`sapi/v1/capital/deposit/hisrec`, [docs](https://developers.binance.com/docs/wallet/capital/deposite-history)):
+`0` pending, `1` and `6` credited, `2` failed, `7` (Wrong Deposit) and `8` (Waiting User confirm) held, `0` with
+`travelRuleStatus` 1 held. Bybit (`/v5/asset/deposit/query-record`, [docs](https://bybit-exchange.github.io/docs/v5/enum#depositstatus)):
+`3`, `10012`, `70012` credited; `4`, `70011` failed; `0`, `1`, `2`, `7`, `10011`, `70013` pending. Any
+undocumented value is reported as `pending` with the raw value.
+
+### Hold and refusal codes
+
+Every hold says that nothing was sent (`nothingSent: true`) and gives a plain reason.
+
+| Code | Meaning |
+| --- | --- |
+| `UNKNOWN_EXCHANGE` | the exchange is not `binance` or `bybit` |
+| `AMOUNT_INVALID`, `AMOUNT_NOT_POSITIVE` | the amount is not a plain positive decimal such as `2` or `10.5` |
+| `AMOUNT_TOO_PRECISE` | more decimal places than the token has (18 on BSC, 6 on Arbitrum) |
+| `NETWORK_UNSUPPORTED` | the named network is not `bsc` or `arbitrum` |
+| `DEPOSIT_DISABLED` | the named network's USDT deposit is disabled or busy on the account |
+| `NO_NETWORK_ENABLED` | USDT deposits are disabled on every supported network (names each) |
+| `NETWORK_NOT_LISTED`, `AMBIGUOUS_ROWS`, `BAD_RESPONSE`, `WRONG_CHAIN`, `WRONG_COIN` | the exchange's answer is missing, ambiguous or for something else |
+| `CONTRACT_MISMATCH` | the exchange's USDT contract for the network is not the table's |
+| `MEMO_REQUIRED` | the exchange requires a memo/tag on that network |
+| `READS_DISAGREE` | the two deposit address reads disagree |
+| `ADDRESS_INVALID`, `ADDRESS_CHECKSUM`, `ADDRESS_ZERO`, `ADDRESS_IS_CONTRACT`, `ADDRESS_IS_HOT_WALLET` | the deposit address is not a usable EVM recipient |
+| `DEPOSIT_MINIMUM_UNREADABLE` | the exchange publishes a minimum that is not an exact decimal |
+| `BELOW_DEPOSIT_MINIMUM` | the amount is below the exchange's published deposit minimum |
+| `KEY_CANNOT_READ`, `KEY_NOT_MAIN_ACCOUNT`, `EXCHANGE_ERROR` | the exchange key cannot do the reads, or the exchange call failed |
+| `CREDENTIALS_NEEDED` | the exchange has no API credentials in this session (with `choiceStep`) |
+| `HOT_WALLET_LOCKED` | no Doppler session, or the signer is not running |
+| `RPC_UNAVAILABLE`, `RPC_WRONG_CHAIN` | the chain could not be read, or the RPC serves another chain |
+| `DECIMALS_MISMATCH` | the token's on-chain decimals differ from the table |
+| `INSUFFICIENT_BALANCE` | the amount is above the hot wallet's on-chain USDT balance |
+| `PLAN_UNKNOWN`, `PLAN_CORRUPT`, `PLAN_EXPIRED`, `PLAN_NOT_SENT` | no such plan, a journal entry failing its hash, an expired plan, a status query for a plan never sent |
+| `CARD_DECLINED` | the card was declined, cancelled or closed (final for the plan) |
+| `ELICITATION_UNSUPPORTED` | the MCP client cannot show the card |
+| `ADDRESS_CHANGED` | the deposit address re-read after approval differs from the plan (final) |
+| `HOT_WALLET_CHANGED` | the signer's address is not the plan's hot wallet (final) |
+| `CONFIRM_IN_PROGRESS` | another confirm of the same plan is running |
+| `GAS_ESTIMATE_FAILED`, `BROADCAST_REJECTED` | not sent: e.g. too little BNB/ETH for the network fee, said in plain words |
+| `SIGNED_TX_MISMATCH`, `UNEXPECTED_ERROR` | an internal check failed; nothing sent |
+| `TOKEN_FORMAT`, `TOKEN_REJECTED`, `MISSING_SECRETS`, `KEY_MALFORMED`, `DOPPLER_*` | the Doppler Service Token or a Doppler secret could not be used |
+| `VALUE_REFUSED`, `FILE_*`, `STEP_*` | a private card's value or file was refused, or the card is no longer open |
+
+## Environment
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `FUNDKIT_STATE_DIR` | `${XDG_STATE_HOME:-$HOME/.local/state}/fundkit/v2` | the plan journal |
+| `FUNDKIT_RPC_BSC` | `https://bsc-dataseed.bnbchain.org` | BNB Smart Chain RPC |
+| `FUNDKIT_RPC_ARBITRUM` | `https://arb1.arbitrum.io/rpc` | Arbitrum One RPC |
+| `FUNDKIT_DOPPLER_API` | `https://api.doppler.com` | tests only: a loopback fake Doppler (any other value is refused) |
+
+## Development
+
+```sh
+npm ci
+npm test          # node --test, all tests; the integration tests need anvil
+npx eslint .
+npx prettier --check .
+```
+
+The integration tests run against a local [anvil](https://getfoundry.sh/) chain from **Foundry 1.10.1**
+(`anvil` on `PATH`, or `ANVIL_BIN`); without it they fail with the install hint:
+
+```sh
+curl -L https://foundry.paradigm.xyz | bash
+~/.foundry/bin/foundryup --install 1.10.1
+export PATH="$HOME/.foundry/bin:$PATH"
+```
+
+The mock USDT (`tests/fixtures/MockUSDT.sol`) and its compiled artifact (`tests/fixtures/MockUSDT.json`, solc
+0.8.30 via forge 1.10.1) are committed; tests do not compile. They copy its runtime code onto the real USDT
+address of the local chain, so the network table is used unchanged. No test contacts a real exchange, Doppler
+or a public RPC.
+
+Pinned dependencies: `ccxt` 4.5.85, `@modelcontextprotocol/sdk` 1.32.2, `zod` 3.25.76, `viem` 2.58.8.

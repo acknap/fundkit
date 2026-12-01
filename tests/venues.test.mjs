@@ -255,3 +255,34 @@ for (const exchange of ['binance', 'bybit']) {
     assert.equal(await holdCode(chooseNetwork(make(true, true), 'tron')), 'NETWORK_UNSUPPORTED');
   });
 }
+
+test('ccxtClient builds pinned ccxt clients with every method the adapters call (no network)', async () => {
+  const { ccxtClient } = await import('../src/venues/index.mjs');
+  const methods = {
+    binance: [
+      'sapiGetAccountApiRestrictions',
+      'sapiGetCapitalConfigGetall',
+      'fetchDepositAddress',
+      'sapiGetCapitalDepositAddressList',
+      'sapiGetCapitalDepositHisrec',
+    ],
+    bybit: [
+      'privateGetV5UserQueryApi',
+      'privateGetV5AssetCoinQueryInfo',
+      'fetchDepositAddressesByNetwork',
+      'privateGetV5AssetDepositQueryAddress',
+      'privateGetV5AssetDepositQueryRecord',
+    ],
+  };
+  for (const [exchange, names] of Object.entries(methods)) {
+    const client = await ccxtClient(exchange, { apiKey: 'k'.repeat(16), secret: 's'.repeat(16) });
+    assert.equal(client.version === undefined || typeof client.version === 'string', true);
+    for (const name of names) assert.equal(typeof client[name], 'function', `${exchange}.${name}`);
+    assert.equal(client.options.networks.ARBITRUM, NETWORKS.arbitrum.ids[exchange]);
+    assert.equal(client.options.networks.BEP20, NETWORKS.bsc.ids[exchange]);
+  }
+  // The installed package is the pinned one (ccxt 4.5.85 reports itself as '4.5.84' in ccxt.version).
+  const fs = await import('node:fs');
+  const manifest = new URL('../node_modules/ccxt/package.json', import.meta.url);
+  assert.equal(JSON.parse(fs.readFileSync(manifest, 'utf8')).version, '4.5.85');
+});
