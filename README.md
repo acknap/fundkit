@@ -54,7 +54,7 @@ destination account (a live read). You may name one (`bsc` or `arbitrum`).
 | 1 | `bsc` | 56 | `0x55d398326f99059fF775485246999027B3197955` | 18 | `https://bsc-dataseed.bnbchain.org` (`FUNDKIT_RPC_BSC`) |
 | 2 | `arbitrum` | 42161 | `0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9` | 6 | `https://arb1.arbitrum.io/rpc` (`FUNDKIT_RPC_ARBITRUM`) |
 
-Exchange network ids (ccxt 4.5.85): Binance `BSC` / `ARBITRUM`, Bybit `BSC` / `ARBI`. Before every send fundkit
+Exchange network ids (ccxt 4.5.95): Binance `BSC` / `ARBITRUM`, Bybit `BSC` / `ARBI`. Before every send fundkit
 reads the token's `decimals()` on-chain and holds if it differs from this table.
 
 ## Install
@@ -448,4 +448,4 @@ The mock USDT (`tests/fixtures/MockUSDT.sol`) and its compiled artifact (`tests/
 address of the local chain, so the network table is used unchanged. No test contacts a real exchange, Doppler
 or a public RPC.
 
-Pinned dependencies: `ccxt` 4.5.85, `@modelcontextprotocol/sdk` 1.32.2, `zod` 3.25.76, `viem` 2.58.8.
+Pinned dependencies: `ccxt` 4.5.95, `@modelcontextprotocol/sdk` 1.32.2, `zod` 3.25.76, `viem` 2.58.8.

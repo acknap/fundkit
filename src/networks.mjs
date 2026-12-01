@@ -1,6 +1,6 @@
 // The EVM networks fundkit sends USDT on, in the order it tries them when the owner names none.
 //
-// Exchange network ids are the ones ccxt 4.5.85 maps the unified codes to
+// Exchange network ids are the ones ccxt 4.5.95 maps the unified codes to
 // (node_modules/ccxt/js/src/binance.js and bybit.js, `options.networks`):
 // Binance BEP20 -> 'BSC', ARBITRUM -> 'ARBITRUM'; Bybit BEP20 -> 'BSC', ARBITRUM -> 'ARBI'.
 // `ccxtCode` is ccxt's unified network code, used with ccxt's unified deposit-address calls.

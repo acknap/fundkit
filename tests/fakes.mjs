@@ -1,4 +1,4 @@
-// Fake ccxt-like exchange clients with the response shapes of Binance and Bybit (as ccxt 4.5.85
+// Fake ccxt-like exchange clients with the response shapes of Binance and Bybit (as ccxt 4.5.95
 // returns them for the calls fundkit makes). No test contacts a real exchange.
 
 import { NETWORKS } from '../src/networks.mjs';

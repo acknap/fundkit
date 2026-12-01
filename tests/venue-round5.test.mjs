@@ -5,8 +5,8 @@
 // - R2-6 (I5 at the ccxt boundary): the wire type of every exchange amount fundkit uses (minimum,
 //   dust, credited amount) is taken from the raw HTTP response text, through the real pinned ccxt
 //   client. A JSON number holds even when ccxt turned it into a string (it re-quotes every number of
-//   a response that holds an integer above 2^53: ccxt 4.5.85 js/src/base/Exchange.js:1133-1156 and
-//   1228-1235). On 9dcf021 `0.5000000000000000001` sent as a JSON number was accepted.
+//   a response that holds an integer above 2^53: ccxt 4.5.95 js/src/base/Exchange.js:1137-1160 and
+//   1232-1239). On 9dcf021 `0.5000000000000000001` sent as a JSON number was accepted.
 // - R2-7: only an explicit documented "disabled" value skips a network in the default choice; an
 //   unreadable deposit-enable flag holds, naming the network and the field. On 9dcf021 Binance
 //   `depositEnable: null` and Bybit `chainDeposit: null` were skipped as disabled.

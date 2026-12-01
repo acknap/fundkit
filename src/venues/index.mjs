@@ -15,8 +15,8 @@ export function createVenue(exchange, client) {
 /**
  * A real ccxt client for `exchange` with the given API credentials, recording the JSON type of every
  * response field as sent (wire.mjs, I5): spot markets only, and on
- * Binance without the margin pair lists (`fetchMargins: false`; ccxt 4.5.85
- * js/src/binance.js:1365 and 3477-3484 otherwise call sapi/v1/margin/allPairs and
+ * Binance without the margin pair lists (`fetchMargins: false`; ccxt 4.5.95
+ * js/src/binance.js:1370 and 3468-3475 otherwise call sapi/v1/margin/allPairs and
  * sapi/v1/margin/isolated/allPairs in loadMarkets, which a read-only key may not be allowed to call).
  */
 export async function ccxtClient(exchange, { apiKey, secret }) {

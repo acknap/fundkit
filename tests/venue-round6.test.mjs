@@ -1,7 +1,7 @@
 // Repair round 6, venue reads through the real pinned ccxt client (raw HTTP bodies, parsed by ccxt):
 // - E4: every exchange field fundkit decides on is checked against its documented JSON type as it
 //   was on the wire (wire.mjs), not as ccxt handed it over. ccxt re-quotes every number of a
-//   response that holds an integer above 2^53 (ccxt 4.5.85 js/src/base/Exchange.js:1133-1156), so a
+//   response that holds an integer above 2^53 (ccxt 4.5.95 js/src/base/Exchange.js:1137-1160), so a
 //   JSON number 1 reached fundkit as the string "1". On ed50302 a Bybit `chainDeposit` sent as the
 //   number 1 was read as the documented string "1" (deposits open), a numeric `depositType` 0 as
 //   "normal deposit", a numeric contract suffix as a contract string, and string status codes as

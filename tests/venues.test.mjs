@@ -546,10 +546,10 @@ test('ccxtClient builds pinned ccxt clients with every method the adapters call 
     assert.equal(client.options.networks.ARBITRUM, NETWORKS.arbitrum.ids[exchange]);
     assert.equal(client.options.networks.BEP20, NETWORKS.bsc.ids[exchange]);
   }
-  // The installed package is the pinned one (ccxt 4.5.85 reports itself as '4.5.84' in ccxt.version).
+  // The installed package is the pinned one (read from its manifest: ccxt.version may lag the package).
   const fs = await import('node:fs');
   const manifest = new URL('../node_modules/ccxt/package.json', import.meta.url);
-  assert.equal(JSON.parse(fs.readFileSync(manifest, 'utf8')).version, '4.5.85');
+  assert.equal(JSON.parse(fs.readFileSync(manifest, 'utf8')).version, '4.5.95');
 });
 
 // Review finding 9: Binance markets load without the margin endpoints a read-only key may not call.

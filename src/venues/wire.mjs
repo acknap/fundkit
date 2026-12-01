@@ -1,12 +1,12 @@
 // The JSON type each exchange field had on the wire (I5 at the ccxt boundary).
 //
-// ccxt parses every HTTP response itself (ccxt 4.5.85 js/src/base/Exchange.js:1181-1222,
+// ccxt parses every HTTP response itself (ccxt 4.5.95 js/src/base/Exchange.js:1185-1228,
 // handleRestResponse -> parseJson) and may change the type of a number: when a response holds an
 // integer above 2^53, it re-quotes every number of the response as a string and parses it again
-// (Exchange.js:1133-1156 parseJson, 1228-1235 onJsonResponse), so a JSON number such as
+// (Exchange.js:1137-1160 parseJson, 1232-1239 onJsonResponse), so a JSON number such as
 // 0.5000000000000000001 reaches fundkit as the string "0.5000000000000000001", indistinguishable
 // from a decimal string the exchange sent. ccxt also keeps the raw text of the last response
-// (`last_http_response`, Exchange.js:1205-1207, on by default: :123 and :318), but that is one
+// (`last_http_response`, Exchange.js:1209-1211, on by default: :181 and :378), but that is one
 // slot per client, overwritten by any concurrent request, so it is not used.
 //
 // trackWireTypes wraps the client's parseJson, which ccxt calls once per response with that

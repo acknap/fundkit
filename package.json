@@ -19,7 +19,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
-    "ccxt": "4.5.85",
+    "ccxt": "4.5.95",
     "viem": "2.58.8",
     "zod": "3.25.76"
   },
