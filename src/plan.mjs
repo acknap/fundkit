@@ -75,7 +75,9 @@ export function buildPlan({
     depositAddress: { address: deposit.address, memo: null, source: deposit.source, readAt: deposit.readAt },
     amount,
     amountUnits: amountUnits.toString(),
+    // The USDT balance on this plan's network only (round 13: the card line names it).
     hotWalletBalance: balance,
+    hotWalletBalanceNetwork: network.key,
     depositMinimum: planMinimum(minimum),
     depositDust: planDust(dust),
   };

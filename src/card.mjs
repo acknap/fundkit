@@ -26,7 +26,8 @@ export function cardText(plan) {
     `  read at (UTC): ${plan.depositAddress.readAt}`,
     `  memo/tag: ${plan.depositAddress.memo ?? 'none'}`,
     `Amount: ${plan.amount} USDT (${plan.amountUnits} token units)`,
-    `Hot-wallet USDT balance: ${plan.hotWalletBalance} USDT`,
+    // The balance on the plan's network only, never a total over networks (round 13).
+    `Hot-wallet USDT balance on ${plan.network.label}: ${plan.hotWalletBalance} USDT`,
     plan.depositMinimum.text,
     ...(plan.depositDust ? [plan.depositDust.text] : []),
     `Created: ${plan.createdAt}; expires: ${plan.expiresAt}`,

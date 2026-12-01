@@ -9,7 +9,8 @@ export function registerTopupTools(server, tools) {
     {
       description:
         "Plan a USDT top-up of the owner's own Binance or Bybit account from the fundkit hot wallet. Reads the " +
-        'deposit address from the exchange account and the hot-wallet balance on-chain. Returns a plan (expires ' +
+        "deposit address from the exchange account and the hot wallet's USDT balance on the chosen network " +
+        '(that network only). Returns a plan (expires ' +
         'in 15 minutes) or a hold with the exact reason. Sends nothing.',
       inputSchema: {
         exchange: z.string().describe('binance or bybit'),

@@ -31,6 +31,7 @@ test('prepare: a complete, hashed plan', async (t) => {
   assert.equal(plan.amount, '2');
   assert.equal(plan.amountUnits, (2n * UNITS.bsc).toString());
   assert.equal(plan.hotWalletBalance, '10');
+  assert.equal(plan.hotWalletBalanceNetwork, 'bsc');
   assert.equal(plan.depositMinimum.text, 'Destination deposit minimum unknown.');
   assert.equal(Date.parse(plan.expiresAt) - Date.parse(plan.createdAt), 15 * 60_000);
   assert.equal(plan.hash, planHash(plan));

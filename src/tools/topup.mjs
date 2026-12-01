@@ -198,7 +198,7 @@ export function createTopupTools({
         plan,
         next:
           'Show the owner every plan field (amount, exchange, network, deposit address with its source and ' +
-          'read time, hot-wallet balance, minimum, dust threshold if any, expiry), then call topup_confirm with plan.planId. ' +
+          'read time, hot-wallet USDT balance on the plan network, minimum, dust threshold if any, expiry), then call topup_confirm with plan.planId. ' +
           'fundkit opens one confirmation card; only the owner approves it.',
       };
     } catch (error) {
