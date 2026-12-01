@@ -1,0 +1,43 @@
+// Registration of the three top-up tools.
+
+import { z } from 'zod';
+import { jsonResult } from '../result.mjs';
+
+export function registerTopupTools(server, tools) {
+  server.registerTool(
+    'topup_prepare',
+    {
+      description:
+        "Plan a USDT top-up of the owner's own Binance or Bybit account from the fundkit hot wallet. Reads the " +
+        'deposit address from the exchange account and the hot-wallet balance on-chain. Returns a plan (expires ' +
+        'in 15 minutes) or a hold with the exact reason. Sends nothing.',
+      inputSchema: {
+        exchange: z.string().describe('binance or bybit'),
+        amount: z.string().describe('Exact decimal USDT amount, e.g. "2" or "10.5"'),
+        network: z.string().optional().describe('bsc or arbitrum; omit to use the first enabled one'),
+      },
+    },
+    async (args) => jsonResult(await tools.prepare(args)),
+  );
+  server.registerTool(
+    'topup_confirm',
+    {
+      description:
+        'Open the one confirmation card for a prepared plan. Only if the owner approves it: re-check the plan, ' +
+        'sign and broadcast exactly once. Returns the transaction hash and an explorer link. A repeated call ' +
+        'returns the first result and never sends again.',
+      inputSchema: { planId: z.string() },
+    },
+    async (args) => jsonResult(await tools.confirm(args)),
+  );
+  server.registerTool(
+    'topup_status',
+    {
+      description:
+        "Status of a sent top-up: the on-chain receipt and the exchange's deposit record matched by " +
+        'transaction hash: pending, credited (amount), held (the exchange status text) or failed.',
+      inputSchema: { planId: z.string() },
+    },
+    async (args) => jsonResult(await tools.status(args)),
+  );
+}

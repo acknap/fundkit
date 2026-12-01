@@ -1,0 +1,74 @@
+// A top-up plan: every field the owner approves, a canonical hash over them, and its expiry.
+
+import crypto from 'node:crypto';
+
+export const PLAN_TTL_MS = 15 * 60_000;
+export const MINIMUM_UNKNOWN = 'Destination deposit minimum unknown.';
+const PLAN_ID = /^tp-[0-9a-f]{32}$/;
+
+export const isPlanId = (id) => typeof id === 'string' && PLAN_ID.test(id);
+
+/** JSON with object keys sorted at every level, so equal plans always hash equally. */
+export function canonicalJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    const keys = Object.keys(value)
+      .filter((key) => value[key] !== undefined)
+      .sort();
+    return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+/** sha256 over the canonical JSON of every plan field except `hash` itself. */
+export function planHash(plan) {
+  const fields = { ...plan };
+  delete fields.hash;
+  return `sha256:${crypto.createHash('sha256').update(canonicalJson(fields)).digest('hex')}`;
+}
+
+/** The minimum as the plan records it. */
+export function planMinimum(minimum) {
+  if (!minimum.known) return { known: false, value: null, field: minimum.field, text: MINIMUM_UNKNOWN };
+  return {
+    known: true,
+    value: minimum.value,
+    field: minimum.field,
+    text: `Destination deposit minimum: ${minimum.value} USDT (${minimum.field}).`,
+  };
+}
+
+export function buildPlan({
+  exchange,
+  exchangeLabel,
+  network,
+  hotWallet,
+  deposit,
+  amount,
+  amountUnits,
+  balance,
+  minimum,
+  now,
+}) {
+  const plan = {
+    planId: `tp-${crypto.randomBytes(16).toString('hex')}`,
+    createdAt: new Date(now).toISOString(),
+    expiresAt: new Date(now + PLAN_TTL_MS).toISOString(),
+    hotWallet,
+    exchange,
+    exchangeLabel,
+    network: { key: network.key, label: network.label, chainId: network.chainId },
+    token: { symbol: 'USDT', contract: network.usdt, decimals: network.decimals },
+    depositAddress: { address: deposit.address, memo: null, source: deposit.source, readAt: deposit.readAt },
+    amount,
+    amountUnits: amountUnits.toString(),
+    hotWalletBalance: balance,
+    depositMinimum: planMinimum(minimum),
+  };
+  plan.hash = planHash(plan);
+  return plan;
+}
+
+export function isExpired(plan, now) {
+  return now >= Date.parse(plan.expiresAt);
+}

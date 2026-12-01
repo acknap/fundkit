@@ -1,0 +1,148 @@
+// On-chain reads and the broadcast, through a viem public client per network. No retries: a raw
+// transaction is sent at most once by fundkit, and an unclear outcome is reported as unknown.
+
+import {
+  createPublicClient,
+  encodeFunctionData,
+  erc20Abi,
+  http,
+  HttpRequestError,
+  RpcRequestError,
+  TimeoutError,
+  TransactionNotFoundError,
+  TransactionReceiptNotFoundError,
+} from 'viem';
+import { hold } from './errors.mjs';
+import { rpcUrl } from './networks.mjs';
+
+const RPC_TIMEOUT_MS = 20_000;
+
+/** A short, plain description of a viem error (never a secret: the MCP process holds no key). */
+export function errorText(error) {
+  return String(error?.shortMessage ?? error?.message ?? 'unknown error').split('\n')[0];
+}
+
+function findCause(error, type) {
+  return typeof error?.walk === 'function' ? error.walk((cause) => cause instanceof type) : null;
+}
+
+/**
+ * How a failed broadcast ended: `rejected` when the node answered with a JSON-RPC error (it did
+ * not take the transaction), `unknown` for anything else (timeout, dropped connection, an
+ * HTTP error, or an answer that says the node already knows the transaction).
+ */
+export function broadcastOutcome(error) {
+  const text = `${error?.shortMessage ?? ''} ${error?.details ?? ''} ${error?.message ?? ''}`;
+  if (/already known|known transaction|already imported/i.test(text)) return 'unknown';
+  if (findCause(error, HttpRequestError) || findCause(error, TimeoutError)) return 'unknown';
+  if (findCause(error, RpcRequestError)) return 'rejected';
+  return 'unknown';
+}
+
+export function isInsufficientFunds(error) {
+  const text = `${error?.shortMessage ?? ''} ${error?.details ?? ''} ${error?.message ?? ''}`;
+  return /insufficient funds|insufficient balance for transfer|gas required exceeds allowance/i.test(text);
+}
+
+export function createChain(network, { env = process.env } = {}) {
+  const url = rpcUrl(network, env);
+  const client = createPublicClient({ transport: http(url, { retryCount: 0, timeout: RPC_TIMEOUT_MS }) });
+
+  async function read(what, fn) {
+    try {
+      return await fn();
+    } catch (error) {
+      throw hold('RPC_UNAVAILABLE', `could not read ${what} on ${network.label} (${errorText(error)})`);
+    }
+  }
+
+  return {
+    network,
+    url,
+
+    /** Hold unless the RPC endpoint serves this network's chain id. */
+    async checkChainId() {
+      const id = await read('the chain id', () => client.getChainId());
+      if (id !== network.chainId) {
+        throw hold(
+          'RPC_WRONG_CHAIN',
+          `the RPC endpoint for ${network.label} serves chain id ${id}, not ${network.chainId}`,
+        );
+      }
+    },
+
+    tokenDecimals() {
+      return read('the USDT decimals', () =>
+        client.readContract({ address: network.usdt, abi: erc20Abi, functionName: 'decimals' }),
+      );
+    },
+
+    tokenBalance(owner) {
+      return read('the USDT balance', () =>
+        client.readContract({
+          address: network.usdt,
+          abi: erc20Abi,
+          functionName: 'balanceOf',
+          args: [owner],
+        }),
+      );
+    },
+
+    nonce(address) {
+      return read('the nonce', () => client.getTransactionCount({ address, blockTag: 'pending' }));
+    },
+
+    /** {gasPrice} on a chain without a base fee, else {maxFeePerGas, maxPriorityFeePerGas}. */
+    async fees() {
+      return read('the network fee', async () => {
+        const block = await client.getBlock({ blockTag: 'latest' });
+        if (block.baseFeePerGas === null || block.baseFeePerGas === undefined) {
+          return { gasPrice: await client.getGasPrice() };
+        }
+        const { maxFeePerGas, maxPriorityFeePerGas } = await client.estimateFeesPerGas({ type: 'eip1559' });
+        return { maxFeePerGas, maxPriorityFeePerGas };
+      });
+    },
+
+    /** Gas for transfer(to, amount) from `from`; throws the viem error on failure. */
+    estimateTransferGas({ from, to, amountUnits }) {
+      const data = encodeFunctionData({ abi: erc20Abi, functionName: 'transfer', args: [to, amountUnits] });
+      return client.estimateGas({ account: from, to: network.usdt, data });
+    },
+
+    /** Send the signed transaction once. Throws the viem error on failure (see broadcastOutcome). */
+    broadcast(raw) {
+      return client.sendRawTransaction({ serializedTransaction: raw });
+    },
+
+    /** The receipt, or null while the transaction is not mined. */
+    async receipt(hash) {
+      try {
+        return await client.getTransactionReceipt({ hash });
+      } catch (error) {
+        if (
+          findCause(error, TransactionReceiptNotFoundError) ||
+          error instanceof TransactionReceiptNotFoundError
+        ) {
+          return null;
+        }
+        throw hold('RPC_UNAVAILABLE', `could not read the receipt on ${network.label} (${errorText(error)})`);
+      }
+    },
+
+    /** The transaction as the node knows it (mempool or chain), or null. */
+    async transaction(hash) {
+      try {
+        return await client.getTransaction({ hash });
+      } catch (error) {
+        if (findCause(error, TransactionNotFoundError) || error instanceof TransactionNotFoundError) {
+          return null;
+        }
+        throw hold(
+          'RPC_UNAVAILABLE',
+          `could not read the transaction on ${network.label} (${errorText(error)})`,
+        );
+      }
+    },
+  };
+}

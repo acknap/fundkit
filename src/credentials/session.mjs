@@ -64,6 +64,33 @@ export class CredentialSession {
   }
 
   /**
+   * The running signer; when it stopped but the Doppler session remains, start it again once. A
+   * failed restart drops the Doppler session, so the next fundkit_credentials opens a new card.
+   */
+  async ensureSigner() {
+    if (this.#signer) return this.#signer;
+    if (!this.#doppler || !this.#startSigner) return null;
+    try {
+      this.#adoptSigner(await this.#startSigner(this.#doppler.token()));
+      this.#log('signer restarted');
+    } catch (error) {
+      this.#log(`signer restart failed (${error.code ?? 'error'}); Doppler session dropped`);
+      this.#doppler.drop();
+      this.#doppler = null;
+      for (const [exchange, keys] of this.#keys) if (keys.source === 'doppler') this.#keys.delete(exchange);
+    }
+    return this.#signer;
+  }
+
+  #adoptSigner(signer) {
+    if (!signer) return;
+    this.#signer = signer;
+    signer.onExit?.(() => {
+      if (this.#signer === signer) this.#signer = null;
+    });
+  }
+
+  /**
    * The API credentials for one exchange: the manual entry, else the Doppler session's (read once
    * from Doppler and kept). Returns {apiKey, secret, source} or null; a Doppler read that fails
    * returns null and records the reason for `missingReason`.
@@ -216,13 +243,7 @@ export class CredentialSession {
       doppler = new DopplerClient(value, { env: this.#env });
       const wanted = step.exchanges.filter((exchange) => this.#keys.get(exchange)?.source !== 'manual');
       if (wanted.length > 0) await this.#loadFromDoppler(doppler, wanted);
-      const signer = this.#startSigner ? await this.#startSigner(value) : null;
-      if (signer) {
-        this.#signer = signer;
-        signer.onExit?.(() => {
-          if (this.#signer === signer) this.#signer = null;
-        });
-      }
+      this.#adoptSigner(this.#startSigner ? await this.#startSigner(value) : null);
     } catch (error) {
       doppler?.drop();
       for (const [exchange, keys] of this.#keys) if (keys.source === 'doppler') this.#keys.delete(exchange);
