@@ -18,7 +18,7 @@ const DAMAGED_NOTE =
   'This record fails its integrity checks (damage, damagedFields), so the plan is possibly sent and its payment ' +
   'status is unknown. The fields under `verified` passed their checks: they describe the payment this plan was ' +
   'for, not proof of what was signed or executed. Nothing else in the record is trusted. Never publish, submit ' +
-  'or broadcast anything from it; follow README.md, section "A damaged journal record halts all signing".';
+  'or broadcast anything from it; follow README.md, section "A damaged journal record".';
 
 /** {code, report} for plan `planId` in the journal under `stateDir`. */
 export async function inspectPlan(stateDir, planId) {

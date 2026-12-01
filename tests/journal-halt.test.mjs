@@ -1,8 +1,9 @@
-// Review round 5, decision 13 (spec version 4): the state directory is trusted local storage. If any
-// journal record fails to read, parse or pass its integrity checks, fundkit refuses all signing on
-// every wallet and chain until the owner resolves it (README). Such a record is "possibly sent", with
-// its recorded hash, the fields that passed and the damaged fields named; fundkit never infers wallet,
-// chain or nonce from data that failed a check.
+// Review round 5, decision 13: the state directory is trusted local storage. A journal record that
+// fails to read, parse or pass its integrity checks is "possibly sent", with its recorded hash, the
+// fields that passed and the damaged fields named; fundkit never infers wallet, chain or nonce from
+// data that failed a check. Spec version 4 then refused all signing on every wallet and chain; spec
+// version 5 blocks only the damaged record's own plan, so other plans on both chains are sent, and
+// every top-up result carries `journalWarning` naming the damaged record.
 //
 // On 9dcf021 a damaged record was attributed by the signer, chain and nonce recovered from the very
 // `tx.raw` that failed its checks: one changed hex digit gave a random signer and lifted the hold,
@@ -223,18 +224,14 @@ function possiblySentProblems(answer, { field, hash }) {
   return problems;
 }
 
-test('decision 13: any damaged journal record halts every confirm on every wallet and chain; the damaged plan is possibly sent with its recorded hash and damaged fields named', async (t) => {
+test('decision 13 (spec v5): any damaged journal record blocks only its own plan: plans on both chains are sent, with the warning naming it; the damaged plan is possibly sent with its recorded hash and damaged fields named', async (t) => {
   // The earlier transfer was signed and journaled but never reached the node: its nonce is unused.
-  const w = await world(t, { broadcastFault: 'swallow' });
+  const w = await world(t, { broadcastFault: 'swallow', balance: '100' });
   const session = await w.open();
   const earlier = (await prepare(session, { exchange: 'binance', amount: '1' })).answer.plan.planId;
   const first = (await confirm(session, earlier)).answer;
   assert.equal(first.status, 'unknown', JSON.stringify(first));
-  const bsc = (await prepare(session, { exchange: 'bybit', amount: '1' })).answer.plan.planId;
-  const arbitrum = (await prepare(session, { exchange: 'binance', amount: '1', network: 'arbitrum' })).answer
-    .plan.planId;
   const counter = countSignatures(session);
-  const cards = session.cards.length;
   const plans = path.join(w.stateDir, 'plans');
   const file = path.join(plans, `${earlier}.json`);
   const intactText = fs.readFileSync(file, 'utf8');
@@ -242,31 +239,34 @@ test('decision 13: any damaged journal record halts every confirm on every walle
   // The node takes broadcasts again: any plan that signed would now be sent.
   w.proxy.fault = null;
   const violations = [];
+  let n = 0;
   for (const [name, damage] of Object.entries(damages(intact))) {
     const target = damage.file ? path.join(plans, damage.file) : file;
     fs.writeFileSync(target, damage.text);
-    for (const [label, planId] of [
-      ['BSC', bsc],
-      ['Arbitrum', arbitrum],
+    // Another amount for every plan: none signs the damaged plan's own transaction.
+    n += 1;
+    const amount = `1.${String(n).padStart(2, '0')}`;
+    for (const [label, args] of [
+      ['BSC', { exchange: 'bybit', amount }],
+      ['Arbitrum', { exchange: 'binance', amount, network: 'arbitrum' }],
     ]) {
+      const { planId } = (await prepare(session, args)).answer.plan;
       const answer = await answerOf(() => session.call('topup_confirm', { planId }));
       const problems = [];
-      if (answer.error !== 'JOURNAL_DAMAGED') problems.push(`error ${JSON.stringify(answer.error)}`);
-      if (answer.txHash) {
-        problems.push(`signed ${answer.txHash}${answer.txHash === first.txHash ? ' (shared)' : ''}`);
-      }
+      if (answer.status !== 'sent') problems.push(`status ${JSON.stringify(answer.status ?? answer.error)}`);
+      if (answer.txHash === first.txHash) problems.push(`shared hash ${answer.txHash}`);
       const named = damage.file ?? `${earlier}.json`;
-      if (!(answer.damagedRecords ?? []).some((record) => record.file === named)) {
-        problems.push(`damagedRecords does not name ${named}`);
+      const warning = answer.journalWarning;
+      if (!(warning?.damagedRecords ?? []).some((record) => record.file === named)) {
+        problems.push(`journalWarning does not name ${named}`);
       }
-      if (!String(answer.message ?? '').includes(named)) problems.push(`message does not name ${named}`);
-      if (!/every wallet and chain|any wallet or chain/i.test(answer.message ?? '')) {
-        problems.push('message does not say all signing is halted');
+      if (!String(warning?.message ?? '').includes(named)) problems.push(`warning does not name ${named}`);
+      if (!/blocks only its own plan/i.test(warning?.message ?? '')) {
+        problems.push('warning does not say only its own plan is blocked');
       }
-      if (!/A damaged journal record halts all signing/.test(answer.message ?? '')) {
+      if (!/A damaged journal record/.test(warning?.unblock ?? '')) {
         problems.push('no pointer to the README procedure');
       }
-      if (answer.nothingSent !== true) problems.push('the held plan does not say it sent nothing');
       if (problems.length > 0) {
         violations.push(`${name} / confirm ${label}: ${problems.join(', ')} ${JSON.stringify(answer)}`);
       }
@@ -286,14 +286,9 @@ test('decision 13: any damaged journal record halts every confirm on every walle
     fs.writeFileSync(file, intactText);
   }
   assert.deepEqual(violations, []);
-  assert.equal(counter.signs, 0, 'nothing signed while a record was damaged');
-  assert.equal(session.cards.length, cards, 'no card while a record was damaged');
-  assert.equal(await w.hotTxCount('bsc'), 0);
-  assert.equal(await w.hotTxCount('arbitrum'), 0);
-  // With the record intact again: Arbitrum signs; BSC is held only by the intact earlier nonce.
-  const sent = (await confirm(session, arbitrum)).answer;
-  assert.equal(sent.status, 'sent', JSON.stringify(sent));
-  assert.equal((await confirm(session, bsc)).answer.error, 'EARLIER_TRANSFER_UNRESOLVED');
+  assert.equal(counter.signs, 2 * n, 'every other plan signed once; the damaged plan never again');
+  assert.equal(await w.hotTxCount('bsc'), n);
+  assert.equal(await w.hotTxCount('arbitrum'), n);
 });
 
 test('decision 13: a damaged record never names a wallet, chain or nonce recovered from its failed data except as unverified', async (t) => {

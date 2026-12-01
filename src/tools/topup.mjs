@@ -6,8 +6,13 @@
 //          address (it must be identical), takes the hot wallet's lock for the chain, signs,
 //          journals the signed transaction (fsync) and broadcasts it once. A plan with a journaled
 //          transaction is never signed or sent again, and no plan is signed while another plan's
-//          journaled transaction on the same wallet and chain has a nonce the chain has not used.
+//          (intact) journaled transaction on the same wallet and chain has a nonce the chain has not
+//          used.
 // status   reads the receipt and the exchange's deposit record matched by transaction hash.
+//
+// Decision 13 (spec v5): a damaged journal record blocks only its own plan (never signed or sent
+// again, answered as possibly sent) and contributes nothing to nonce accounting; every result of the
+// three tools carries `journalWarning` listing the damaged records until the owner resolves them.
 
 import { parseTransaction, decodeFunctionData, erc20Abi, keccak256 } from 'viem';
 import { compareDecimal, formatUnits, parseAmount } from '../amount.mjs';
@@ -30,15 +35,11 @@ const UNBLOCK = 'README.md, section "Unblocking a held wallet"';
 /** Where the owner's procedure for a wallet lock that does not clear is documented (X2). */
 const STUCK_LOCK = 'README.md, section "A wallet lock that will not clear"';
 /** Where the owner's procedure for a damaged journal record is documented (decision 13). */
-const HALT = 'README.md, section "A damaged journal record halts all signing"';
-/**
- * When a damaged record may be set aside (H2, repair round 9): only a mined transaction with its nonce
- * ends the case; a signed transaction no node shows now can still be broadcast and mined later.
- */
-const SET_ASIDE =
-  "Set a damaged record aside only once the explorer shows a mined transaction from the hot wallet with that record's " +
-  "nonce on that chain (the recorded transaction itself, which is then reconciled, or the owner's replacement or " +
-  'cancellation); equal pending and latest nonces do not prove that the recorded transaction can no longer be mined.';
+const HALT = 'README.md, section "A damaged journal record"';
+/** Before acting on a damaged record's hash, the owner checks it on the explorer (decision 13). */
+const CHECK_EXPLORER =
+  'Check the recorded hash on the explorer before acting on it: it is not verified, and a signed transaction that no ' +
+  'node shows now may still be mined later.';
 
 /** How long a confirm waits for another confirm on the same wallet and chain (signing, broadcast). */
 const WALLET_LOCK_WAIT_MS = 30_000;
@@ -346,8 +347,8 @@ export function createTopupTools({
               : 'its chain is not verified, so look it up on every explorer in `explorers`. ')
           : 'It names no readable transaction hash: check the hot wallet on the BSC and Arbitrum One explorers ' +
             "for this plan's transfer. ") +
-        'While a damaged record is in the journal, fundkit signs nothing on any wallet or chain. ' +
-        `What to do: ${HALT}. ${SET_ASIDE}`,
+        'Other plans are not affected. ' +
+        `What to do: ${HALT}. ${CHECK_EXPLORER}`,
     };
   }
 
@@ -598,17 +599,17 @@ export function createTopupTools({
   }
 
   /**
-   * Decision 13: while any journal record anywhere fails to read, parse or pass its checks, fundkit
-   * signs nothing on any wallet or chain (it may hold a transaction that was sent, and nothing in it
-   * can be trusted to say which wallet, chain or nonce). Then: the other intact records at or after
-   * signing from this plan's hot wallet on this network. Holds EARLIER_TRANSFER_UNRESOLVED while
-   * one of them has a nonce the chain has not used. Otherwise returns {next, others}: the lowest
-   * nonce above all of theirs (or null), and the list, for the duplicate check.
+   * The other intact records at or after signing from this plan's hot wallet on this network
+   * (decision 13: a damaged record contributes nothing; no wallet, chain or nonce is taken from it).
+   * Holds EARLIER_TRANSFER_UNRESOLVED while one of them has a nonce the chain has not used.
+   * Otherwise returns {next, others, damagedHashes}: the lowest nonce above all of theirs (or null),
+   * and, for the duplicate check, the list and the transaction hashes damaged records name.
    */
   async function walletNonces(plan, network, chain) {
     const wallet = plan.hotWallet.toLowerCase();
     const others = [];
-    for (const info of await otherRecords(plan)) {
+    const { intact, damagedHashes } = await otherRecords(plan);
+    for (const info of intact) {
       if (info.preSigning) continue;
       if (info.wallet.toLowerCase() !== wallet || info.chainId !== network.chainId) continue;
       others.push({
@@ -618,65 +619,93 @@ export function createTopupTools({
         nonce: info.nonce,
       });
     }
-    if (others.length === 0) return { next: null, others };
+    if (others.length === 0) return { next: null, others, damagedHashes };
     await chain.checkChainId();
     const confirmed = await chain.confirmedNonce(plan.hotWallet);
     const blocking = others.find((other) => other.nonce >= confirmed);
     if (blocking) throw unresolvedHold(blocking, { plan, network, confirmed });
-    return { next: Math.max(...others.map((other) => other.nonce)) + 1, others };
+    return { next: Math.max(...others.map((other) => other.nonce)) + 1, others, damagedHashes };
   }
 
   /**
-   * Every journal record other than this plan's, inspected, when every listed record is intact;
-   * throws JOURNAL_DAMAGED naming every damaged one otherwise (decision 13). This plan's own entry
-   * is inspected for damage like every other (H1, repair round 9: a read failure of its file during
-   * the scan holds); it is left out only of the returned list, which is for nonce accounting.
+   * Every intact journal record other than this plan's, inspected, for nonce accounting (`intact`).
+   * A damaged record is left out of it (decision 13): it blocks only its own plan, and no wallet,
+   * chain or nonce is taken from it. Only the transaction hashes it names (as journaled, and of its
+   * signed bytes; lower case) are collected (`damagedHashes`), so that a transaction identical to
+   * one a damaged record may have sent is never journaled for another plan (DUPLICATE_TRANSACTION).
    */
   async function otherRecords(plan) {
     const intact = [];
-    const broken = [];
+    const damagedHashes = new Map();
     for (const entry of journal.list()) {
+      if (entry.id === plan.planId) continue;
       const info = await inspectRecord(entry);
       if (info.trusted) {
-        if (entry.id !== plan.planId) intact.push(info);
-      } else {
-        log(`journal record ${info.file} is damaged (${info.damage}); all signing is held`);
-        broken.push(info);
+        intact.push(info);
+        continue;
+      }
+      for (const hash of [info.recordedHash, info.unverified?.hashOfSignedBytes]) {
+        if (typeof hash === 'string') damagedHashes.set(hash.toLowerCase(), info.file);
       }
     }
-    if (broken.length > 0) throw journalDamaged(broken, plan);
-    return intact;
+    return { intact, damagedHashes };
   }
 
-  /** JOURNAL_DAMAGED: every damaged record named; this plan was not signed (decision 13). */
-  function journalDamaged(broken, plan) {
-    const damagedRecords = broken.map((info) => ({
-      file: info.file,
-      ...(isPlanId(info.id) ? { planId: info.id } : {}),
-      damage: info.damage,
-      damagedFields: info.damagedFields,
-      verified: info.verified,
-      ...(info.recordedHash ? { recordedTxHash: info.recordedHash } : {}),
-      journalState: info.journalState,
-    }));
-    const list = broken
-      .map(
-        (info) =>
-          `${info.file} (${info.damage}${info.recordedHash ? `; recorded transaction ${info.recordedHash}, not verified` : ''})`,
-      )
-      .join('; ');
-    const plans = broken.filter((info) => isPlanId(info.id)).map((info) => info.id);
-    return hold(
-      'JOURNAL_DAMAGED',
-      `the journal in ${journal.plansDir} holds ${broken.length === 1 ? 'a damaged record' : `${broken.length} damaged records`}: ` +
-        `${list}. A damaged record may hold a transaction that was sent, and nothing in it can be trusted, so ` +
-        'fundkit signs nothing on any wallet or chain until the owner resolves it. This plan was not signed. ' +
-        `${NOTHING_SENT} ` +
-        (plans.length > 0 ? `Check ${plans.map((id) => `plan ${id}`).join(', ')} with topup_status; ` : '') +
-        `what to do: ${HALT}. ${SET_ASIDE} Then call topup_confirm for this plan again before it expires at ` +
-        `${plan.expiresAt}.`,
-      { damagedRecords, unblock: HALT },
-    );
+  /**
+   * The warning every result of the three tools carries while plans/ holds a damaged record
+   * (decision 13): each damaged record's plan id (when its file is named as a plan), file name,
+   * damage, the fields that passed and the hash as journaled (unverified), or null when every
+   * record is intact. For a file not named as a plan, this is the only report of what it holds.
+   */
+  async function journalWarning() {
+    let entries;
+    try {
+      entries = journal.list();
+    } catch (error) {
+      return {
+        damagedRecords: [],
+        unblock: HALT,
+        message:
+          `the journal directory ${journal.plansDir} could not be listed (${errorText(error)}), so damaged ` +
+          'records cannot be ruled out.',
+      };
+    }
+    const damagedRecords = [];
+    for (const entry of entries) {
+      const info = await inspectRecord(entry);
+      if (info.trusted) continue;
+      damagedRecords.push({
+        ...(isPlanId(info.id) ? { planId: info.id } : {}),
+        file: info.file,
+        damage: info.damage,
+        damagedFields: info.damagedFields,
+        verified: info.verified,
+        ...(info.recordedHash ? { recordedTxHash: info.recordedHash } : {}),
+        journalState: info.journalState,
+      });
+    }
+    if (damagedRecords.length === 0) return null;
+    const list = damagedRecords
+      .map((record) => (record.planId ? `plan ${record.planId} (${record.file})` : record.file))
+      .join(', ');
+    return {
+      damagedRecords,
+      unblock: HALT,
+      message:
+        `the journal in ${journal.plansDir} holds ${damagedRecords.length === 1 ? 'a damaged record' : `${damagedRecords.length} damaged records`}: ` +
+        `${list}. Each blocks only its own plan: fundkit never signs or sends it again and reports it as ` +
+        'possibly sent (see topup_status). Other plans are not affected. This warning stays until the owner ' +
+        `resolves each record: ${HALT}. ${CHECK_EXPLORER}`,
+    };
+  }
+
+  /** `tool` with the journal warning (decision 13) added to every result. */
+  function warned(tool) {
+    return async (...args) => {
+      const answer = await tool(...args);
+      const warning = await journalWarning();
+      return warning ? { ...answer, journalWarning: warning } : answer;
+    };
   }
 
   /** EARLIER_TRANSFER_UNRESOLVED for this plan, naming the blocking (intact) record and what to do. */
@@ -699,7 +728,7 @@ export function createTopupTools({
 
   async function signAndBroadcast({ record, plan, network, chain, signer, amountUnits, progress }) {
     const { planId } = plan;
-    const { next, others } = await walletNonces(plan, network, chain);
+    const { next, others, damagedHashes } = await walletNonces(plan, network, chain);
     const pending = await chain.nonce(plan.hotWallet);
     const nonce = next === null ? pending : Math.max(pending, next);
     const fees = await chain.fees();
@@ -724,11 +753,14 @@ export function createTopupTools({
     // nonce, here and on every later inspection of the record (src/record.mjs).
     const reservation = { planId, planHash: plan.hash, chainId: network.chainId, nonce };
     journal.save({ ...ready.record, nonceReservation: reservation });
-    // G2/G3 (repair round 8), in this order once the reservation is durable: decision 13's final
-    // scan of the whole journal (a record damaged during any earlier step, the reservation save
-    // included, stops signing here), then expiry, then the signer call, with nothing awaited
-    // between the expiry check and the call.
-    await otherRecords(plan);
+    // G2/G3 (repair round 8), in this order once the reservation is durable: this plan's own record
+    // read again (H1: damaged now, it is possibly sent and never signed, decision 13), then expiry,
+    // then the signer call, with nothing awaited between the expiry check and the call.
+    const reserved = await stillPrepared(plan);
+    if (reserved.answer) {
+      log(`plan ${planId}: the record changed after the nonce reservation; nothing was signed`);
+      return reserved.answer;
+    }
     if (isExpired(plan, now())) return expiredBeforeSigning(record, plan, 'before it was signed');
     const signed = await signer.signTransfer({
       chainId: network.chainId,
@@ -755,6 +787,15 @@ export function createTopupTools({
         'DUPLICATE_TRANSACTION',
         `the signed transaction is already journaled for plan ${twin.planId}, so it is not journaled or sent ` +
           `for this plan. ${NOTHING_SENT}`,
+      );
+    }
+    const damagedTwin = damagedHashes.get(signed.hash.toLowerCase());
+    if (damagedTwin) {
+      throw hold(
+        'DUPLICATE_TRANSACTION',
+        `the signed transaction ${signed.hash} is the one the damaged journal record ${damagedTwin} names (it ` +
+          'may have been sent already), so it is not journaled or sent for this plan. ' +
+          `${NOTHING_SENT} A transfer of another amount, or after the wallet's next transaction, signs differently.`,
       );
     }
 
@@ -823,7 +864,7 @@ export function createTopupTools({
     const final = { ...sent, ...outcome };
     // F2: the outcome is journaled only over the exact signed record this confirm wrote (read again
     // under the plan and wallet locks). A record that changed or was damaged during the broadcast is
-    // left exactly as it is: decision 13 then halts all signing, and the outcome is answered here.
+    // left exactly as it is (decision 13: the plan is then possibly sent), and the outcome is answered here.
     const before = journal.read(planId);
     if (before?.text !== written) {
       return changedDuringBroadcast(final, before);
@@ -878,7 +919,7 @@ export function createTopupTools({
    * The answer when the signed transaction's journal save failed or did not verify (F1): it was
    * never broadcast. "Nothing was sent" only while the plan's record is still its intact
    * `prepared` one (the save never replaced it); otherwise the record as it now stands is named
-   * (a damaged one halts all signing, decision 13).
+   * (a damaged one blocks this plan, decision 13).
    */
   async function notBroadcast(plan, signed, error) {
     const { planId } = plan;
@@ -913,7 +954,7 @@ export function createTopupTools({
         `the signed transaction ${signed.hash} was not journaled intact (${why}), so fundkit never broadcast it. ` +
         (info && !info.trusted
           ? `The journal record of plan ${planId} is now damaged (${info.damage}); it is left as it is, and ` +
-            `fundkit signs nothing on any wallet or chain until the owner resolves it: ${HALT}.`
+            `fundkit never signs or broadcasts this plan again. What to do: ${HALT}.`
           : `The journal record of plan ${planId} now ${entry ? `holds state ${JSON.stringify(info.record.state)}` : 'is missing'}; ` +
             'fundkit never signs or broadcasts this plan again.'),
     };
@@ -938,9 +979,7 @@ export function createTopupTools({
       message:
         `${answer.message} The journal record of plan ${plan.planId} ${state} while the transaction was being ` +
         `broadcast, so fundkit did not record this outcome over it and left it as it is. ` +
-        (before
-          ? 'While a damaged record is in the journal, fundkit signs nothing on any wallet or chain. '
-          : '') +
+        'fundkit never signs or broadcasts this plan again. ' +
         `Keep this transaction hash. What to do: ${HALT}.`,
     };
   }
@@ -1405,5 +1444,5 @@ export function createTopupTools({
     };
   }
 
-  return { prepare, confirm, status };
+  return { prepare: warned(prepare), confirm: warned(confirm), status: warned(status) };
 }

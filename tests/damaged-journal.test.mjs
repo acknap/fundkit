@@ -2,11 +2,11 @@
 // is "possibly sent". A record may be answered "nothing sent" only when it is readable, passes its
 // integrity checks and is in a state before any signing attempt. Every damaged record (unreadable,
 // unparsable, failing a check, missing fields, unknown state) is answered as unknown with the
-// transaction hash as journaled, never `nothingSent`, never a bare exception text. Since review
-// round 5 (decision 13, tests/journal-halt.test.mjs) a damaged record holds every new signature on
-// every wallet and chain, and nothing recovered from it decides anything: the hold tests below
-// expect JOURNAL_DAMAGED (on 9dcf021 they expected EARLIER_TRANSFER_UNRESOLVED attributed to the
-// wallet and chain recovered from the record).
+// transaction hash as journaled, never `nothingSent`, never a bare exception text. Nothing
+// recovered from a damaged record decides anything (on 9dcf021 a hold was attributed to the wallet
+// and chain recovered from the record). Spec v5 (decision 13 rewritten): a damaged record blocks
+// only its own plan and contributes nothing to another plan's nonce, so the tests below expect other
+// plans to be sent, with `journalWarning` naming the damaged record (spec v4: JOURNAL_DAMAGED).
 //
 // On 8cc130c: removing only `tx` from an `unknown` record let a second plan sign the same nonce
 // (R2-2); removing only `tx` from a `broadcast` record gave PLAN_NOT_SENT / PLAN_STATE_UNKNOWN with
@@ -172,50 +172,67 @@ test('damaged records after a mined transfer: never PLAN_NOT_SENT or nothingSent
   assert.equal((await w.outgoing()).length, 1);
 });
 
-test('damaged records hold a second plan (decision 13: JOURNAL_DAMAGED): no signature, never a shared hash (damage x state)', async (t) => {
-  const w = await world(t, { broadcastFault: 'swallow' });
+test('damaged records contribute nothing to another plan (spec v5): each later plan is sent with its own hash and the warning; the earlier plan is reported honestly (damage x state)', async (t) => {
+  const w = await world(t, { broadcastFault: 'swallow', balance: '100' });
   const session = await w.open();
   const earlier = (await prepare(session, { exchange: 'binance', amount: '1' })).answer.plan.planId;
   const first = (await confirm(session, earlier)).answer;
   assert.equal(first.status, 'unknown', JSON.stringify(first));
   const counter = countSignatures(session);
-  const later = (await prepare(session, { exchange: 'bybit', amount: '1' })).answer.plan.planId;
   const file = path.join(w.stateDir, 'plans', `${earlier}.json`);
   const intact = JSON.parse(fs.readFileSync(file, 'utf8'));
-  // The node takes broadcasts again: a second plan that signed would now be sent.
+  // The node takes broadcasts again: a later plan that signs is sent.
   w.proxy.fault = null;
   const violations = [];
+  const hashes = new Set([first.txHash]);
+  let n = 0;
   for (const [damage, make] of Object.entries(DAMAGES)) {
     for (const state of STATES) {
       fs.writeFileSync(file, make({ ...intact, state }));
+      // Another amount each time: the same amount to the same address with the damaged plan's nonce
+      // would be its very transaction (tests/damaged-per-plan.test.mjs, DUPLICATE_TRANSACTION).
+      n += 1;
+      const amount = `1.${String(n).padStart(2, '0')}`;
+      const later = (await prepare(session, { exchange: 'bybit', amount })).answer.plan.planId;
       const answer = await answerOf(() => session.call('topup_confirm', { planId: later }));
       const problems = [];
-      if (answer.error !== 'JOURNAL_DAMAGED') {
-        problems.push(`error ${JSON.stringify(answer.error)}`);
+      if (answer.status !== 'sent') problems.push(`status ${JSON.stringify(answer.status ?? answer.error)}`);
+      if (hashes.has(answer.txHash)) {
+        problems.push(
+          `hash ${answer.txHash}${answer.txHash === first.txHash ? ' (shared with the damaged plan)' : ''}`,
+        );
       }
-      if (answer.txHash) {
-        problems.push(`signed ${answer.txHash}${answer.txHash === first.txHash ? ' (shared)' : ''}`);
+      hashes.add(answer.txHash);
+      if (answer.journalWarning?.damagedRecords?.[0]?.planId !== earlier) {
+        problems.push('the warning does not name the earlier plan');
       }
-      if (answer.damagedRecords?.[0]?.planId !== earlier) problems.push('does not name the earlier plan');
-      if (answer.nothingSent !== true) problems.push('the held plan does not say it sent nothing');
-      if (!/A damaged journal record halts all signing/.test(answer.message ?? '')) {
+      if (!/A damaged journal record/.test(answer.journalWarning?.unblock ?? '')) {
         problems.push('no pointer to the README');
       }
+      const repeated = await answerOf(() => session.call('topup_confirm', { planId: earlier }));
+      problems.push(...damagedAnswerProblems(repeated, first.txHash, damage).map((p) => `earlier: ${p}`));
       if (problems.length > 0) {
         violations.push(`${damage} / ${state}: ${problems.join(', ')} ${JSON.stringify(answer)}`);
       }
     }
   }
   assert.deepEqual(violations, []);
-  assert.equal(counter.signs, 0, 'nothing signed for the second plan');
-  assert.equal(session.cards.length, 1, 'no card for the held plan');
-  assert.equal(await w.hotTxCount(), 0);
-  // The later plan is still confirmable, and is held only while the record is unresolved.
+  const later = Object.keys(DAMAGES).length * STATES.length;
+  assert.equal(counter.signs, later, 'each later plan signed once; the damaged plan never again');
+  assert.equal(await w.hotTxCount(), later);
+  assert.equal((await w.outgoing()).length, later);
+  // The damaged plan's transaction (nonce 0, never taken by the node) and the first later plan's
+  // competed for one nonce; the later one mined. Restored intact, the earlier plan is reported
+  // honestly: never credited without the credit, never "nothing sent".
   fs.writeFileSync(file, json(intact));
-  assert.equal((await confirm(session, later)).answer.error, 'EARLIER_TRANSFER_UNRESOLVED');
+  const status = body(await session.call('topup_status', { planId: earlier }));
+  assert.equal(status.txHash, first.txHash, JSON.stringify(status));
+  assert.notEqual(status.status, 'credited');
+  assert.equal(status.nothingSent, undefined);
+  assert.equal(status.journalWarning, undefined);
 });
 
-test('a damaged record holds every chain whatever it can be attributed to (decision 13); moving it out of plans/ resumes signing', async (t) => {
+test('a damaged record blocks only its own plan whatever it can be attributed to (spec v5): both chains sign, with the warning; moving it out of plans/ ends the warning', async (t) => {
   const w = await world(t);
   const session = await w.open();
   const bsc = (await prepare(session, { exchange: 'binance', amount: '1' })).answer.plan.planId;
@@ -233,11 +250,11 @@ test('a damaged record holds every chain whatever it can be attributed to (decis
   ]) {
     fs.writeFileSync(strayFile, text);
     for (const planId of [bsc, arbitrum]) {
-      const held = (await confirm(session, planId)).answer;
-      assert.equal(held.error, 'JOURNAL_DAMAGED', JSON.stringify(held));
-      assert.equal(held.damagedRecords[0].planId, stray);
-      assert.match(held.message, /any wallet or chain/);
-      assert.match(held.message, /A damaged journal record halts all signing/);
+      const answer = (await confirm(session, planId)).answer;
+      assert.equal(answer.status, 'sent', JSON.stringify(answer));
+      assert.equal(answer.journalWarning.damagedRecords[0].planId, stray);
+      assert.match(answer.journalWarning.message, /blocks only its own plan/);
+      assert.match(answer.journalWarning.unblock, /A damaged journal record/);
     }
     const strayStatus = body(await session.call('topup_status', { planId: stray }));
     assert.equal(strayStatus.error, 'PLAN_CORRUPT', JSON.stringify(strayStatus));
@@ -246,12 +263,13 @@ test('a damaged record holds every chain whatever it can be attributed to (decis
     assert.equal(strayStatus.hotWallet, undefined, 'no wallet taken from the damaged record');
     assert.equal(strayStatus.network, undefined, 'no network taken from the damaged record');
   }
-  assert.equal(counter.signs, 0);
-  // The owner moves the record out of plans/ (README): both chains sign again.
+  assert.equal(counter.signs, 2, 'each plan signed once, while the stray record was damaged');
+  // The owner moves the record out of plans/ (README): the warning ends.
   fs.mkdirSync(path.join(w.stateDir, 'set-aside'));
   fs.renameSync(strayFile, path.join(w.stateDir, 'set-aside', `${stray}.json`));
-  assert.equal((await confirm(session, bsc)).answer.status, 'sent');
-  assert.equal((await confirm(session, arbitrum)).answer.status, 'sent');
+  const after = (await confirm(session, bsc)).answer;
+  assert.equal(after.already, true);
+  assert.equal(after.journalWarning, undefined);
   assert.equal(counter.signs, 2);
 });
 

@@ -1,10 +1,11 @@
 // Repair round 8, G2 + G3: the order of the last steps before the signer call. The nonce
-// reservation is saved (write, fsync, rename, read back) first; then the whole journal is scanned
-// for damaged records (decision 13); then the plan's expiry is checked; then the signer is called,
-// with nothing awaited between the expiry check and the signer call. On c6ff89f the scan and the
-// expiry check ran before the reservation save (observed order: list > clock > reservation saved >
-// sign), so a damaged record or the plan's expiry that appeared during the save went unseen and the
-// plan was signed (and, for a damaged record, broadcast).
+// reservation is saved (write, fsync, rename, read back) first; then the plan's own record is read
+// again (spec v5, decision 13: a damaged record blocks only its own plan, so the whole-journal scan
+// of spec v4 became a re-read of this plan's record); then the plan's expiry is checked; then the
+// signer is called, with nothing awaited between the expiry check and the signer call. On c6ff89f
+// the checks ran before the reservation save (observed order: list > clock > reservation saved >
+// sign), so damage or the plan's expiry that appeared during the save went unseen and the plan was
+// signed.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -50,24 +51,37 @@ async function setup(t) {
   return { w, session, plan, counts, hooks, journal };
 }
 
-test('G2: a damaged record that appears while the nonce reservation is saved -> JOURNAL_DAMAGED, zero signer calls, zero broadcasts', async (t) => {
+test("G2 (spec v5): this plan's own record damaged while the nonce reservation is saved -> PLAN_CORRUPT, possibly sent, zero signer calls, zero broadcasts", async (t) => {
+  const { w, session, plan, counts, hooks, journal } = await setup(t);
+  hooks.onReservationSaved = () => {
+    fs.writeFileSync(path.join(journal.plansDir, `${plan.planId}.json`), '{ not json');
+  };
+  const { answer } = await confirm(session, plan.planId);
+  assert.equal(counts.reservationSaves, 1, 'the reservation was saved once');
+  assert.equal(answer.error, 'PLAN_CORRUPT', JSON.stringify(answer));
+  assert.equal(answer.possiblySent, true);
+  assert.equal(answer.nothingSent, undefined);
+  assert.equal(answer.journalWarning.damagedRecords[0].planId, plan.planId);
+  assert.equal(counts.signs, 0, 'the signer was never called');
+  assert.equal(counts.broadcasts, 0, 'nothing was broadcast');
+  assert.equal(await w.hotTxCount(), 0);
+  assert.equal((await w.outgoing()).length, 0, 'no transfer');
+});
+
+test("G2 (spec v5): another plan's record damaged while the nonce reservation is saved -> this plan is sent once, with the warning", async (t) => {
   const { w, session, plan, counts, hooks, journal } = await setup(t);
   hooks.onReservationSaved = () => {
     fs.writeFileSync(path.join(journal.plansDir, `${DAMAGED_ID}.json`), '{ not json');
   };
   const { answer } = await confirm(session, plan.planId);
-  assert.equal(counts.reservationSaves, 1, 'the reservation was saved once');
-  assert.equal(answer.error, 'JOURNAL_DAMAGED', JSON.stringify(answer));
-  assert.equal(answer.nothingSent, true);
+  assert.equal(answer.status, 'sent', JSON.stringify(answer));
   assert.ok(
-    answer.damagedRecords.some((entry) => entry.planId === DAMAGED_ID),
-    JSON.stringify(answer.damagedRecords),
+    answer.journalWarning.damagedRecords.some((entry) => entry.planId === DAMAGED_ID),
+    JSON.stringify(answer.journalWarning),
   );
-  assert.equal(counts.signs, 0, 'the signer was never called');
-  assert.equal(counts.broadcasts, 0, 'nothing was broadcast');
-  assert.equal(await w.hotTxCount(), 0);
-  assert.equal((await w.outgoing()).length, 0, 'no transfer');
-  assert.equal(session.app.journal.load(plan.planId).tx, undefined, 'nothing journaled as signed');
+  assert.equal(counts.signs, 1);
+  assert.equal(counts.broadcasts, 1);
+  assert.equal((await w.outgoing()).length, 1, 'one transfer');
 });
 
 test('G3: the clock passes expiry while the nonce reservation is saved -> PLAN_EXPIRED, zero signer calls, zero transfers', async (t) => {
@@ -88,7 +102,7 @@ test('G3: the clock passes expiry while the nonce reservation is saved -> PLAN_E
   assert.equal(status.state, 'refused');
 });
 
-test('G2/G3: an ordinary confirm records the order reservation saved > list > clock > sign', async (t) => {
+test('G2/G3: an ordinary confirm records the order reservation saved > own record read > clock > sign', async (t) => {
   const { w, session, plan, counts, hooks, journal } = await setup(t);
   const events = [];
   let armed = false;
@@ -97,10 +111,10 @@ test('G2/G3: an ordinary confirm records the order reservation saved > list > cl
     armed = true;
     return APPROVE();
   };
-  const list = journal.list.bind(journal);
-  journal.list = () => {
-    if (armed) events.push('list');
-    return list();
+  const read = journal.read.bind(journal);
+  journal.read = (id) => {
+    if (armed && id === plan.planId) events.push('read');
+    return read(id);
   };
   let offset = 0;
   Object.defineProperty(w.clock, 'offsetMs', {
@@ -124,9 +138,9 @@ test('G2/G3: an ordinary confirm records the order reservation saved > list > cl
   assert.ok(from >= 0, `events: ${events.join(' > ')}`);
   assert.deepEqual(
     events.slice(from),
-    ['reservation saved', 'list', 'clock', 'sign'],
+    ['reservation saved', 'read', 'clock', 'sign'],
     `events: ${events.join(' > ')}`,
   );
-  // Nothing of the scan or the expiry check comes after the signer call.
+  // Nothing of the re-read or the expiry check comes after the signer call.
   assert.equal(events.indexOf('sign'), events.length - 1);
 });

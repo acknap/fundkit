@@ -1,11 +1,9 @@
-// Repair round 9, H2: the README's procedure for a damaged journal record lets the owner set the
-// record aside only once the explorer shows a mined transaction from the hot wallet with that
-// record's nonce on that chain (the recorded transaction itself, or a replacement or cancellation the
-// owner sent). Equal pending and latest nonces and a wallet history without the transfer leave the
-// case unresolved: the signed payment can still be broadcast and mined later (the arbiter observed
-// nonces 0/0 and zero transfers, then the original hash mined). On 8635090 step 2 accepted exactly
-// that ("its pending and latest nonce are equal ... and sent this plan's transfer or not") before
-// step 3 set the record aside. The JOURNAL_DAMAGED and PLAN_CORRUPT answers now state the condition.
+// The README's procedure for a damaged journal record (decision 13). Spec v5: a damaged record blocks
+// only its own plan, so the procedure no longer resumes signing; it resolves the owner's view of
+// that plan. Kept from repair round 9 (H2): the owner checks the recorded hash on the explorer
+// before acting on it (it is not verified, and a signed transaction no node shows now may still be
+// mined later), and "Cancel it" in "Unblocking a held wallet" ends the approved transfer only once
+// the cancellation is mined. The PLAN_CORRUPT answer and the journal warning say the same.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -40,68 +38,45 @@ function steps(text) {
     } else if (current !== null && /^\s+\S/.test(line)) {
       out[current] += ` ${line.trim()}`;
     } else if (line.trim() !== '') {
-      // A line that is neither numbered nor indented ends the list (a blank line does not).
       current = null;
     }
   }
   return out;
 }
 
-const HALT = section('A damaged journal record halts all signing');
+const DAMAGED = section('A damaged journal record');
 
-test('H2: the set-aside step is conditioned on a mined transaction with that nonce on that chain', () => {
-  const all = steps(HALT);
-  const [number, setAside] = Object.entries(all).find(([, text]) => text.includes('set-aside')) ?? [];
-  assert.ok(setAside, `a step moves the file to set-aside: ${JSON.stringify(all)}`);
-  // The set-aside step itself states its condition, and it is a mined transaction with that nonce.
-  assert.match(setAside, /^Only once\b/, setAside);
-  assert.match(setAside, /mined transaction/, setAside);
-  assert.match(setAside, /nonce/, setAside);
-  // An earlier step establishes it: which transaction used that nonce (the recorded one, or the
-  // owner's replacement or cancellation), as the explorer shows it mined.
-  const earlier = Object.entries(all)
-    .filter(([n]) => Number(n) < Number(number))
-    .map(([, text]) => text)
-    .join(' ');
-  assert.match(earlier, /which transaction used/i, earlier);
-  assert.match(earlier, /replacement or cancellation/i, earlier);
-  // If the recorded transaction itself was mined, it is reconciled before signing resumes.
-  assert.match(HALT, /reconcil(e|ing)/i);
+test('v5: the procedure says the record blocks only its own plan, and the explorer check comes before the record is set aside', () => {
+  assert.match(DAMAGED.replace(/\s+/g, ' '), /blocks only its own plan/);
+  assert.doesNotMatch(DAMAGED, /halts all signing|signing resumes|on any wallet or chain/);
+  const all = steps(DAMAGED);
+  const [aside] = Object.entries(all).find(([, text]) => text.includes('set-aside')) ?? [];
+  const [check] = Object.entries(all).find(([, text]) => /explorer before acting on it/.test(text)) ?? [];
+  assert.ok(check, `a step checks the recorded hash on the explorer: ${JSON.stringify(all)}`);
+  assert.ok(aside, `a step moves the file to set-aside: ${JSON.stringify(all)}`);
+  assert.ok(Number(check) < Number(aside), 'the explorer check comes first');
+  assert.match(all[check], /not verified/);
+  assert.match(all[check], /reconcil/);
+  assert.match(all[check], /may still be mined later/);
 });
 
-test('H2: no condition rests only on equal pending and latest nonces or an empty wallet history', () => {
-  const sentences = HALT.replace(/\s+/g, ' ').split(/(?<=[.:])\s(?=[A-Z0-9])/);
-  const nonceSentences = sentences.filter((s) => /pending and latest nonce/i.test(s));
-  assert.ok(nonceSentences.length > 0, 'the section addresses equal nonces');
-  for (const sentence of nonceSentences) {
-    // Every mention says that it does not resolve the case.
-    assert.match(sentence, /\bdo(es)? not (resolve|prove)\b/, sentence);
-  }
-  // The 8635090 wording that accepted equal nonces and the wallet history as the check is gone.
-  assert.doesNotMatch(HALT, /its pending and latest nonce are equal\)/);
-  assert.doesNotMatch(HALT, /sent this plan's transfer \(its amount to its deposit address\) or not/);
-  // "Cancel it" ends the approved transfer only once the cancellation is mined.
+test('H2 (kept): "Cancel it" ends the approved transfer only once the cancellation is mined', () => {
   const unblock = section('Unblocking a held wallet');
   assert.match(unblock, /Cancel it\.\*\*[^]*once (that|the) (transaction|cancellation) is mined/i);
 });
 
-test('H2: the JOURNAL_DAMAGED and PLAN_CORRUPT answers point to the mined-transaction condition', async (t) => {
+test('v5: the PLAN_CORRUPT answer and the journal warning point to the explorer check and the README section', async (t) => {
   const w = await world(t);
   const session = await w.open();
   const { plan } = (await prepare(session, { exchange: 'binance', amount: '1' })).answer;
   fs.writeFileSync(path.join(session.app.journal.plansDir, `${DAMAGED_ID}.json`), '{ not json');
-  const held = (await confirm(session, plan.planId)).answer;
-  assert.equal(held.error, 'JOURNAL_DAMAGED', JSON.stringify(held));
+  const sent = (await confirm(session, plan.planId)).answer;
+  assert.equal(sent.status, 'sent', JSON.stringify(sent));
   const corrupt = body(await session.call('topup_status', { planId: DAMAGED_ID }));
   assert.equal(corrupt.error, 'PLAN_CORRUPT', JSON.stringify(corrupt));
-  for (const answer of [held, corrupt]) {
-    assert.match(answer.message, /set a damaged record aside only once/i, answer.message);
-    assert.match(
-      answer.message,
-      /mined transaction from the hot wallet with that record's nonce/,
-      answer.message,
-    );
-    assert.match(answer.message, /equal pending and latest nonces do not prove/i, answer.message);
+  for (const message of [sent.journalWarning.message, corrupt.message]) {
+    assert.match(message, /check the recorded hash on the explorer before acting on it/i, message);
+    assert.match(message, /README\.md, section "A damaged journal record"/, message);
   }
-  assert.equal((await w.outgoing()).length, 0, 'no transfer');
+  assert.match(corrupt.message, /Other plans are not affected/);
 });

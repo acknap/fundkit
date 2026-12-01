@@ -145,10 +145,10 @@ exact intact signed record is broadcast, and a failed save or check means no bro
 Before signing, the nonce chosen for the plan is journaled as a field of its own (`nonceReservation`: plan id,
 plan hash, chain id, nonce); the signed transaction must carry exactly that nonce, before the broadcast and on
 every later inspection of the record. Once that reservation is durable, and in this order immediately before the
-signer is called, the whole journal is scanned for damaged records (any one holds the confirm, `JOURNAL_DAMAGED`)
-and the plan's expiry is checked (`PLAN_EXPIRED`). After the broadcast, its outcome is journaled only over the exact signed
-record this confirm wrote: a record that changed or was damaged meanwhile is left as it is (so it halts all
-signing, see **A damaged journal record**) and the answer still carries the outcome and the hash, with
+signer is called, the plan's own record is read again (damaged now, the plan is possibly sent and is not signed,
+`PLAN_CORRUPT`) and the plan's expiry is checked (`PLAN_EXPIRED`). After the broadcast, its outcome is journaled only over the exact signed
+record this confirm wrote: a record that changed or was damaged meanwhile is left as it is (so that plan is
+possibly sent, see **A damaged journal record**) and the answer still carries the outcome and the hash, with
 `journalDamaged: true`; any later confirm of that plan returns the journaled hash without signing again, across
 repeated confirms, restarts and timeouts. Only a broadcast the node accepted is `status: "sent"`. Any other
 outcome once the transaction is journaled (an error answer from the node, including "insufficient funds" for
@@ -233,9 +233,17 @@ while the card was open, any other `.json` file in `plans/`) is never signed or 
 passes its hash check), every damaged field (`damagedFields`), the explorer link on the plan's network (or on
 every network, `explorers`, when the network is not verified) and the file's path. fundkit never takes a wallet,
 chain or nonce from data that failed a check: what damaged signed bytes decode to is shown only under
-`unverified`. While any damaged record is in `plans/`, every `topup_confirm`, on every wallet and chain, holds
-`JOURNAL_DAMAGED` (naming each damaged file) and signs nothing, until the owner resolves it as described in
-**A damaged journal record halts all signing**.
+`unverified`. A damaged record blocks only its own plan: it contributes nothing to another plan's nonce (the next
+nonce is the node's pending nonce, above the nonces of intact records), and other plans on any wallet and chain go
+on. Only the transaction hash a damaged record names (as journaled, or of its signed bytes) is used, to refuse a
+transaction identical to it for another plan (`DUPLICATE_TRANSACTION`). While any damaged record is in `plans/`,
+every `topup_prepare`, `topup_confirm` and `topup_status` result carries `journalWarning`: each damaged record
+(`damagedRecords`: plan id, file, damage, damaged fields, the fields that passed, the hash as journaled), until
+the owner resolves it as described in **A damaged journal record**. fundkit assumes no other process modifies the
+state directory while it runs; protection against deliberate tampering is out of scope. If a damaged record's
+transaction was not mined, a later plan's transaction from the same wallet and chain may take its nonce; then only
+one of the two mines, and each plan's status says what the chain and the exchange show for its own hash (never
+`credited` without the exchange's credit, never "nothing sent" for a journaled transaction).
 
 **Unblocking a held wallet.** fundkit never re-sends, re-signs or replaces a journaled transaction, so a
 transaction that was signed but never mined (for example the node refused it because the wallet had too little
@@ -261,7 +269,7 @@ used on chain. To unblock it, the owner:
      `topup_status` reports for that record (`possiblySent: true`, the plan fields that passed their checks
      under `verified`, which describe the intended payment and are no proof of what was signed or executed,
      `damage`, `damagedFields`, and the hash as journaled, unverified) and no signed bytes: do not take any
-     from the file; follow **A damaged journal record halts all signing** instead. `inspect` never creates
+     from the file; follow **A damaged journal record** instead. `inspect` never creates
      the state directory or anything in it.
    - **Cancel it.** In the owner's wallet app, send any transaction from the hot wallet with that nonce (for
      example 0 BNB/ETH to the wallet itself, with the nonce set by hand). Once that transaction is mined (check
@@ -285,39 +293,26 @@ a live confirmation, so `WALLET_BUSY` keeps naming the lock file and its pid. Th
    `CONFIRM_IN_PROGRESS`. Never remove a lock while a fundkit confirmation may be running.
 4. Calls `topup_confirm` again.
 
-**A damaged journal record halts all signing.** `JOURNAL_DAMAGED` names each damaged file in
-`$FUNDKIT_STATE_DIR/plans/` (`damagedRecords`). fundkit never resolves it by itself, never deletes or rewrites a
-damaged record, and never sends it again. The owner:
+**A damaged journal record.** A damaged record in `$FUNDKIT_STATE_DIR/plans/` blocks only its own plan: fundkit
+never signs or broadcasts that plan again, answers it as possibly sent (`PLAN_CORRUPT`), and lists it in the
+`journalWarning` of every top-up result. fundkit never resolves it by itself and never deletes or rewrites a
+damaged record. The owner:
 
-1. Calls `topup_status` for each damaged plan (a file not named as a plan: read it). The answer gives the
-   transaction hash as journaled (`txHash`) with its explorer link, or `explorers` on every network, the fields
-   that passed their checks and the damaged fields. A record may keep only its transaction hash (its signed
-   transaction is missing or unreadable, so there is no nonce): that hash never gets a receipt if the
-   transaction never reached the network, so nothing on chain can ever end the hold.
-2. Establishes on the explorer of the record's chain (every chain in `explorers` when the network is not
-   verified) which transaction used this record's nonce from the hot wallet. A signed transaction that no node
-   shows now can still be broadcast later (any node or relay that received it may pass it on) and be mined for
-   as long as its nonce is unused, so only a mined transaction with that nonce ends the case:
-   - **The recorded transaction itself was mined** (the journaled `txHash` shows a mined transaction from the hot
-     wallet): the original payment went out with that nonce.
-   - **A replacement or cancellation the owner sent was mined** with that nonce (the nonce under `unverified`,
-     or the one `fundkit inspect` reports there, as the damaged signed bytes decode it; for example by "Cancel
-     it" in **Unblocking a held wallet**, step 3): the recorded transaction can never be mined.
-
-   Equal pending and latest nonces, and a wallet history without this plan's transfer, do not resolve it: they
-   do not prove that the recorded transaction can no longer be mined (it was observed mining after both). Until
-   one of the two mined transactions above is found, the case is unresolved, the record stays in `plans/` and
-   the hold stays. A record whose transaction hash shows nothing and whose signed bytes give no nonce cannot be
-   resolved this way (step 1). Nothing in a damaged record is verified, so the owner
-   never publishes anything from it (its signed bytes may not be the approved transfer).
-3. Only once the explorer shows that mined transaction with the record's nonce (step 2), and, when it is the
-   recorded transaction itself, after reconciling it (the owner looks its hash up in the exchange's deposit
-   history, on the exchange's web page, to see whether it was credited, and keeps the hash), moves the file out
-   of `plans/` and keeps it, for example
+1. Calls `topup_status` for each damaged plan (a file not named as a plan: read its entry in `journalWarning`).
+   The answer gives the transaction hash as journaled (`txHash`) with its explorer link, or `explorers` on every
+   network, the fields that passed their checks and the damaged fields. A record may keep
+   only its transaction hash (its signed transaction is missing or unreadable): that hash never gets a receipt if
+   the transaction never reached the network.
+2. Checks the recorded hash on the explorer before acting on it: it is not verified. If the explorer shows it
+   mined from the hot wallet, the payment went out: the owner reconciles it by looking the hash up in the
+   exchange's deposit history, on the exchange's web page, and keeps the hash. If the explorer shows nothing, the
+   payment may still be mined later (a signed transaction that no node shows now can be passed on by any node or
+   relay that received it while its nonce is unused) or never. Nothing in a damaged record is verified, so the
+   owner never publishes anything from it (its signed bytes may not be the approved transfer).
+3. Moves the file out of `plans/` and keeps it, for example
    `mkdir -p "$FUNDKIT_STATE_DIR/set-aside" && mv "$FUNDKIT_STATE_DIR/plans/<file>" "$FUNDKIT_STATE_DIR/set-aside/"`.
-   fundkit reads only `plans/`, so signing resumes on the next `topup_confirm`. A moved plan is no longer known
-   to `topup_status`; the owner follows that transfer on the explorer and at the exchange.
-4. Calls `topup_confirm` for the held plan again before it expires, or prepares a new plan.
+   fundkit reads only `plans/`, so the warning ends. A moved plan is no longer known to `topup_status`; the owner
+   follows that transfer on the explorer and at the exchange.
 
 **Exchange deposit status mapping.** Binance (`sapi/v1/capital/deposit/hisrec`, [docs](https://developers.binance.com/docs/wallet/capital/deposite-history)):
 `0` pending, `1` and `6` credited, `2` (rejected) held as rejected by the exchange, `7` (Wrong Deposit) and `8` (Waiting User confirm) held; any
@@ -404,11 +399,10 @@ sent.
 | `CONFIRM_IN_PROGRESS` | another confirm of the same plan is running |
 | `WALLET_BUSY` | the hot wallet's lock on that chain stayed held for 30 s (normally by another confirm; the message names the lock file and its pid); nothing signed, the plan stays confirmable; `unblock` points to **A wallet lock that will not clear** |
 | `EARLIER_TRANSFER_UNRESOLVED` | another plan's intact journaled transaction from the same wallet on the same chain has a nonce the chain has not used yet (`blockingPlan`: its plan id, hash, nonce, state, explorer link); nothing signed, the plan stays confirmable; `unblock` points to **Unblocking a held wallet** |
-| `JOURNAL_DAMAGED` | a journal record in `plans/` is damaged (`damagedRecords`: each file, plan id, damage, damaged fields, recorded hash): fundkit signs nothing on any wallet or chain until the owner resolves it; nothing signed, the plan stays confirmable; `unblock` points to **A damaged journal record halts all signing** |
-| `DUPLICATE_TRANSACTION` | the signed transaction is already journaled for another plan; not journaled or sent |
+| `DUPLICATE_TRANSACTION` | the signed transaction is already journaled for another plan, or is the one a damaged record names (its hash as journaled or of its signed bytes); not journaled or sent |
 | `GAS_ESTIMATE_FAILED` | not sent: the fee estimate failed before the broadcast attempt (e.g. too little BNB/ETH for the network fee), said in plain words. A refusal at or after the broadcast attempt is not a hold: it is `status: "unknown"` with the hash and the node's own words (see **Gas**) |
 | `PLAN_CHANGED` | when the signed transaction was about to be journaled, the plan's record no longer held the nonce this confirm reserved: the signature was discarded (never journaled or broadcast), nothing sent; call `topup_confirm` again before the plan expires |
-| `JOURNAL_WRITE_FAILED`, `JOURNAL_VERIFY_FAILED` | a journal record could not be written durably (write, fsync or rename failed), or did not read back exactly as written. Before signing, or when the record still reads back as the plan's intact `prepared` record: nothing sent (`nothingSent: true`). After signing otherwise: the signed transaction was never broadcast (`broadcastAttempted: false`, its `txHash`, no `nothingSent`), the plan is never signed again, and a damaged record halts all signing (`unblock`) |
+| `JOURNAL_WRITE_FAILED`, `JOURNAL_VERIFY_FAILED` | a journal record could not be written durably (write, fsync or rename failed), or did not read back exactly as written. Before signing, or when the record still reads back as the plan's intact `prepared` record: nothing sent (`nothingSent: true`). After signing otherwise: the signed transaction was never broadcast (`broadcastAttempted: false`, its `txHash`, no `nothingSent`), the plan is never signed again, and a damaged record blocks that plan (`unblock`) |
 | `BROADCAST_UNKNOWN`, `BROADCAST_UNACKNOWLEDGED` | not holds: the journaled `failure.code` of a broadcast whose outcome is unknown (the node answered an error or the connection failed; the node answered something other than the transaction's own hash). The answer is `status: "unknown"` with the hash, never "nothing sent" |
 | `READ_FAILED`, `RPC_RECEIPT_MISMATCH`, `RPC_TRANSACTION_MISMATCH`, `HISTORY_INCOMPLETE` | under `unavailable` in `topup_status`: a read failed without a code of its own; this node's receipt or transaction for the hash carries another or a malformed hash (its evidence is not used); the exchange deposit history search did not complete (see **Deposit lookup**) |
 | `SIGNED_TX_MISMATCH`, `UNEXPECTED_ERROR` | an internal check failed; nothing sent (after the signed transaction was journaled, `UNEXPECTED_ERROR` is its journaled `failure.code` and the answer is `status: "unknown"` with the hash) |

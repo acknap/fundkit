@@ -4,9 +4,10 @@
 // that decodes, hashes to the journaled hash, was signed by the plan's hot wallet on the plan's
 // chain and is exactly the plan's transfer. Only a trusted record in a state before any signing
 // attempt (`prepared`, `refused`) may ever be answered "nothing sent". Every other record
-// (unreadable, unparsable, failing a check, missing fields, unknown state) is possibly sent, and
-// while one exists fundkit signs nothing on any wallet or chain. For such a record every failed
-// check is named; what its damaged bytes decode to is shown only as unverified and never used.
+// (unreadable, unparsable, failing a check, missing fields, unknown state) is possibly sent: its plan
+// is never signed or sent again, and it contributes nothing to any other plan's nonce (spec v5).
+// For such a record every failed check is named; what its damaged bytes decode to is shown only as
+// unverified and never used.
 //
 // The nonce: before signing, confirm journals the nonce it chose for the plan as a field of its own,
 // `nonceReservation` {planId, planHash, chainId, nonce}, bound to the plan. A record at or after

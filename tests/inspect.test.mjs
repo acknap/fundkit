@@ -42,11 +42,7 @@ function inspect(stateDir, planId) {
 
 test('F8: the damaged-record procedure in the README contains no publish or submit instruction', () => {
   const readme = fs.readFileSync(README, 'utf8');
-  const damaged = section(
-    readme,
-    '**A damaged journal record halts all signing.**',
-    '**Exchange deposit status mapping.**',
-  );
+  const damaged = section(readme, '**A damaged journal record.**', '**Exchange deposit status mapping.**');
   assert.match(damaged, /never publishes anything from it/i);
   // Apart from that prohibition, no word of publishing, submitting or sending signed bytes.
   const instructions = damaged.replace(/never publishes anything from it/gi, '');

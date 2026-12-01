@@ -2,7 +2,10 @@
 // damage, the current plan's own entry included; the current plan is left out only when the other
 // plans are collected for nonce accounting. On 8635090 the scan skipped the current plan's entry
 // before looking at its read result, so one EIO on the plan's own file during that scan was ignored
-// and the plan was signed and broadcast.
+// and the plan was signed and broadcast. Spec v5: the final step before signing re-reads only this
+// plan's own record; an unreadable record blocks its own plan, so the answer is PLAN_CORRUPT
+// (possibly sent, with the journal warning naming the file), never "nothing sent", and nothing is
+// signed.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,7 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { confirm, prepare, world } from './world.mjs';
 
-test("H1: an EIO on the current plan's own file during the final scan -> JOURNAL_DAMAGED naming it, zero signer calls, zero broadcasts", async (t) => {
+test("H1: an EIO on the current plan's own file at the re-read after the nonce reservation -> PLAN_CORRUPT, possibly sent, zero signer calls, zero broadcasts", async (t) => {
   const w = await world(t, { rpcProxy: true });
   const session = await w.open();
   const counts = { signs: 0, broadcasts: 0, injected: 0 };
@@ -45,11 +48,11 @@ test("H1: an EIO on the current plan's own file during the final scan -> JOURNAL
     return read.call(this, file, ...rest);
   });
   const { answer } = await confirm(session, plan.planId);
-  assert.equal(counts.injected, 1, 'the read failure was injected once, in the final scan');
-  assert.equal(answer.error, 'JOURNAL_DAMAGED', JSON.stringify(answer));
-  const named = answer.damagedRecords?.find((entry) => entry.file === `${plan.planId}.json`);
-  assert.ok(named, JSON.stringify(answer.damagedRecords));
-  assert.match(named.damage, /EIO/);
+  assert.equal(counts.injected, 1, 'the read failure was injected once, at the re-read');
+  assert.equal(answer.error, 'PLAN_CORRUPT', JSON.stringify(answer));
+  assert.equal(answer.possiblySent, true);
+  assert.equal(answer.nothingSent, undefined);
+  assert.match(answer.damage, /EIO/);
   assert.match(answer.message, new RegExp(`${plan.planId}\\.json`));
   assert.equal(counts.signs, 0, 'the signer was never called');
   assert.equal(counts.broadcasts, 0, 'nothing was broadcast');

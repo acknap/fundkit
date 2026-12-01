@@ -54,14 +54,17 @@ USDT from one EVM hot wallet. See README.md for behaviour, secrets and tools.
   holds for `topup_status` without exchange credentials or with a failed read too (`unavailable`).
 - `src/record.mjs` decides what a journal record can be trusted for. Only an intact `prepared`/`refused` record
   is ever "nothing sent"; every other record (unreadable, truncated, failing a check, unknown state) is
-  `PLAN_CORRUPT`, possibly sent (decision 13). While any damaged record (or any other `.json` file) is in
-  `plans/`, no confirm signs, on any wallet or chain (`JOURNAL_DAMAGED`). Never take a wallet, chain, nonce or
-  hash decision from data that failed a check; such values appear only under `unverified`. Read journal files
+  `PLAN_CORRUPT`, possibly sent (decision 13, spec v5). A damaged record (or any other `.json` file in `plans/`)
+  blocks only its own plan: never signed or sent again; it contributes nothing to other plans' nonces, and every
+  `topup_prepare`/`topup_confirm`/`topup_status` result carries `journalWarning` listing it. There is no global
+  or per-wallet halt. Never take a wallet, chain or nonce decision from data that failed a check; such values
+  appear only under `unverified`. Its recorded hashes are used only to refuse an identical transaction for
+  another plan (`DUPLICATE_TRANSACTION`). Read journal files
   only through `Journal#read`/`Journal#list` and `inspectRecord`. After the card, re-read the record under the
   plan lock on every branch and never overwrite a record that is no longer this plan's intact `prepared` one.
-- Before the signer call, in this order: the nonce reservation is saved (durable), then the final whole-journal
-  damage scan (decision 13), then the expiry check, then the signer call, with nothing awaited between the
-  expiry check and the call (`tests/sign-order.test.mjs`). Expiry is also checked after every read, wait and estimate.
+- Before the signer call, in this order: the nonce reservation is saved (durable), then this plan's own record is
+  read again (damaged or changed: not signed), then the expiry check, then the signer call, with nothing awaited
+  between the expiry check and the call (`tests/sign-order.test.mjs`). Expiry is also checked after every read, wait and estimate.
 - Exchange amounts (minimum, dust, credited amount) come only from decimal strings that were JSON strings on the
   wire (`src/venues/wire.mjs`); never convert a number. An unreadable deposit-enable flag holds; only the
   documented disabled value skips a network.
@@ -75,6 +78,6 @@ USDT from one EVM hot wallet. See README.md for behaviour, secrets and tools.
   without a receipt from this node is "mined, outcome unknown", never "not mined".
 - A card whose `topup_confirm` request is cancelled (its abort signal) before the answer is unanswered.
 - Nonces: hold the wallet+chain lock from the nonce choice through the broadcast attempt, and never sign while
-  another plan's journaled transaction on that wallet and chain has an unused nonce.
+  another plan's intact journaled transaction on that wallet and chain has an unused nonce.
 - No test may contact a real exchange, Doppler or a public RPC; use the fakes in `tests/`.
 - Pin dependencies exactly.

@@ -240,11 +240,11 @@ test('the hot-wallet key never appears in any tool result, MCP message, log line
     amount: '1',
     network: 'arbitrum',
   });
-  // Review round 5, decision 13: any damaged record holds every chain (JOURNAL_DAMAGED).
-  assert.equal(
-    (await call(session, 'topup_confirm', { planId: arbitrumPlan.plan.planId })).error,
-    'JOURNAL_DAMAGED',
-  );
+  // Spec v5, decision 13: the damaged record blocks only its own plan; another plan is sent, and
+  // the result carries the journal warning naming the damaged record.
+  const arbitrumSent = await call(session, 'topup_confirm', { planId: arbitrumPlan.plan.planId });
+  assert.equal(arbitrumSent.status, 'sent');
+  assert.ok(arbitrumSent.journalWarning.damagedRecords.some((entry) => entry.planId === planned.plan.planId));
   // A changed digit in the signed transaction: what it decodes to is shown only as unverified.
   const raw = `${damaged.tx.raw.slice(0, -3)}${damaged.tx.raw.at(-3) === 'f' ? 'e' : 'f'}${damaged.tx.raw.slice(-2)}`;
   fs.writeFileSync(

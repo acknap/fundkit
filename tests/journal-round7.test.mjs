@@ -6,8 +6,9 @@
 //   of fs.writeSync was ignored: a short write left a truncated record in place and the transaction
 //   was broadcast anyway.
 // - F2: the broadcast outcome is journaled only over the exact intact signed record this confirm
-//   wrote; a record damaged while the broadcast was in flight is left as it is (decision 13 halts all
-//   signing) and the outcome is answered with the hash. On 670d068 `{...sent, ...outcome}` was saved
+//   wrote; a record damaged while the broadcast was in flight is left as it is (decision 13: its plan
+//   is possibly sent; spec v5: other plans go on, with the journal warning) and the outcome is
+//   answered with the hash. On 670d068 `{...sent, ...outcome}` was saved
 //   over the damaged file, so the damage vanished and signing went on.
 // - F3: the nonce chosen for a plan is journaled as its own field (`nonceReservation`, bound to the
 //   plan id and plan hash) before signing, compared with the signed transaction before the broadcast
@@ -121,7 +122,7 @@ test('F1: a save that makes no progress or fails: zero broadcast calls, and the 
   assert.equal(await w.hotTxCount(), 0);
 });
 
-test('F1: a signed record that does not read back as written: zero broadcast calls, the damage stays and halts signing', async (t) => {
+test('F1: a signed record that does not read back as written: zero broadcast calls, the damage stays and blocks its plan; another plan is sent with the warning', async (t) => {
   const { w, session, count } = await counted(t);
   const { planId } = (await prepare(session, { exchange: 'binance', amount: '1' })).answer.plan;
   const file = recordFile(w, planId);
@@ -145,11 +146,16 @@ test('F1: a signed record that does not read back as written: zero broadcast cal
   assert.equal(fs.statSync(file).size, 300, 'the damaged record is left as it is');
   const other = (await prepare(session, { exchange: 'binance', amount: '1', network: 'arbitrum' })).answer
     .plan;
-  assert.equal((await confirm(session, other.planId)).answer.error, 'JOURNAL_DAMAGED');
-  assert.equal(await w.hotTxCount('arbitrum'), 0);
+  const sent = (await confirm(session, other.planId)).answer;
+  assert.equal(sent.status, 'sent', JSON.stringify(sent));
+  assert.equal(sent.journalWarning.damagedRecords[0].planId, planId);
+  assert.equal(await w.hotTxCount('arbitrum'), 1);
+  const again = (await confirm(session, planId)).answer;
+  assert.equal(again.error, 'PLAN_CORRUPT', JSON.stringify(again));
+  assert.equal(count.broadcasts, 0, 'the damaged plan is never broadcast');
 });
 
-test('F2: a record damaged while its broadcast is in flight stays damaged; the outcome is answered with the hash; signing halts', async (t) => {
+test('F2: a record damaged while its broadcast is in flight stays damaged; the outcome is answered with the hash; its plan is blocked, another plan is sent', async (t) => {
   const { w, session, count } = await counted(t);
   const { planId } = (await prepare(session, { exchange: 'binance', amount: '1' })).answer.plan;
   const file = recordFile(w, planId);
@@ -164,18 +170,21 @@ test('F2: a record damaged while its broadcast is in flight stays damaged; the o
   assert.match(answer.txHash ?? '', /^0x[0-9a-f]{64}$/, JSON.stringify(answer));
   assert.equal(answer.status, 'sent', JSON.stringify(answer));
   assert.equal(answer.journalDamaged, true, JSON.stringify(answer));
-  assert.match(answer.unblock, /A damaged journal record halts all signing/);
+  assert.match(answer.unblock, /A damaged journal record/);
+  assert.equal(answer.journalWarning.damagedRecords[0].planId, planId);
   assert.deepEqual(fs.readFileSync(file), damaged, 'the damaged bytes were not overwritten');
-  // Later: the damaged record halts signing on the other chain too, and status reports it possibly sent.
+  // Later: status reports the damaged plan possibly sent; another plan is sent, with the warning.
   const other = (await prepare(session, { exchange: 'bybit', amount: '1', network: 'arbitrum' })).answer.plan;
-  const held = (await confirm(session, other.planId)).answer;
-  assert.equal(held.error, 'JOURNAL_DAMAGED', JSON.stringify(held));
+  const sent = (await confirm(session, other.planId)).answer;
+  assert.equal(sent.status, 'sent', JSON.stringify(sent));
+  assert.equal(sent.journalWarning.damagedRecords[0].planId, planId);
   const status = body(await session.call('topup_status', { planId }));
   assert.equal(status.error, 'PLAN_CORRUPT', JSON.stringify(status));
-  assert.equal(await w.hotTxCount('arbitrum'), 0);
+  assert.equal(await w.hotTxCount('arbitrum'), 1);
+  assert.equal(count.broadcasts, 1, 'the damaged plan was broadcast once, never again');
 });
 
-test("F3: a record carrying another plan's valid signed transaction is damage: status is PLAN_CORRUPT and all signing halts", async (t) => {
+test("F3: a record carrying another plan's valid signed transaction is damage: status is PLAN_CORRUPT, and the warning names it on another plan's send", async (t) => {
   const { w, session } = await counted(t);
   const first = (await prepare(session, { exchange: 'binance', amount: '1' })).answer.plan;
   const second = (await prepare(session, { exchange: 'binance', amount: '1' })).answer.plan;
@@ -197,8 +206,10 @@ test("F3: a record carrying another plan's valid signed transaction is damage: s
   assert.equal(status.error, 'PLAN_CORRUPT', JSON.stringify(status));
   const third = (await prepare(session, { exchange: 'binance', amount: '1', network: 'arbitrum' })).answer
     .plan;
-  assert.equal((await confirm(session, third.planId)).answer.error, 'JOURNAL_DAMAGED');
-  assert.equal(await w.hotTxCount('arbitrum'), 0);
+  const sent = (await confirm(session, third.planId)).answer;
+  assert.equal(sent.status, 'sent', JSON.stringify(sent));
+  assert.equal(sent.journalWarning.damagedRecords[0].planId, first.planId);
+  assert.equal(await w.hotTxCount('arbitrum'), 1);
 });
 
 test('F3: the nonce reservation is journaled before signing, bound to the plan; a signed record without one, or bound to another plan, is damage', async (t) => {
