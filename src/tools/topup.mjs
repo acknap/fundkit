@@ -51,7 +51,6 @@ function holdBody(error, extra = {}) {
     message: error.message,
     nothingSent: true,
     ...(error.blockingPlan ? { blockingPlan: error.blockingPlan } : {}),
-    ...(error.damagedRecords ? { damagedRecords: error.damagedRecords } : {}),
     ...(error.unblock ? { unblock: error.unblock } : {}),
     ...extra,
   };

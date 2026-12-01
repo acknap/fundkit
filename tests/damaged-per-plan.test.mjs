@@ -170,3 +170,23 @@ for (const [name, damage] of Object.entries({
     assert.equal(broadcasts, 1);
   });
 }
+
+test('v5 decision 13: when plans/ cannot be listed, the result is kept and the warning says damaged records cannot be ruled out', async (t) => {
+  const w = await world(t);
+  const session = await w.open();
+  const { journal } = session.app;
+  const list = journal.list.bind(journal);
+  let failing = false;
+  journal.list = () => {
+    if (failing) throw Object.assign(new Error('EIO: i/o error, scandir'), { code: 'EIO' });
+    return list();
+  };
+  const planned = (await prepare(session, { exchange: 'binance', amount: '1' })).answer;
+  failing = true;
+  const status = body(await session.call('topup_status', { planId: planned.plan.planId }));
+  failing = false;
+  assert.equal(status.error, 'PLAN_NOT_SENT', JSON.stringify(status));
+  assert.deepEqual(status.journalWarning.damagedRecords, []);
+  assert.match(status.journalWarning.message, /could not be listed \(EIO/);
+  assert.match(status.journalWarning.message, /cannot be ruled out/);
+});
