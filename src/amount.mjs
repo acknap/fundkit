@@ -37,3 +37,16 @@ export function formatUnits(units, decimals) {
   const fraction = (absolute % scale).toString().padStart(decimals, '0').replace(/0+$/, '');
   return `${sign}${absolute / scale}${fraction ? `.${fraction}` : ''}`;
 }
+
+/**
+ * Compare two exact nonnegative decimal strings ("2", "0.5000…"): -1, 0 or 1. Both are scaled to
+ * the longer of their two fractional parts, so any number of fractional digits compares exactly.
+ */
+export function compareDecimal(a, b) {
+  const [aWhole, aFraction = ''] = a.split('.');
+  const [bWhole, bFraction = ''] = b.split('.');
+  const scale = Math.max(aFraction.length, bFraction.length);
+  const left = BigInt(aWhole + aFraction.padEnd(scale, '0'));
+  const right = BigInt(bWhole + bFraction.padEnd(scale, '0'));
+  return left < right ? -1 : left > right ? 1 : 0;
+}

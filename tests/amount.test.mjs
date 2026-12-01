@@ -65,3 +65,18 @@ test('formatUnits gives the shortest exact decimal', () => {
   assert.equal(formatUnits(1n, 6), '0.000001');
   assert.equal(formatUnits(0n, 6), '0');
 });
+
+test('compareDecimal: exact at any precision, beyond 36 fractional digits too (review round 3, D7)', async () => {
+  const { compareDecimal } = await import('../src/amount.mjs');
+  const zeros = (n) => '0'.repeat(n);
+  assert.equal(compareDecimal('2', `0.5${zeros(36)}`), 1);
+  assert.equal(compareDecimal(`0.5${zeros(36)}`, '2'), -1);
+  assert.equal(compareDecimal('2', `2.${zeros(40)}`), 0);
+  assert.equal(compareDecimal(`2.${zeros(40)}`, '2'), 0);
+  assert.equal(compareDecimal('2', `2.${zeros(36)}1`), -1);
+  assert.equal(compareDecimal(`2.${zeros(36)}1`, `2.${zeros(36)}`), 1);
+  assert.equal(compareDecimal('2', `1.${'9'.repeat(39)}`), 1);
+  assert.equal(compareDecimal(`1.${'9'.repeat(60)}`, `1.${'9'.repeat(59)}`), 1);
+  assert.equal(compareDecimal('010.5', '10.50'), 0);
+  assert.equal(compareDecimal('0', '0.0'), 0);
+});

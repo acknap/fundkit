@@ -678,3 +678,41 @@ test('credentials: no exchange keys -> CREDENTIALS_NEEDED with resume; manual ke
   assert.match(locked.answer.message, /Doppler/);
   assert.equal(locked.answer.then.tool, 'fundkit_credentials');
 });
+
+// Review round 3, D7: the deposit minimum and dust threshold are compared exactly, at a precision
+// that covers both operands, also beyond 36 fractional digits. On 7fdef90 a minimum of
+// 0.5 written with 37 fractional digits held 2 USDT as below it.
+test('minimum and dust: exact comparison beyond 36 fractional digits (below, equal, above)', async (t) => {
+  const w = await world(t);
+  const session = await w.open();
+  const bybitMinimum = async (depositMin, amount) => {
+    w.clients.bybit.state.chains = { bsc: { chainDeposit: '1', depositMin } };
+    return (await prepare(session, { exchange: 'bybit', amount, network: 'bsc' })).answer;
+  };
+  const zeros = (n) => '0'.repeat(n);
+  // Above: the arbiter's case, 0.5 with 37 fractional digits.
+  const half = await bybitMinimum(`0.5${zeros(36)}`, '2');
+  assert.equal(half.status, 'planned', JSON.stringify(half));
+  // Above: 1.999… with 39 nines.
+  const nines = await bybitMinimum(`1.${'9'.repeat(39)}`, '2');
+  assert.equal(nines.status, 'planned', JSON.stringify(nines));
+  // Equal: 2 with 40 fractional zeros (the minimum is inclusive).
+  const equal = await bybitMinimum(`2.${zeros(40)}`, '2');
+  assert.equal(equal.status, 'planned', JSON.stringify(equal));
+  // Below: a nonzero digit at position 37.
+  const below = await bybitMinimum(`2.${zeros(36)}1`, '2');
+  assert.equal(below.error, 'BELOW_DEPOSIT_MINIMUM', JSON.stringify(below));
+  // Below: a nonzero digit at position 37 against an amount with 18 decimals.
+  const belowFine = await bybitMinimum(`1.${'9'.repeat(18)}${zeros(18)}1`, `1.${'9'.repeat(18)}`);
+  assert.equal(belowFine.error, 'BELOW_DEPOSIT_MINIMUM', JSON.stringify(belowFine));
+  // Binance dust (used when no depositMin is published): at or below holds, above plans.
+  const binanceDust = async (depositDust, amount) => {
+    w.clients.binance.state.networks = { bsc: { depositEnable: true, depositDust } };
+    return (await prepare(session, { exchange: 'binance', amount })).answer;
+  };
+  assert.equal((await binanceDust(`1.${'9'.repeat(39)}`, '2')).status, 'planned');
+  assert.equal((await binanceDust(`2.${zeros(40)}`, '2')).error, 'BELOW_DEPOSIT_DUST');
+  assert.equal((await binanceDust(`2.${zeros(36)}1`, '2')).error, 'BELOW_DEPOSIT_DUST');
+  assert.equal((await binanceDust(`0.5${zeros(36)}`, '2')).status, 'planned');
+  assert.equal(await w.hotTxCount(), 0);
+});

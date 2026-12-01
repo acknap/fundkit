@@ -8,7 +8,7 @@
 // status   reads the receipt and the exchange's deposit record matched by transaction hash.
 
 import { parseTransaction, decodeFunctionData, erc20Abi } from 'viem';
-import { formatUnits, parseAmount } from '../amount.mjs';
+import { compareDecimal, formatUnits, parseAmount } from '../amount.mjs';
 import { askApproval } from '../card.mjs';
 import { errorText, isInsufficientFunds, nodeText } from '../chain.mjs';
 import { exchangeLabel, normalizeExchange } from '../credentials/exchanges.mjs';
@@ -20,13 +20,6 @@ import { chooseNetwork } from '../venues/choose.mjs';
 import { LOOKUP_MARGIN_MS } from '../venues/common.mjs';
 
 const NOTHING_SENT = 'Nothing was sent.';
-const DECIMAL_SCALE = 36;
-
-/** An exact decimal string as integer units at a common scale, for comparisons. */
-function scaled(decimal) {
-  const [whole, fraction = ''] = decimal.split('.');
-  return BigInt(whole) * 10n ** BigInt(DECIMAL_SCALE) + BigInt(fraction.padEnd(DECIMAL_SCALE, '0') || '0');
-}
 
 function holdBody(error, extra = {}) {
   return { error: error.code, hold: true, message: error.message, nothingSent: true, ...extra };
@@ -124,7 +117,7 @@ export function createTopupTools({ server, credentials, journal, makeVenue, make
         chooseNetwork(venue, args.network),
       );
       const amountUnits = parseAmount(args.amount, network.decimals);
-      if (networkStatus.minimum.known && scaled(args.amount) < scaled(networkStatus.minimum.value)) {
+      if (networkStatus.minimum.known && compareDecimal(args.amount, networkStatus.minimum.value) < 0) {
         throw hold(
           'BELOW_DEPOSIT_MINIMUM',
           `${label} credits USDT deposits on ${network.label} from ${networkStatus.minimum.value} USDT ` +
@@ -132,7 +125,7 @@ export function createTopupTools({ server, credentials, journal, makeVenue, make
         );
       }
       const dust = networkStatus.dust ?? null;
-      if (dust && scaled(args.amount) <= scaled(dust.value)) {
+      if (dust && compareDecimal(args.amount, dust.value) <= 0) {
         throw hold(
           'BELOW_DEPOSIT_DUST',
           `${label} reports ${dust.field} ${dust.value} USDT on ${network.label}; ${args.amount} USDT is at ` +
