@@ -207,6 +207,47 @@ for (const [raw, expected] of BYBIT_STATUSES) {
   });
 }
 
+// Review finding 6: compliance holds are held whatever the processing status says.
+const BYBIT_HOLDS = [
+  [{ depositType: '20', status: 2 }, /AML/],
+  [{ depositType: 20, status: 3 }, /AML/],
+  [{ depositType: '50', status: 1 }, /blocked/],
+  [{ travelRuleStatus: '1', status: 2 }, /counterparty/i],
+  [{ travelRuleStatus: 1, status: 3 }, /counterparty/i],
+];
+
+for (const [fields, text] of BYBIT_HOLDS) {
+  test(`bybit: compliance hold ${JSON.stringify(fields)} -> held`, async () => {
+    const client = fakeBybitClient({ deposits: [bybitDeposit({ txID: HASH, ...fields })] });
+    const found = await createVenue('bybit', client).findDeposit(NETWORKS.bsc, HASH);
+    assert.equal(found.status, 'held');
+    assert.match(found.exchangeStatus.text, text);
+  });
+}
+
+test('bybit: depositType 0 / 10 and travelRuleStatus 0 / 2 keep the status mapping', async () => {
+  for (const fields of [
+    { depositType: '0', travelRuleStatus: '0', status: 3, expected: 'credited' },
+    { depositType: '10', status: 2, expected: 'pending' },
+    { travelRuleStatus: '2', status: 2, expected: 'pending' },
+  ]) {
+    const { expected, ...row } = fields;
+    const client = fakeBybitClient({ deposits: [bybitDeposit({ txID: HASH, ...row })] });
+    assert.equal((await createVenue('bybit', client).findDeposit(NETWORKS.bsc, HASH)).status, expected);
+  }
+});
+
+for (const status of [0, 1, 6, 2]) {
+  test(`binance: travelRuleStatus 1 with status ${status} -> held`, async () => {
+    const client = fakeBinanceClient({
+      deposits: [binanceDeposit({ txId: HASH, status, travelRuleStatus: 1 })],
+    });
+    const found = await createVenue('binance', client).findDeposit(NETWORKS.bsc, HASH);
+    assert.equal(found.status, 'held');
+    assert.match(found.exchangeStatus.text, /travel rule required to provide deposit info/);
+  });
+}
+
 for (const exchange of ['binance', 'bybit']) {
   test(`${exchange}: no deposit with that hash -> null`, async () => {
     const venue = createVenue(exchange, FACTORIES[exchange].fake());

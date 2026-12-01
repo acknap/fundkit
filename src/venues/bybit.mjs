@@ -33,7 +33,8 @@ const RECORDS_MAX_PAGES = 40;
  * 70011 deposit rolled back, 70012 deposit remains successful after rollback review,
  * 70013 deposit rollback fail, 10011 pending to be credited to funding pool,
  * 10012 credited to funding pool successfully.
- * None of them means "waiting for the account owner", so none maps to held.
+ * None of them means "waiting for the account owner", so none maps to held by itself; the
+ * compliance fields below can hold a deposit whatever its status.
  */
 const DEPOSIT_STATUS = Object.freeze({
   0: ['pending', 'unknown'],
@@ -49,10 +50,33 @@ const DEPOSIT_STATUS = Object.freeze({
   70013: ['pending', 'deposit rollback fail'],
 });
 
+/**
+ * Compliance fields of a deposit record, from the official docs:
+ * https://bybit-exchange.github.io/docs/v5/asset/deposit/deposit-record
+ * depositType 20: "the deposit hit AML checks, the user must submit materials on the web";
+ * depositType 50: "blocked due to account or compliance restriction, withdraw via the web";
+ * travelRuleStatus 1: "CollectInfo: counterparty info required, re-submit the questionnaire".
+ * Each needs the account owner to act, so the deposit is held whatever its `status` says.
+ */
+const DEPOSIT_TYPE_HOLD = Object.freeze({
+  20: 'depositType 20: AML check hit; Bybit asks you to submit materials on the web',
+  50: 'depositType 50: deposit blocked by an account or compliance restriction; Bybit asks you to act on the web',
+});
+const TRAVEL_RULE_HOLD = Object.freeze({
+  1: 'travelRuleStatus 1 (CollectInfo): counterparty information required; Bybit asks you to submit the travel-rule questionnaire',
+});
+
 export function bybitDepositStatus(row) {
   const raw = row.status;
-  const known = DEPOSIT_STATUS[String(raw)];
-  if (!known) return { status: 'pending', text: `undocumented Bybit status ${JSON.stringify(raw)}`, raw };
+  const known = DEPOSIT_STATUS[String(raw)] ?? [
+    'pending',
+    `undocumented Bybit status ${JSON.stringify(raw)}`,
+  ];
+  const holds = [
+    DEPOSIT_TYPE_HOLD[String(row.depositType)],
+    TRAVEL_RULE_HOLD[String(row.travelRuleStatus)],
+  ].filter(Boolean);
+  if (holds.length > 0) return { status: 'held', text: `${known[1]}; ${holds.join('; ')}`, raw };
   return { status: known[0], text: known[1], raw };
 }
 

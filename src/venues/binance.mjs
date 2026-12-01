@@ -43,10 +43,13 @@ const DEPOSIT_STATUS = Object.freeze({
 
 export function binanceDepositStatus(row) {
   const raw = row.status;
-  const known = DEPOSIT_STATUS[String(raw)];
-  if (!known) return { status: 'pending', text: `undocumented Binance status ${JSON.stringify(raw)}`, raw };
+  const known = DEPOSIT_STATUS[String(raw)] ?? [
+    'pending',
+    `undocumented Binance status ${JSON.stringify(raw)}`,
+  ];
   const [status, text] = known;
-  if (status === 'pending' && Number(row.travelRuleStatus) === 1) {
+  // travelRuleStatus 1 needs the account owner to provide information: held whatever the status.
+  if (Number(row.travelRuleStatus) === 1) {
     return { status: 'held', text: `${text}; travel rule required to provide deposit info`, raw };
   }
   return { status, text, raw };
