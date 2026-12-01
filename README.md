@@ -80,7 +80,7 @@ One Doppler config holds:
 | `BINANCE_APIKEY`, `BINANCE_SECRET` | Binance API key with reading enabled (deposit address, deposit history) | the intake process, which hands accepted values to the MCP process |
 | `BYBIT_APIKEY`, `BYBIT_SECRET` | Bybit **main-account** API key (Bybit gives deposit addresses only to main-account keys) | the intake process, which hands accepted values to the MCP process |
 | `WALLET_PRIVATE_KEY` | the hot wallet's EVM private key (64 hex characters, with or without `0x`) | only the signer process |
-| `WALLET_EVM_ADDRESS` | optional: the hot wallet's `0x` address. When the config holds the name (even with an empty or whitespace-only value), the signer checks it against the address derived from `WALLET_PRIVATE_KEY` (letter case ignored) and signs nothing while they differ (`WALLET_ADDRESS_MISMATCH`) | only the signer process |
+| `WALLET_EVM_ADDRESS` | optional: the hot wallet's `0x` address. When the config holds the name (even with an empty or whitespace-only value, or one that is not a string), the signer checks it against the address derived from `WALLET_PRIVATE_KEY` (letter case ignored) and signs nothing while they differ (`WALLET_ADDRESS_MISMATCH`) | only the signer process |
 
 The exchange keys need read access only and are IP-bound to the server. fundkit asks for a read-only
 **Doppler Service Token** (`dp.st.…`) through a private card (T3 Code `request_secret` with file delivery): the

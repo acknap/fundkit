@@ -177,3 +177,34 @@ test('topup_confirm with WALLET_EVM_ADDRESS present but empty -> WALLET_ADDRESS_
   assert.equal((await w.outgoing()).length, 0);
   assert.equal(await w.hotTxCount(), 0);
 });
+
+// Repair round 12, item 3: on a82c99d a WALLET_EVM_ADDRESS present with a non-string JSON value was
+// treated as absent, and the signer signed without the check. Present with any value that is not
+// an address string: refused, never signs, and the value is never echoed.
+test('signer: WALLET_EVM_ADDRESS present with a non-string JSON value (null, a number, false, an object) -> refused, zero signatures, value never echoed', async (t) => {
+  const marker = 'MARKER-not-an-address';
+  for (const configured of [null, 987654321, false, { address: marker }]) {
+    const { signer, lines } = await signerWith(t, { WALLET_EVM_ADDRESS: configured });
+    let signatures = 0;
+    await assert.rejects(
+      signer.signTransfer(TRANSFER).then((signed) => {
+        signatures += 1;
+        return signed;
+      }),
+      (error) => {
+        assert.equal(error.code, 'WALLET_ADDRESS_MISMATCH', JSON.stringify(configured));
+        assert.ok(error.message.includes('WALLET_EVM_ADDRESS'), error.message);
+        assert.ok(error.message.includes(TEST_KEY_ADDRESS), error.message);
+        assert.ok(!error.message.includes(marker), error.message);
+        assert.ok(!error.message.includes('987654321'), error.message);
+        assert.ok(!error.message.toLowerCase().includes(BARE), 'the message contains the key');
+        return true;
+      },
+    );
+    assert.equal(signatures, 0, JSON.stringify(configured));
+    for (const line of lines) {
+      assert.ok(!line.includes(marker) && !line.includes('987654321'), line);
+      assert.ok(!line.toLowerCase().includes(BARE), line);
+    }
+  }
+});

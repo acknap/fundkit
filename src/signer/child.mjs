@@ -10,8 +10,8 @@
 //
 // It fetches only WALLET_PRIVATE_KEY and, if present, WALLET_EVM_ADDRESS from Doppler, builds the ERC-20
 // transfer(to, amount) calldata itself and signs only for a configured network's chain id and USDT
-// contract. When WALLET_EVM_ADDRESS is present in the config (an empty or whitespace-only value
-// included) and is not the address derived from the key (compared case-insensitively), it signs
+// contract. When WALLET_EVM_ADDRESS is present in the config (an empty or whitespace-only value,
+// or a value that is not a string, included) and is not the address derived from the key (compared case-insensitively), it signs
 // nothing: every signTransfer answers WALLET_ADDRESS_MISMATCH. Only a config that omits the name
 // signs without the check. Nothing
 // it writes (stdout or stderr) ever contains the key: every message is a fixed text chosen here,
