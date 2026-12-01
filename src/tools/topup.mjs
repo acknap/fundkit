@@ -1103,8 +1103,10 @@ export function createTopupTools({
       });
       if (needed) return awaitingCredit(needed, { record, base, onChain, unavailable });
       deposit = await fromExchange(plan.exchangeLabel, 'read its deposit records', () =>
+        // G4: every permitted window from the plan's creation (minus the margin) through now.
         venue.findDeposit(network, record.tx.hash, {
           since: Date.parse(plan.createdAt) - LOOKUP_MARGIN_MS,
+          until: now(),
         }),
       );
       exchangeRead = true;

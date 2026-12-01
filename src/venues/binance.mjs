@@ -9,11 +9,12 @@ import {
   creditedAmount,
   historyIncomplete,
   historySearch,
-  lookupWindow,
+  lookupWindows,
   minimumFrom,
   noMemo,
   nowIso,
   only,
+  requestBudget,
   requireType,
   rowsOf,
   thresholdFrom,
@@ -41,6 +42,12 @@ const HISTORY_MAX_DAYS = 90;
 const ADDRESS_SPACE = Object.freeze({ BSC: 'ETH', ARBITRUM: 'ETH' });
 const HISTORY_PAGE = 1000;
 const HISTORY_MAX_PAGES = 20;
+/**
+ * The most requests one deposit-history search makes, over all its windows (G4): a `txId` query
+ * and one page in each of 30 windows (over seven years of sparse history since the plan), or one
+ * window's whole 20-page cap with room to spare. ccxt spaces the requests by its rate limit.
+ */
+const HISTORY_MAX_REQUESTS = 60;
 
 /**
  * Deposit history `status` values, from the official docs:
@@ -215,14 +222,19 @@ export function createBinanceVenue(client) {
     /**
      * The deposit record with this transaction hash, classified; null only when the search
      * completed without it. `since` (ms): the earliest time the deposit can have been made (the
-     * plan's creation, minus a margin). The query filters by `txId` first; when that finds nothing
-     * (the exchange may write the hash differently), the window is paged through and matched here.
-     * The search is incomplete (HISTORY_INCOMPLETE, never null) when a row's `txId` is not a
-     * readable string or the last page read at the page cap is full (more may remain).
+     * plan's creation, minus a margin); `until` (ms, default now): the time of the lookup.
+     * [since, until] is searched in successive windows of under 90 days (lookupWindows): first the
+     * `txId` filter in every window, then, when that finds nothing (the exchange may write the hash
+     * differently), every window is paged through and matched here (at most HISTORY_MAX_PAGES pages
+     * per window). The search is incomplete (HISTORY_INCOMPLETE, never null) when a row's `txId` is
+     * not a readable string, the last page read at a window's page cap is full (more may remain), or
+     * the request budget (HISTORY_MAX_REQUESTS) runs out first.
      */
-    async findDeposit(network, txHash, { since } = {}) {
-      const window = lookupWindow(since, HISTORY_MAX_DAYS);
-      const page = async (params) => {
+    async findDeposit(network, txHash, { since, until } = {}) {
+      const windows = lookupWindows(since, HISTORY_MAX_DAYS, until);
+      const budget = requestBudget(VENUE, HISTORY_MAX_REQUESTS);
+      const page = async (window, params, next) => {
+        budget.take(next);
         // Every page is a top-level list of records; anything else is not an empty history.
         return rowsOf(
           await client.sapiGetCapitalDepositHisrec({ coin: COIN, ...window, ...params }),
@@ -230,19 +242,27 @@ export function createBinanceVenue(client) {
         );
       };
       const search = historySearch(txHash, 'txId', { tracked });
-      let row = search.look(await page({ txId: txHash }));
-      let more = false;
-      for (let offset = 0, n = 0; !row && n < HISTORY_MAX_PAGES; n += 1) {
-        const rows = await page({ offset, limit: HISTORY_PAGE });
-        row = search.look(rows);
-        more = rows.length >= HISTORY_PAGE;
-        if (!more) break;
-        offset += rows.length;
+      const of = (i) => `search interval ${i + 1} of ${windows.length}`;
+      let row;
+      for (let i = 0; !row && i < windows.length; i += 1) {
+        row = search.look(await page(windows[i], { txId: txHash }, `the txId query of ${of(i)}`));
+      }
+      let capped = null;
+      for (let i = 0; !row && i < windows.length; i += 1) {
+        let more = false;
+        for (let offset = 0, n = 0; !row && n < HISTORY_MAX_PAGES; n += 1) {
+          const rows = await page(windows[i], { offset, limit: HISTORY_PAGE }, `page ${n + 1} of ${of(i)}`);
+          row = search.look(rows);
+          more = rows.length >= HISTORY_PAGE;
+          if (!more) break;
+          offset += rows.length;
+        }
+        if (!row && more) {
+          capped ??= `${HISTORY_MAX_PAGES} full pages of ${of(i)} were read and more may remain`;
+        }
       }
       if (!row) {
-        if (more) {
-          throw historyIncomplete(VENUE, `${HISTORY_MAX_PAGES} full pages were read and more may remain`);
-        }
+        if (capped) throw historyIncomplete(VENUE, capped);
         const unreadable = search.unreadable();
         if (unreadable) throw historyIncomplete(VENUE, unreadable);
         return null;

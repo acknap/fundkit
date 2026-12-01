@@ -324,15 +324,18 @@ mismatch holds: `DEPOSIT_FLAG_UNREADABLE`, `MEMO_FLAG_UNREADABLE`, `CONTRACT_MIS
 be a list of records; a missing or malformed one is `BAD_RESPONSE`, never an empty history, so it can never
 make a reverted receipt `failed`.
 
-**Deposit lookup.** `topup_status` queries the exchange's deposit history filtered by the transaction hash
-(Binance `txId`, Bybit `txID`) from 10 minutes before the plan was created, within each API's maximum window
-(Binance 90 days, Bybit 30 days). When the filter finds nothing, it pages through that window and matches the
-hash itself (case-insensitive, with or without `0x`), at most 20 pages of 1000 (Binance) or 40 pages of 50
-(Bybit). The search has three outcomes: the matching record; a completed search without it ("no deposit"); or an
-incomplete search (`HISTORY_INCOMPLETE`): a row whose hash field (`txId`, `txID`) is not a JSON string, a Bybit
-`nextPageCursor` that is not a string, or the page cap reached while more pages remain (a cursor left, a full last
-Binance page). Only a completed search is a valid negative; an incomplete one is reported under `unavailable`
-like an unreadable exchange.
+**Deposit lookup.** `topup_status` searches the exchange's deposit history from 10 minutes before the plan was
+created through the time of the lookup, in successive windows of just under each API's maximum (Binance 90 days,
+Bybit 30 days), so a credit listed weeks or months later is still found. It first queries every window filtered by
+the transaction hash (Binance `txId`, Bybit `txID`); when that finds nothing, it pages through each window and
+matches the hash itself (case-insensitive, with or without `0x`), at most 20 pages of 1000 (Binance) or 40 pages of
+50 (Bybit) per window. One search makes at most 60 requests (Binance) or 120 (Bybit) in all: a hash query and a
+page in each window of over seven (Binance) or almost five (Bybit) years of sparse history. The search has three
+outcomes: the matching record; a completed search without it ("no deposit"); or an incomplete search
+(`HISTORY_INCOMPLETE`): a row whose hash field (`txId`, `txID`) is not a JSON string, a Bybit `nextPageCursor` that
+is not a string, a window's page cap reached while more pages remain (a cursor left, a full last Binance page), or
+the request budget used up before every window was searched. Only a completed search is a valid negative; an
+incomplete one is reported under `unavailable` like an unreadable exchange.
 
 ### Hold and refusal codes
 

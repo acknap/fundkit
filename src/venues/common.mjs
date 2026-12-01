@@ -245,14 +245,40 @@ const DAY_MS = 24 * 60 * 60_000;
 export const LOOKUP_MARGIN_MS = 10 * 60_000;
 
 /**
- * The time window of a deposit-history query: from `since` (ms) to `since` plus just under the
- * API's maximum interval, never past now. Without `since`, no window (the API default applies).
+ * The time windows of a deposit-history search (G4, repair round 8): successive intervals of just
+ * under the API's maximum (`maxDays`) from `since` (ms) through `until` (ms, the time of the
+ * lookup), each starting where the previous one ended, so together they cover [since, until].
+ * Without `since`, one window without times (the API default applies).
  */
-export function lookupWindow(since, maxDays, now = Date.now()) {
-  if (!Number.isFinite(since)) return {};
-  const startTime = Math.max(0, Math.floor(since));
-  const endTime = Math.max(startTime, Math.min(startTime + maxDays * DAY_MS - 60_000, now));
-  return { startTime, endTime };
+export function lookupWindows(since, maxDays, until = Date.now()) {
+  if (!Number.isFinite(since)) return [{}];
+  const span = maxDays * DAY_MS - 60_000;
+  let startTime = Math.max(0, Math.floor(since));
+  const last = Math.max(startTime, Math.floor(Number.isFinite(until) ? until : Date.now()));
+  const windows = [];
+  for (;;) {
+    const endTime = Math.min(startTime + span, last);
+    windows.push({ startTime, endTime });
+    if (endTime >= last) return windows;
+    startTime = endTime;
+  }
+}
+
+/**
+ * The request budget of one deposit-history search: `take(next)` counts one request, and throws
+ * HISTORY_INCOMPLETE (naming `next`, the request that was not made) once `limit` requests were
+ * made: an interval or page is left unsearched, so the search is never a completed negative.
+ */
+export function requestBudget(venue, limit) {
+  let used = 0;
+  return {
+    take(next) {
+      if (used >= limit) {
+        throw historyIncomplete(venue, `its request budget of ${limit} requests ran out before ${next}`);
+      }
+      used += 1;
+    },
+  };
 }
 
 export function nowIso() {

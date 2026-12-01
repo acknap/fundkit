@@ -10,11 +10,12 @@ import {
   creditedAmount,
   historyIncomplete,
   historySearch,
-  lookupWindow,
+  lookupWindows,
   minimumFrom,
   noMemo,
   nowIso,
   only,
+  requestBudget,
   requireType,
   rowsOf,
   typeProblem,
@@ -32,6 +33,12 @@ const AMOUNT_FIELD = 'Bybit deposit record amount';
 const RECORDS_MAX_DAYS = 30;
 const RECORDS_PAGE = 50;
 const RECORDS_MAX_PAGES = 40;
+/**
+ * The most requests one deposit-record search makes, over all its windows (G4): a `txID` query and
+ * one page in each of 60 windows (almost five years of sparse history since the plan), or one
+ * window's whole 40-page cap with room to spare. ccxt spaces the requests by its rate limit.
+ */
+const RECORDS_MAX_REQUESTS = 120;
 
 /**
  * Deposit record `status` values (depositStatus), from the official docs:
@@ -233,40 +240,56 @@ export function createBybitVenue(client) {
 
     /**
      * The deposit record with this transaction hash, classified; null only when the search
-     * completed without it. `since` (ms): the earliest time the deposit can have been made. The
-     * query filters by `txID` first; when that finds nothing, the window is paged through and
-     * matched here. The search is incomplete (HISTORY_INCOMPLETE, never null) when a row's `txID`
-     * is not a readable string, a page's `nextPageCursor` is not a string, or the page cap is
-     * reached while a cursor is left.
+     * completed without it. `since` (ms): the earliest time the deposit can have been made;
+     * `until` (ms, default now): the time of the lookup. [since, until] is searched in successive
+     * windows of under 30 days (lookupWindows): first the `txID` filter in every window, then, when
+     * that finds nothing, every window is paged through and matched here (at most
+     * RECORDS_MAX_PAGES pages per window). The search is incomplete (HISTORY_INCOMPLETE, never
+     * null) when a row's `txID` is not a readable string, a page's `nextPageCursor` is not a
+     * string, the page cap of a window is reached while a cursor is left, or the request budget
+     * (RECORDS_MAX_REQUESTS) runs out first.
      */
-    async findDeposit(network, txHash, { since } = {}) {
-      const window = lookupWindow(since, RECORDS_MAX_DAYS);
-      const page = async (params) =>
-        ok(
+    async findDeposit(network, txHash, { since, until } = {}) {
+      const windows = lookupWindows(since, RECORDS_MAX_DAYS, until);
+      const budget = requestBudget(VENUE, RECORDS_MAX_REQUESTS);
+      const page = async (window, params, next) => {
+        budget.take(next);
+        return ok(
           await client.privateGetV5AssetDepositQueryRecord({ coin: COIN, ...window, ...params }),
           'deposit records',
         );
+      };
       const search = historySearch(txHash, 'txID', { tracked });
       // Every page must carry its rows (a list of records); a page without them is not an empty history.
       const match = (result) => search.look(rowsOf(result.rows, 'the Bybit deposit records page rows'));
-      let row = match(await page({ txID: txHash }));
-      let cursor = '';
-      let pages = 0;
-      while (!row && pages < RECORDS_MAX_PAGES) {
-        const result = await page({ limit: RECORDS_PAGE, ...(cursor ? { cursor } : {}) });
-        pages += 1;
-        row = match(result);
-        const next = result.nextPageCursor;
-        if (next !== undefined && next !== null && typeof next !== 'string') {
-          throw historyIncomplete(VENUE, `nextPageCursor is ${JSON.stringify(next)}, not a string`);
+      const of = (i) => `search interval ${i + 1} of ${windows.length}`;
+      let row;
+      for (let i = 0; !row && i < windows.length; i += 1) {
+        row = match(await page(windows[i], { txID: txHash }, `the txID query of ${of(i)}`));
+      }
+      let capped = null;
+      for (let i = 0; !row && i < windows.length; i += 1) {
+        let cursor = '';
+        let pages = 0;
+        while (!row && pages < RECORDS_MAX_PAGES) {
+          const result = await page(
+            windows[i],
+            { limit: RECORDS_PAGE, ...(cursor ? { cursor } : {}) },
+            `page ${pages + 1} of ${of(i)}`,
+          );
+          pages += 1;
+          row = match(result);
+          const next = result.nextPageCursor;
+          if (next !== undefined && next !== null && typeof next !== 'string') {
+            throw historyIncomplete(VENUE, `nextPageCursor is ${JSON.stringify(next)}, not a string`);
+          }
+          cursor = next ?? '';
+          if (!cursor) break;
         }
-        cursor = next ?? '';
-        if (!cursor) break;
+        if (!row && cursor) capped ??= `${RECORDS_MAX_PAGES} pages of ${of(i)} were read and more remain`;
       }
       if (!row) {
-        if (cursor) {
-          throw historyIncomplete(VENUE, `${RECORDS_MAX_PAGES} pages were read and more remain`);
-        }
+        if (capped) throw historyIncomplete(VENUE, capped);
         const unreadable = search.unreadable();
         if (unreadable) throw historyIncomplete(VENUE, unreadable);
         return null;
