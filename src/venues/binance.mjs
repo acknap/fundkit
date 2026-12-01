@@ -12,8 +12,11 @@ import {
   noMemo,
   nowIso,
   only,
+  requireType,
+  rowsOf,
   sameHash,
   thresholdFrom,
+  typeProblem,
 } from './common.mjs';
 import { tracksWireTypes } from './wire.mjs';
 
@@ -71,17 +74,18 @@ export function binanceDepositStatus(row) {
 export function createBinanceVenue(client) {
   const tracked = tracksWireTypes(client);
   async function networkRow(network) {
-    const coins = await client.sapiGetCapitalConfigGetall();
-    if (!Array.isArray(coins)) throw hold('BAD_RESPONSE', 'the Binance coin list is not a list');
+    const coins = rowsOf(await client.sapiGetCapitalConfigGetall(), 'the Binance coin list');
     const coin = only(
-      coins.filter((entry) => entry?.coin === COIN),
+      coins.filter((entry) => entry.coin === COIN),
       'USDT entry in the Binance coin list',
     );
     const row = only(
-      (coin.networkList ?? []).filter((entry) => entry?.network === network.ids.binance),
+      rowsOf(coin.networkList, 'the Binance USDT networkList').filter(
+        (entry) => entry.network === network.ids.binance,
+      ),
       `Binance USDT network ${network.ids.binance}`,
     );
-    if (!contractMatches(network, row.contractAddress)) {
+    if (!contractMatches(network, row, 'contractAddress', { tracked })) {
       throw hold(
         'CONTRACT_MISMATCH',
         `Binance ${network.ids.binance} USDT contract is not ${network.usdt} (${network.label})`,
@@ -90,8 +94,9 @@ export function createBinanceVenue(client) {
     // The memo flag of the network row (All Coins' Information,
     // https://developers.binance.com/docs/wallet/capital): `withdrawTag` "If the coin needs to provide
     // memo to withdraw"; `sameAddress` is "Obsoleted, recomment to use withdrawTag" and is not read.
-    // Only a boolean is readable; anything else holds. The address row's `tag` is checked as well.
-    if (typeof row.withdrawTag !== 'boolean') {
+    // Only a JSON boolean (on the wire) is readable; anything else holds. The address row's `tag` is
+    // checked as well.
+    if (typeof row.withdrawTag !== 'boolean' || typeProblem(row, 'withdrawTag', 'boolean', { tracked })) {
       throw hold(
         'MEMO_FLAG_UNREADABLE',
         `Binance withdrawTag for USDT on ${network.label} is not true or false ` +
@@ -132,9 +137,10 @@ export function createBinanceVenue(client) {
           });
       // All Coins' Information (https://developers.binance.com/docs/wallet/capital): `depositEnable`
       // and `busy` are booleans. Only an explicit `false` deposit flag (or `busy: true`) means
-      // closed; any other value is unreadable and holds, naming the network and the field.
+      // closed; any other value (a JSON number or string included) is unreadable and holds, naming
+      // the network and the field.
       for (const flag of ['depositEnable', 'busy']) {
-        if (typeof row[flag] !== 'boolean') {
+        if (typeof row[flag] !== 'boolean' || typeProblem(row, flag, 'boolean', { tracked })) {
           throw hold(
             'DEPOSIT_FLAG_UNREADABLE',
             `Binance ${flag} for USDT on ${network.label} is ${JSON.stringify(row[flag] ?? null)}, not true ` +
@@ -174,9 +180,12 @@ export function createBinanceVenue(client) {
         coin: COIN,
         network: network.ids.binance,
       });
-      if (!Array.isArray(list)) throw hold('BAD_RESPONSE', 'the Binance address list is not a list');
+      // `isDefault` is a JSON integer (1 for the default address); ccxt may hand it over re-quoted.
       const current = only(
-        list.filter((entry) => entry?.isDefault === 1),
+        rowsOf(list, 'the Binance address list').filter(
+          (entry) =>
+            !typeProblem(entry, 'isDefault', 'integer', { tracked }) && String(entry.isDefault) === '1',
+        ),
         'default Binance deposit address (isDefault: 1)',
       );
       const space = ADDRESS_SPACE[network.ids.binance];
@@ -211,18 +220,25 @@ export function createBinanceVenue(client) {
     async findDeposit(network, txHash, { since } = {}) {
       const window = lookupWindow(since, HISTORY_MAX_DAYS);
       const page = async (params) => {
-        const rows = await client.sapiGetCapitalDepositHisrec({ coin: COIN, ...window, ...params });
-        if (!Array.isArray(rows)) throw hold('BAD_RESPONSE', 'the Binance deposit history is not a list');
-        return rows;
+        // Every page is a top-level list of records; anything else is not an empty history.
+        return rowsOf(
+          await client.sapiGetCapitalDepositHisrec({ coin: COIN, ...window, ...params }),
+          'the Binance deposit history page',
+        );
       };
-      let row = (await page({ txId: txHash })).find((entry) => sameHash(entry?.txId, txHash));
+      let row = (await page({ txId: txHash })).find((entry) => sameHash(entry.txId, txHash));
       for (let offset = 0, n = 0; !row && n < HISTORY_MAX_PAGES; n += 1) {
         const rows = await page({ offset, limit: HISTORY_PAGE });
-        row = rows.find((entry) => sameHash(entry?.txId, txHash));
+        row = rows.find((entry) => sameHash(entry.txId, txHash));
         if (rows.length < HISTORY_PAGE) break;
         offset += rows.length;
       }
       if (!row) return null;
+      // The codes decided on, by their documented wire types (deposit history docs): status and
+      // travelRuleStatus integers; any other type fails the read.
+      const what = 'the Binance deposit record';
+      requireType(row, 'status', 'integer', { tracked, what });
+      requireType(row, 'travelRuleStatus', 'integer', { tracked, optional: true, what });
       const { status, text, raw } = binanceDepositStatus(row);
       return {
         status,

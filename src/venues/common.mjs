@@ -14,10 +14,39 @@ export function only(rows, what) {
   return rows[0];
 }
 
-/** Whether an exchange's contract string names the table's token (full address or its suffix). */
-export function contractMatches(network, value) {
+/**
+ * Whether `row[key]`, an exchange's contract string, names the table's token (full address or its
+ * suffix). It must have been a JSON string on the wire: a JSON number re-quoted by ccxt (for
+ * example 3197955, whose digits end the BSC USDT contract) never matches.
+ */
+export function contractMatches(network, row, key, { tracked = false } = {}) {
+  const value = row?.[key];
+  if (typeProblem(row, key, 'string', { tracked }) !== null) return false;
   if (typeof value !== 'string' || value.length < 6) return false;
   return network.usdt.toLowerCase().endsWith(value.toLowerCase());
+}
+
+/**
+ * `value` as an array of rows (JSON objects), or a BAD_RESPONSE hold naming `what`. A missing or
+ * malformed list is never read as an empty one.
+ */
+export function rowsOf(value, what) {
+  if (
+    !Array.isArray(value) ||
+    value.some((row) => row === null || typeof row !== 'object' || Array.isArray(row))
+  ) {
+    throw hold(
+      'BAD_RESPONSE',
+      `${what} is ${value === undefined ? 'missing' : 'not a list of rows'}; fundkit does not read it as empty`,
+    );
+  }
+  return value;
+}
+
+/** A BAD_RESPONSE hold when a decided field of an exchange row is not of its documented JSON type. */
+export function requireType(row, key, documented, { tracked = false, optional = false, what }) {
+  const problem = typeProblem(row, key, documented, { tracked, optional });
+  if (problem) throw hold('BAD_RESPONSE', `${what} ${key} is ${problem}, so fundkit does not use the record`);
 }
 
 /**
@@ -39,6 +68,59 @@ function amountProblem(raw, wire, tracked) {
   if (typeof raw !== 'string') return `${JSON.stringify(raw ?? null)}, not a decimal string`;
   if (!DECIMAL.test(raw)) return `${JSON.stringify(raw)}, not a plain decimal string`;
   return null;
+}
+
+/** The JSON type of a JavaScript value as JSON.parse gives it ('absent' for undefined). */
+function jsonKind(value) {
+  if (value === undefined) return 'absent';
+  if (value === null) return 'null';
+  if (Array.isArray(value)) return 'array';
+  return typeof value;
+}
+
+/**
+ * The JSON type `row[key]` had on the wire: as recorded for a tracked response (wire.mjs; ccxt may
+ * have turned a number into a string since), 'unrecorded' when a tracked client's row has no
+ * record, else (an untracked test fake, which never re-quotes) the type of the value itself.
+ */
+export function sentType(row, key, tracked) {
+  const wire = wireType(row, key);
+  if (wire !== undefined) return wire;
+  if (tracked) return 'unrecorded';
+  return jsonKind(row?.[key]);
+}
+
+const IN_WORDS = {
+  string: 'a JSON string',
+  number: 'a JSON number',
+  boolean: 'a JSON boolean',
+  null: 'JSON null',
+  object: 'a JSON object',
+  array: 'a JSON array',
+  absent: 'missing',
+  unrecorded: 'of unknown JSON type (the response was not recorded)',
+};
+
+/**
+ * Why `row[key]` is not of its documented JSON type, or null. `documented`: 'string', 'boolean' or
+ * 'integer' (a JSON number without fraction or exponent; ccxt may hand it over re-quoted as a
+ * string of digits). `optional`: an absent field passes. The wire type decides, never the type ccxt
+ * handed over: a JSON number 1 that ccxt re-quoted to "1" is not the documented string "1".
+ */
+export function typeProblem(row, key, documented, { tracked = false, optional = false } = {}) {
+  const sent = sentType(row, key, tracked);
+  if (sent === 'absent' && optional) return null;
+  const value = row?.[key];
+  if (documented === 'integer') {
+    const digits = typeof value === 'number' ? Number.isSafeInteger(value) : /^-?\d+$/.test(String(value));
+    if (sent === 'number' && digits) return null;
+    const what = sent === 'number' ? `the JSON number ${JSON.stringify(value)}` : IN_WORDS[sent];
+    return `${what}, not the documented JSON integer`;
+  }
+  if (sent === documented) return null;
+  const what =
+    sent === 'number' ? `a JSON number (${JSON.stringify(value)} as ccxt handed it over)` : IN_WORDS[sent];
+  return `${what}, not the documented JSON ${documented}`;
 }
 
 /** Whether `row[field]` is absent: not on the wire (when known), else undefined in the row. */

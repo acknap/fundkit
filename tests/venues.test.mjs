@@ -333,12 +333,14 @@ for (const [raw, expected] of BYBIT_STATUSES) {
   });
 }
 
-// Review finding 6: compliance holds are held whatever the processing status says.
+// Review finding 6: compliance holds are held whatever the processing status says. Repair round 6
+// (E4): only in their documented JSON types (depositType a string, travelRuleStatus an integer);
+// the other types fail the read (see the BAD_RESPONSE test below).
 const BYBIT_HOLDS = [
   [{ depositType: '20', status: 2 }, /AML/],
-  [{ depositType: 20, status: 3 }, /AML/],
+  [{ depositType: '20', status: 3 }, /AML/],
   [{ depositType: '50', status: 1 }, /blocked/],
-  [{ travelRuleStatus: '1', status: 2 }, /counterparty/i],
+  [{ travelRuleStatus: 1, status: 2 }, /counterparty/i],
   [{ travelRuleStatus: 1, status: 3 }, /counterparty/i],
 ];
 
@@ -356,10 +358,10 @@ for (const [fields, text] of BYBIT_HOLDS) {
 // (https://bybit-exchange.github.io/docs/v5/asset/deposit/deposit-record).
 const BYBIT_MORE_HOLDS = [
   [{ depositType: '10', status: 2 }, /depositType 10.*the deposit reaches daily deposit limit/],
-  [{ depositType: 10, status: 3 }, /depositType 10.*the deposit reaches daily deposit limit/],
-  [{ travelRuleStatus: '2', status: 2 }, /travelRuleStatus 2.*Pending.*under review/],
+  [{ depositType: '10', status: 3 }, /depositType 10.*the deposit reaches daily deposit limit/],
+  [{ travelRuleStatus: 2, status: 2 }, /travelRuleStatus 2.*Pending.*under review/],
   [{ travelRuleStatus: 2, status: 3 }, /travelRuleStatus 2.*Pending.*under review/],
-  [{ travelRuleStatus: '3', status: 2 }, /travelRuleStatus 3.*Rejected.*rejected or failed/],
+  [{ travelRuleStatus: 3, status: 2 }, /travelRuleStatus 3.*Rejected.*rejected or failed/],
   [{ travelRuleStatus: 3, status: 3 }, /travelRuleStatus 3.*Rejected.*rejected or failed/],
 ];
 
@@ -374,13 +376,33 @@ for (const [fields, text] of BYBIT_MORE_HOLDS) {
 
 test('bybit: depositType 0 and travelRuleStatus 0 keep the status mapping', async () => {
   for (const fields of [
-    { depositType: '0', travelRuleStatus: '0', status: 3, expected: 'credited' },
-    { depositType: 0, travelRuleStatus: 0, status: 2, expected: 'pending' },
+    { depositType: '0', travelRuleStatus: 0, status: 3, expected: 'credited' },
+    { depositType: '0', travelRuleStatus: 0, status: 2, expected: 'pending' },
     { depositType: '0', status: 4, expected: 'failed' },
   ]) {
     const { expected, ...row } = fields;
     const client = fakeBybitClient({ deposits: [bybitDeposit({ txID: HASH, ...row })] });
     assert.equal((await createVenue('bybit', client).findDeposit(NETWORKS.bsc, HASH)).status, expected);
+  }
+});
+
+// Repair round 6 (E4): a code in another JSON type than documented fails the read (BAD_RESPONSE),
+// whether it would hold or not: depositType as a number, travelRuleStatus or status as a string.
+test('bybit: a deposit record code of the wrong JSON type fails the read (BAD_RESPONSE)', async () => {
+  for (const fields of [
+    { depositType: 20, status: 3 },
+    { depositType: 10, status: 3 },
+    { depositType: 0, status: 3 },
+    { travelRuleStatus: '1', status: 2 },
+    { travelRuleStatus: '0', status: 3 },
+    { status: '3' },
+  ]) {
+    const client = fakeBybitClient({ deposits: [bybitDeposit({ txID: HASH, ...fields })] });
+    await assert.rejects(
+      createVenue('bybit', client).findDeposit(NETWORKS.bsc, HASH),
+      (error) => error.code === 'BAD_RESPONSE' && error.hold === true,
+      JSON.stringify(fields),
+    );
   }
 });
 

@@ -13,7 +13,10 @@ import {
   noMemo,
   nowIso,
   only,
+  requireType,
+  rowsOf,
   sameHash,
+  typeProblem,
 } from './common.mjs';
 import { tracksWireTypes } from './wire.mjs';
 
@@ -85,31 +88,45 @@ export function bybitDepositStatus(row) {
   return { status: known[0], text: known[1], raw };
 }
 
-/**
- * The `result` of a Bybit answer with retCode 0. ccxt hands over retCode 0 as the string "0" when it
- * re-quoted the response's numbers (a response holding an integer above 2^53; see wire.mjs).
- */
-function ok(response, what) {
-  const code = response?.retCode;
-  if ((code !== 0 && code !== '0') || !response.result) {
-    throw hold('BAD_RESPONSE', `Bybit ${what} answered retCode ${JSON.stringify(response?.retCode ?? null)}`);
-  }
-  return response.result;
-}
-
 export function createBybitVenue(client) {
   const tracked = tracksWireTypes(client);
+
+  /**
+   * The `result` object of a Bybit answer with retCode 0. retCode is a JSON integer on the wire:
+   * ccxt hands it over as the string "0" when it re-quoted the response's numbers (a response holding
+   * an integer above 2^53; see wire.mjs), which is accepted only because the wire type was a number.
+   */
+  function ok(response, what) {
+    const code = response?.retCode;
+    const typed =
+      response !== null &&
+      typeof response === 'object' &&
+      !typeProblem(response, 'retCode', 'integer', { tracked });
+    if (!typed || String(code) !== '0') {
+      throw hold(
+        'BAD_RESPONSE',
+        `Bybit ${what} answered retCode ${JSON.stringify(code ?? null)}` +
+          (typed ? '' : ` (${typeProblem(response ?? {}, 'retCode', 'integer', { tracked })})`),
+      );
+    }
+    const { result } = response;
+    if (result === null || typeof result !== 'object' || Array.isArray(result)) {
+      throw hold('BAD_RESPONSE', `Bybit ${what} answered retCode 0 without a result object`);
+    }
+    return result;
+  }
+
   async function chainRow(network) {
     const result = ok(await client.privateGetV5AssetCoinQueryInfo({ coin: COIN }), 'coin info');
     const coin = only(
-      (result.rows ?? []).filter((row) => row?.coin === COIN),
+      rowsOf(result.rows, 'the Bybit coin info rows').filter((row) => row.coin === COIN),
       'USDT row in the Bybit coin info',
     );
     const row = only(
-      (coin.chains ?? []).filter((chain) => chain?.chain === network.ids.bybit),
+      rowsOf(coin.chains, 'the Bybit USDT chains').filter((chain) => chain.chain === network.ids.bybit),
       `Bybit USDT chain ${network.ids.bybit}`,
     );
-    if (!contractMatches(network, row.contractAddress)) {
+    if (!contractMatches(network, row, 'contractAddress', { tracked })) {
       throw hold(
         'CONTRACT_MISMATCH',
         `Bybit ${network.ids.bybit} USDT contract is not ${network.usdt} (${network.label})`,
@@ -137,12 +154,15 @@ export function createBybitVenue(client) {
       const minimum = minimumFrom(row, MIN_FIELD, { venue: VENUE, network, tracked });
       // Coin info (https://bybit-exchange.github.io/docs/v5/asset/coin-info): `chainDeposit` is the
       // string "0" (suspend) or "1" (normal). Only "0" means closed; any other value is unreadable
-      // and holds, naming the network and the field.
-      if (row.chainDeposit !== '0' && row.chainDeposit !== '1') {
+      // and holds, naming the network and the field. The wire type decides: the JSON number 1, which
+      // ccxt hands over as "1" when it re-quotes a response, is not the documented string.
+      const flagType = typeProblem(row, 'chainDeposit', 'string', { tracked });
+      if (flagType || (row.chainDeposit !== '0' && row.chainDeposit !== '1')) {
         throw hold(
           'DEPOSIT_FLAG_UNREADABLE',
-          `Bybit chainDeposit for USDT on ${network.label} is ${JSON.stringify(row.chainDeposit ?? null)}, not ` +
-            '"0" or "1", so fundkit cannot tell whether deposits are open there; it holds',
+          `Bybit chainDeposit for USDT on ${network.label} is ${JSON.stringify(row.chainDeposit ?? null)}` +
+            `${flagType ? ` (${flagType})` : ''}, not the string "0" or "1", so fundkit cannot tell whether ` +
+            'deposits are open there; it holds',
         );
       }
       if (row.chainDeposit === '0') {
@@ -178,7 +198,10 @@ export function createBybitVenue(client) {
       if (result.coin !== COIN) {
         throw hold('WRONG_COIN', `Bybit address response is for ${result.coin}, not USDT`);
       }
-      const row = only(result.chains ?? [], `Bybit USDT deposit address on ${network.ids.bybit}`);
+      const row = only(
+        rowsOf(result.chains, 'the Bybit deposit address chains'),
+        `Bybit USDT deposit address on ${network.ids.bybit}`,
+      );
       if (row.chain !== network.ids.bybit) {
         throw hold('WRONG_CHAIN', `Bybit raw address row is for ${row.chain}, not ${network.ids.bybit}`);
       }
@@ -190,7 +213,7 @@ export function createBybitVenue(client) {
       if (
         row.contractAddress !== undefined &&
         row.contractAddress !== '' &&
-        !contractMatches(network, row.contractAddress)
+        !contractMatches(network, row, 'contractAddress', { tracked })
       ) {
         throw hold(
           'CONTRACT_MISMATCH',
@@ -219,7 +242,11 @@ export function createBybitVenue(client) {
           await client.privateGetV5AssetDepositQueryRecord({ coin: COIN, ...window, ...params }),
           'deposit records',
         );
-      const match = (result) => (result.rows ?? []).find((entry) => sameHash(entry?.txID, txHash));
+      // Every page must carry its rows (a list of records); a page without them is not an empty history.
+      const match = (result) =>
+        rowsOf(result.rows, 'the Bybit deposit records page rows').find((entry) =>
+          sameHash(entry.txID, txHash),
+        );
       let row = match(await page({ txID: txHash }));
       let cursor;
       for (let n = 0; !row && n < RECORDS_MAX_PAGES; n += 1) {
@@ -229,6 +256,12 @@ export function createBybitVenue(client) {
         if (!cursor) break;
       }
       if (!row) return null;
+      // The codes decided on, by their documented wire types (deposit record docs): status and
+      // travelRuleStatus integers, depositType a string; any other type fails the read.
+      const what = 'the Bybit deposit record';
+      requireType(row, 'status', 'integer', { tracked, what });
+      requireType(row, 'depositType', 'string', { tracked, optional: true, what });
+      requireType(row, 'travelRuleStatus', 'integer', { tracked, optional: true, what });
       const { status, text, raw } = bybitDepositStatus(row);
       return {
         status,
