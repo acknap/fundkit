@@ -6,6 +6,7 @@ import { hold } from '../errors.mjs';
 import {
   COIN,
   contractMatches,
+  creditedAmount,
   lookupWindow,
   minimumFrom,
   noMemo,
@@ -14,10 +15,12 @@ import {
   sameHash,
   thresholdFrom,
 } from './common.mjs';
+import { tracksWireTypes } from './wire.mjs';
 
 const VENUE = 'Binance';
 const MIN_FIELD = 'Binance networkList depositMin';
 const DUST_FIELD = 'Binance networkList depositDust';
+const AMOUNT_FIELD = 'Binance deposit history amount';
 /**
  * Deposit history (https://developers.binance.com/docs/wallet/capital/deposite-history): filters
  * `txId`, `startTime`/`endTime` ("time between startTime and endTime must be less than 90 days";
@@ -66,6 +69,7 @@ export function binanceDepositStatus(row) {
 }
 
 export function createBinanceVenue(client) {
+  const tracked = tracksWireTypes(client);
   async function networkRow(network) {
     const coins = await client.sapiGetCapitalConfigGetall();
     if (!Array.isArray(coins)) throw hold('BAD_RESPONSE', 'the Binance coin list is not a list');
@@ -117,15 +121,28 @@ export function createBinanceVenue(client) {
      */
     async networkStatus(network) {
       const row = await networkRow(network);
-      const minimum = minimumFrom(row, MIN_FIELD, { venue: VENUE, network });
+      const minimum = minimumFrom(row, MIN_FIELD, { venue: VENUE, network, tracked });
       const dust = minimum.known
         ? null
-        : thresholdFrom(row.depositDust, DUST_FIELD, {
+        : thresholdFrom(row, 'depositDust', DUST_FIELD, {
             venue: VENUE,
             network,
             code: 'DEPOSIT_DUST_UNREADABLE',
+            tracked,
           });
-      if (row.depositEnable !== true) {
+      // All Coins' Information (https://developers.binance.com/docs/wallet/capital): `depositEnable`
+      // and `busy` are booleans. Only an explicit `false` deposit flag (or `busy: true`) means
+      // closed; any other value is unreadable and holds, naming the network and the field.
+      for (const flag of ['depositEnable', 'busy']) {
+        if (typeof row[flag] !== 'boolean') {
+          throw hold(
+            'DEPOSIT_FLAG_UNREADABLE',
+            `Binance ${flag} for USDT on ${network.label} is ${JSON.stringify(row[flag] ?? null)}, not true ` +
+              'or false, so fundkit cannot tell whether deposits are open there; it holds',
+          );
+        }
+      }
+      if (row.depositEnable === false) {
         return {
           enabled: false,
           reason: `Binance has USDT deposits on ${network.label} disabled now`,
@@ -207,7 +224,12 @@ export function createBinanceVenue(client) {
       }
       if (!row) return null;
       const { status, text, raw } = binanceDepositStatus(row);
-      return { status, amount: String(row.amount), network: row.network, exchangeStatus: { raw, text } };
+      return {
+        status,
+        ...creditedAmount(row, AMOUNT_FIELD, { venue: VENUE, tracked }),
+        network: row.network,
+        exchangeStatus: { raw, text },
+      };
     },
   };
 }

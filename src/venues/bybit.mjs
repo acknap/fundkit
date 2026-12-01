@@ -7,6 +7,7 @@ import { hold } from '../errors.mjs';
 import {
   COIN,
   contractMatches,
+  creditedAmount,
   lookupWindow,
   minimumFrom,
   noMemo,
@@ -14,9 +15,11 @@ import {
   only,
   sameHash,
 } from './common.mjs';
+import { tracksWireTypes } from './wire.mjs';
 
 const VENUE = 'Bybit';
 const MIN_FIELD = 'Bybit coin info chains[].depositMin';
+const AMOUNT_FIELD = 'Bybit deposit record amount';
 /**
  * Deposit records (https://bybit-exchange.github.io/docs/v5/asset/deposit/deposit-record): filters
  * `txID`, `startTime`/`endTime` ("endTime - startTime should be less than 30 days"; default: the
@@ -82,14 +85,20 @@ export function bybitDepositStatus(row) {
   return { status: known[0], text: known[1], raw };
 }
 
+/**
+ * The `result` of a Bybit answer with retCode 0. ccxt hands over retCode 0 as the string "0" when it
+ * re-quoted the response's numbers (a response holding an integer above 2^53; see wire.mjs).
+ */
 function ok(response, what) {
-  if (response?.retCode !== 0 || !response.result) {
+  const code = response?.retCode;
+  if ((code !== 0 && code !== '0') || !response.result) {
     throw hold('BAD_RESPONSE', `Bybit ${what} answered retCode ${JSON.stringify(response?.retCode ?? null)}`);
   }
   return response.result;
 }
 
 export function createBybitVenue(client) {
+  const tracked = tracksWireTypes(client);
   async function chainRow(network) {
     const result = ok(await client.privateGetV5AssetCoinQueryInfo({ coin: COIN }), 'coin info');
     const coin = only(
@@ -125,8 +134,18 @@ export function createBybitVenue(client) {
 
     async networkStatus(network) {
       const row = await chainRow(network);
-      const minimum = minimumFrom(row, MIN_FIELD, { venue: VENUE, network });
-      if (String(row.chainDeposit) !== '1') {
+      const minimum = minimumFrom(row, MIN_FIELD, { venue: VENUE, network, tracked });
+      // Coin info (https://bybit-exchange.github.io/docs/v5/asset/coin-info): `chainDeposit` is the
+      // string "0" (suspend) or "1" (normal). Only "0" means closed; any other value is unreadable
+      // and holds, naming the network and the field.
+      if (row.chainDeposit !== '0' && row.chainDeposit !== '1') {
+        throw hold(
+          'DEPOSIT_FLAG_UNREADABLE',
+          `Bybit chainDeposit for USDT on ${network.label} is ${JSON.stringify(row.chainDeposit ?? null)}, not ` +
+            '"0" or "1", so fundkit cannot tell whether deposits are open there; it holds',
+        );
+      }
+      if (row.chainDeposit === '0') {
         return {
           enabled: false,
           reason: `Bybit has USDT deposits on ${network.label} suspended now`,
@@ -211,7 +230,12 @@ export function createBybitVenue(client) {
       }
       if (!row) return null;
       const { status, text, raw } = bybitDepositStatus(row);
-      return { status, amount: String(row.amount), network: row.chain, exchangeStatus: { raw, text } };
+      return {
+        status,
+        ...creditedAmount(row, AMOUNT_FIELD, { venue: VENUE, tracked }),
+        network: row.chain,
+        exchangeStatus: { raw, text },
+      };
     },
   };
 }

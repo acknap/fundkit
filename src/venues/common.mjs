@@ -1,6 +1,7 @@
 // Helpers shared by the exchange adapters. Every failed check is a hold with the exact reason.
 
 import { hold } from '../errors.mjs';
+import { wireType } from './wire.mjs';
 
 export const COIN = 'USDT';
 export const DECIMAL = /^\d+(?:\.\d+)?$/;
@@ -20,30 +21,41 @@ export function contractMatches(network, value) {
 }
 
 /**
- * Why an exchange-supplied amount cannot be used in a comparison, or null. Only a decimal string
- * as the exchange sent it is exact: a JSON number has already been converted to a binary float
- * when the response was parsed (0.5000000000000000001 arrives as 0.5), so it is never converted
- * back; an exponent form or any other string is not a plain decimal.
+ * Why an exchange-supplied amount cannot be used, or null. Only a decimal string as the exchange
+ * sent it is exact. A JSON number is refused whatever ccxt made of it: JSON.parse turns it into a
+ * binary float (0.5000000000000000001 arrives as 0.5), and ccxt may turn it into a string (see
+ * wire.mjs), so the wire type is checked first (`wire`: wireType of the field, undefined when the
+ * row comes from an untracked client). `tracked`: the row must come from a tracked response.
  */
-function amountProblem(raw) {
-  if (typeof raw === 'number') {
-    return `a JSON number (${JSON.stringify(raw)}), not a decimal string, so its exact value may have been lost when the response was parsed`;
+function amountProblem(raw, wire, tracked) {
+  if (tracked && wire === undefined) {
+    return `${JSON.stringify(raw ?? null)} of unknown JSON type (the response was not recorded), so it is not used`;
   }
-  if (typeof raw !== 'string') return `${JSON.stringify(raw)}, not a decimal string`;
+  if (wire === 'number' || typeof raw === 'number') {
+    const seen =
+      typeof raw === 'number' ? JSON.stringify(raw) : `${JSON.stringify(raw)} after ccxt parsed it`;
+    return `a JSON number (${seen}), not a decimal string, so its exact value may have been lost when the response was parsed`;
+  }
+  if (typeof raw !== 'string') return `${JSON.stringify(raw ?? null)}, not a decimal string`;
   if (!DECIMAL.test(raw)) return `${JSON.stringify(raw)}, not a plain decimal string`;
   return null;
+}
+
+/** Whether `row[field]` is absent: not on the wire (when known), else undefined in the row. */
+function absent(row, field) {
+  const wire = wireType(row, field);
+  if (wire !== undefined) return wire === 'absent';
+  return !Object.hasOwn(row, field) || row[field] === undefined;
 }
 
 /**
  * The deposit minimum from one healthy network row: published (an exact nonnegative decimal
  * string, "0" included), unknown when the row has no such field, a hold when the field is
- * anything but a decimal string (a JSON number included).
+ * anything but a decimal string sent as a JSON string (a JSON number included).
  */
-export function minimumFrom(row, field, { venue, network }) {
-  if (!Object.hasOwn(row, 'depositMin') || row.depositMin === undefined) {
-    return { known: false, value: null, field };
-  }
-  const problem = amountProblem(row.depositMin);
+export function minimumFrom(row, field, { venue, network, tracked = false }) {
+  if (absent(row, 'depositMin')) return { known: false, value: null, field };
+  const problem = amountProblem(row.depositMin, wireType(row, 'depositMin'), tracked);
   if (problem) {
     throw hold(
       'DEPOSIT_MINIMUM_UNREADABLE',
@@ -54,20 +66,33 @@ export function minimumFrom(row, field, { venue, network }) {
 }
 
 /**
- * An exact decimal field of undocumented meaning (Binance `depositDust`): null when absent
- * (undefined or null), {value, field} when it is an exact nonnegative decimal string, a hold
- * otherwise (a JSON number included).
+ * An exact decimal field of undocumented meaning (Binance `depositDust`) of `row`: null when
+ * absent (or null), {value, field} when it is an exact nonnegative decimal string, a hold otherwise
+ * (a JSON number included).
  */
-export function thresholdFrom(raw, field, { venue, network, code }) {
-  if (raw === undefined || raw === null) return null;
-  const problem = amountProblem(raw);
+export function thresholdFrom(row, key, field, { venue, network, code, tracked = false }) {
+  if (absent(row, key) || row[key] === null || row[key] === undefined) return null;
+  const problem = amountProblem(row[key], wireType(row, key), tracked);
   if (problem) {
     throw hold(
       code,
       `${venue} ${field} for USDT on ${network.label} is ${problem}, so the network row is not healthy`,
     );
   }
-  return { value: raw, field };
+  return { value: row[key], field };
+}
+
+/**
+ * A deposit record's credited amount: {amount} (a decimal string as sent), or {amount: null,
+ * amountUnavailable} with the reason when it is missing or not a decimal string sent as a string.
+ */
+export function creditedAmount(row, field, { venue, tracked = false }) {
+  if (absent(row, 'amount')) {
+    return { amount: null, amountUnavailable: `${venue} ${field} is missing from the deposit record` };
+  }
+  const problem = amountProblem(row.amount, wireType(row, 'amount'), tracked);
+  if (problem) return { amount: null, amountUnavailable: `${venue} ${field} is ${problem}` };
+  return { amount: row.amount };
 }
 
 /** A tag/memo value read from an exchange: null when empty, a hold when one is required. */
