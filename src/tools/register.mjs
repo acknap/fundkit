@@ -28,7 +28,9 @@ export function registerTopupTools(server, tools) {
         'returns the first result and never sends again.',
       inputSchema: { planId: z.string() },
     },
-    async (args) => jsonResult(await tools.confirm(args)),
+    // `signal`: aborted when the client cancels this call (or its request times out); a card still
+    // open then counts as unanswered (nothing is signed).
+    async (args, extra) => jsonResult(await tools.confirm(args, { signal: extra?.signal })),
   );
   server.registerTool(
     'topup_status',

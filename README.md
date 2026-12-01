@@ -165,7 +165,9 @@ yet. It is never `failed` without a reverted receipt and an exchange that lists 
 
 **The card** stays open until the plan expires (not the MCP SDK's 60-second default). A card that gets no
 answer by then, or that the client fails to show, is `CARD_NO_ANSWER`: nothing sent, and the plan stays
-confirmable until it expires. Only an explicit decline or dismissal ends the plan.
+confirmable until it expires. So is a card whose `topup_confirm` call the client cancels or times out before the
+owner answers: an approval given after that signs nothing (the assistant would never see the result); call
+`topup_confirm` again. Only an explicit decline or dismissal ends the plan.
 
 **One confirm at a time.** A confirm holds the plan's lock file, exclusive between processes on the host: it
 appears atomically with its owner (pid and a random nonce, written to a temporary file and hard-linked into
@@ -298,7 +300,7 @@ nothing was sent.
 | `INSUFFICIENT_BALANCE` | the amount is above the hot wallet's on-chain USDT balance |
 | `PLAN_UNKNOWN`, `PLAN_CORRUPT`, `PLAN_EXPIRED`, `PLAN_NOT_SENT` | no such plan; a journal record that is not intact (`status: "unknown"`, `possiblySent: true`, the hash as journaled, `verified` and `damagedFields`; see **A damaged journal record**); an expired plan (also checked immediately before signing, after every read, wait and estimate); a status query for an intact plan never signed (with its `state`) |
 | `CARD_DECLINED` | the owner declined or dismissed the card (final for the plan) |
-| `CARD_NO_ANSWER` | the card got no answer before the plan expired, or the client could not show it (transport error); not a decline: the plan stays confirmable until it expires |
+| `CARD_NO_ANSWER` | the card got no answer before the plan expired, the client could not show it (transport error), or the client cancelled or timed out the `topup_confirm` call before the answer; not a decline: the plan stays confirmable until it expires |
 | `ELICITATION_UNSUPPORTED` | the MCP client cannot show the card |
 | `ADDRESS_CHANGED` | the deposit address re-read after approval differs from the plan (final) |
 | `HOT_WALLET_CHANGED` | the signer's address is not the plan's hot wallet (final) |

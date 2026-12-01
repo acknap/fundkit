@@ -5,7 +5,9 @@
 // accepted form with that decision approves. An explicit decline or dismissal (cancel) is the
 // owner's answer and final for the plan. A card that gets no answer before the plan expires, or
 // a failed request (transport error), is no answer at all: nothing is sent and the plan stays
-// confirmable until it expires. A host without elicitation support approves nothing.
+// confirmable until it expires. So is a card whose topup_confirm call the client cancelled (or
+// timed out) before the answer: an approval that arrives after that signs nothing, because the
+// assistant would never get the result. A host without elicitation support approves nothing.
 
 import { hold } from './errors.mjs';
 
@@ -55,26 +57,30 @@ const MIN_CARD_MS = 1000;
 /**
  * Show the card once and wait for the owner until the plan expires (`now`: the server clock in
  * ms), never cut short by the MCP SDK's 60 s default request timeout. Resolves to 'approved',
- * 'declined', 'dismissed', or 'no-answer' (timeout or failed request); a host without
- * elicitation support is a hold (nothing shown, nothing sent).
+ * 'declined', 'dismissed', or 'no-answer' (timeout, failed request, or `signal` aborted before the
+ * answer: the client cancelled the topup_confirm call); a host without elicitation support is a
+ * hold (nothing shown, nothing sent).
  */
-export async function askApproval(server, plan, { now = Date.now() } = {}) {
+export async function askApproval(server, plan, { now = Date.now(), signal } = {}) {
   if (!canElicit(server)) {
     throw hold(
       'ELICITATION_UNSUPPORTED',
       'this MCP client cannot show a confirmation card (no elicitation support), so fundkit sends nothing',
     );
   }
+  if (signal?.aborted) return 'no-answer';
   const timeout = Math.max(MIN_CARD_MS, Date.parse(plan.expiresAt) - now);
   let answer;
   try {
     answer = await server.server.elicitInput(
       { message: cardText(plan), requestedSchema: cardSchema() },
-      { timeout },
+      { timeout, ...(signal ? { signal } : {}) },
     );
   } catch {
     return 'no-answer';
   }
+  // An answer that arrives once the call was cancelled is not acted on.
+  if (signal?.aborted) return 'no-answer';
   if (answer?.action === 'accept' && answer.content?.decision === 'approve') return 'approved';
   return answer?.action === 'decline' ? 'declined' : 'dismissed';
 }

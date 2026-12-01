@@ -405,7 +405,8 @@ export function createTopupTools({
     return { error: code, hold: true, message, nothingSent: true, planId: record.plan.planId };
   }
 
-  async function confirm({ planId }) {
+  /** `signal`: the MCP request's abort signal (the client cancelled the call or it timed out). */
+  async function confirm({ planId }, { signal } = {}) {
     const loaded = await loadPlan(planId);
     if (loaded.error) return loaded.error;
     const release = journal.lock(planId);
@@ -422,7 +423,7 @@ export function createTopupTools({
     // everything else is unknown with the hash.
     const progress = { signed: null };
     try {
-      return await confirmLocked(planId, progress);
+      return await confirmLocked(planId, progress, signal);
     } catch (error) {
       if (progress.signed) {
         const message = redact(errorText(error), credentials.values());
@@ -451,7 +452,7 @@ export function createTopupTools({
     return journaled(record, true);
   }
 
-  async function confirmLocked(planId, progress) {
+  async function confirmLocked(planId, progress, signal) {
     const loaded = await loadPlan(planId);
     if (loaded.error) return loaded.error;
     let { record } = loaded;
@@ -482,7 +483,7 @@ export function createTopupTools({
     const chain = makeChain(network);
     await walletNonces(plan, network, chain);
 
-    const answer = await askApproval(server, plan, { now: now() });
+    const answer = await askApproval(server, plan, { now: now(), signal });
     // The card may have been open for minutes: on every answer, read the plan's record again (this
     // confirm still holds the plan's lock). Only the intact `prepared` record of this plan goes on.
     const after = await stillPrepared(plan);
@@ -497,7 +498,8 @@ export function createTopupTools({
         nothingSent: true,
         planId,
         message:
-          `The confirmation card got no answer (it timed out or the client could not show it). ${NOTHING_SENT} ` +
+          `The confirmation card got no answer (it timed out, the client could not show it, or the client ` +
+          `cancelled this call before the answer). ${NOTHING_SENT} ` +
           (isExpired(plan, now())
             ? `Plan ${planId} expired at ${plan.expiresAt}; prepare a new one.`
             : `Plan ${planId} stays valid until ${plan.expiresAt}; call topup_confirm again to open a new card.`),
