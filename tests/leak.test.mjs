@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { keccak256 } from 'viem';
 import { binanceDeposit } from './fakes.mjs';
 import { body, deliverSecret, privateDir, TEST_KEY } from './helpers.mjs';
 import { APPROVE, world } from './world.mjs';
@@ -117,6 +118,11 @@ test('the hot-wallet key never appears in any tool result, MCP message, log line
   w.clients.binance.state.deposits = [];
   w.proxy.fault = 'receiptStatus';
   assert.equal((await call(session, 'topup_status', { planId: planned.plan.planId })).status, 'unknown');
+  // Review round 5, R2-2: an empty broadcast acknowledgement is unknown, with the node's answer.
+  w.proxy.fault = 'ack';
+  w.proxy.ack = () => null;
+  const ackPlan = await call(session, 'topup_prepare', { exchange: 'binance', amount: '1' });
+  assert.equal((await call(session, 'topup_confirm', { planId: ackPlan.plan.planId })).status, 'unknown');
   w.proxy.fault = null;
 
   for (const args of [
@@ -215,7 +221,18 @@ test('the hot-wallet key never appears in any tool result, MCP message, log line
     amount: '1',
     network: 'arbitrum',
   });
-  await call(session, 'topup_confirm', { planId: arbitrumPlan.plan.planId });
+  // Review round 5, decision 13: any damaged record holds every chain (JOURNAL_DAMAGED).
+  assert.equal(
+    (await call(session, 'topup_confirm', { planId: arbitrumPlan.plan.planId })).error,
+    'JOURNAL_DAMAGED',
+  );
+  // A changed digit in the signed transaction: what it decodes to is shown only as unverified.
+  const raw = `${damaged.tx.raw.slice(0, -3)}${damaged.tx.raw.at(-3) === 'f' ? 'e' : 'f'}${damaged.tx.raw.slice(-2)}`;
+  fs.writeFileSync(
+    planFile,
+    JSON.stringify({ ...damaged, tx: { ...damaged.tx, raw, hash: keccak256(raw) } }),
+  );
+  assert.ok((await call(session, 'topup_status', { planId: planned.plan.planId })).unverified);
 
   // A fresh session without exchange credentials asks for them with the chain's view (D3).
   const fresh = await w.open({ withDoppler: false });

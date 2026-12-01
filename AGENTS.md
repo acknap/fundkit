@@ -24,12 +24,12 @@ USDT from one EVM hot wallet. See README.md for behaviour, secrets and tools.
   reads a card's file: it runs in its own short-lived process, refuses wallet secrets on the raw bytes, deletes
   the file only when it holds the card's value, and answers with the value or a refusal code.
 - `src/venues/`: Binance and Bybit deposit-side reads over an injected ccxt-like client; `choose.mjs` picks the
-  network.
+  network; `wire.mjs` records the JSON type each response field had on the wire (installed by `ccxtClient`).
 - `src/chain.mjs`: viem public client per network (reads, one broadcast, receipts), no retries.
 - `src/signer/child.mjs`: the only process that holds the hot-wallet key (from Doppler); signs only ERC-20
   `transfer` on a configured chain id and token. `src/signer/client.mjs` spawns and talks to it.
-- `src/plan.mjs` (plan, canonical hash, expiry), `src/record.mjs` (whether a journal record is intact, and what
-  can be recovered from a damaged one), `src/journal.mjs` (atomic, fsynced journal, a per-plan lock
+- `src/plan.mjs` (plan, canonical hash, expiry), `src/record.mjs` (whether a journal record is intact; for a
+  damaged one, every failed check, the fields that passed and the hash as journaled), `src/journal.mjs` (atomic, fsynced journal, a per-plan lock
   and a per-wallet-and-chain lock, both exclusive between processes), `src/card.mjs` (the elicitation card; it waits until the plan expires),
   `src/tools/topup.mjs` (the three top-up tools).
 - `tests/lock-worker.mjs` and `tests/confirm-worker.mjs` are child processes started by `tests/lock.test.mjs`
@@ -45,10 +45,17 @@ USDT from one EVM hot wallet. See README.md for behaviour, secrets and tools.
   holds for `topup_status` without exchange credentials or with a failed read too (`unavailable`).
 - `src/record.mjs` decides what a journal record can be trusted for. Only an intact `prepared`/`refused` record
   is ever "nothing sent"; every other record (unreadable, truncated, failing a check, unknown state) is
-  `PLAN_CORRUPT`, possibly sent, and holds signing on the wallet and chain it can be attributed to (all of them
-  when it cannot be). Read journal files only through `Journal#read`/`Journal#list` and `inspectRecord`.
+  `PLAN_CORRUPT`, possibly sent (decision 13). While any damaged record (or any other `.json` file) is in
+  `plans/`, no confirm signs, on any wallet or chain (`JOURNAL_DAMAGED`). Never take a wallet, chain, nonce or
+  hash decision from data that failed a check; such values appear only under `unverified`. Read journal files
+  only through `Journal#read`/`Journal#list` and `inspectRecord`. After the card, re-read the record under the
+  plan lock on every branch and never overwrite a record that is no longer this plan's intact `prepared` one.
 - Check plan expiry immediately before calling the signer (after every read, wait and estimate).
-- Exchange amounts used in comparisons come only from decimal strings in the response; never convert a number.
+- Exchange amounts (minimum, dust, credited amount) come only from decimal strings that were JSON strings on the
+  wire (`src/venues/wire.mjs`); never convert a number. An unreadable deposit-enable flag holds; only the
+  documented disabled value skips a network.
+- A broadcast is `sent` only when the node answers with the transaction's own hash; `failed` only for a reverted
+  receipt with no matching exchange record.
 - Nonces: hold the wallet+chain lock from the nonce choice through the broadcast attempt, and never sign while
   another plan's journaled transaction on that wallet and chain has an unused nonce.
 - No test may contact a real exchange, Doppler or a public RPC; use the fakes in `tests/`.

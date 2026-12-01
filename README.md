@@ -100,7 +100,9 @@ refuses any value that **contains** wallet-key material anywhere, whatever wraps
 `HOT_WALLET_PRIVATE_KEY=…`, JSON, a trailing comma, spaces, newlines, other text around it): a run of 64 or more
 contiguous hex digits (a private key, any letter case), 12 or more consecutive words of letters separated by
 anything but letters and digits (a seed phrase of 12, 15, 18, 21 or 24 words, any letter case), an extended
-private key (`xprv…`) or a PEM private key block. Exchange keys never match these: Binance's documented HMAC
+private key (`xprv…`) or a PEM private key block. Only these forms are detected: a wallet key in any other
+encoding (for example base64, or hex split into groups by spaces or dashes) is not recognised, so never paste
+one. Exchange keys never match these: Binance's documented HMAC
 key and secret are 64 letters and digits of mixed case, not hex
 ([example](https://github.com/binance/binance-spot-api-docs/blob/master/rest-api.md#signed-endpoint-examples-for-post-apiv3order));
 Bybit's docs give no format (their placeholder is 18 characters), and its keys are one word of letters and
@@ -118,7 +120,7 @@ it without opening it.
 | --- | --- | --- |
 | `topup_prepare` | `exchange` (`binance`/`bybit`), `amount` (exact decimal string, e.g. `"2"`), `network?` (`bsc`/`arbitrum`) | a plan: plan id, hot-wallet address, exchange, network and chain id, token contract, deposit address with its source and UTC read time, amount, hot-wallet USDT balance, deposit minimum (or `Destination deposit minimum unknown.`), the Binance `depositDust` threshold when published, expiry (15 minutes), plan hash; or a hold with its code and reason |
 | `topup_confirm` | `planId` | opens exactly one confirmation card with every plan field; the card waits for the owner until the plan expires. Only on approval: checks the expiry, re-reads the deposit address (it must be identical), checks decimals and balance, signs, journals the signed transaction, broadcasts it once. Returns `status: "sent"`, the transaction hash and an explorer link. A repeated confirm returns the first hash and sends nothing |
-| `topup_status` | `planId` | the on-chain receipt (read by hash for every journaled transaction) and the exchange's deposit record matched by transaction hash: `pending`, `credited` (with `amount`), `held` (with the exchange's own status text), `failed` (only when the receipt's status is explicitly reverted), or `unknown` (no receipt, or a receipt without a recognisable status, on this RPC node and no deposit record at the exchange; the answer points to the explorer link) |
+| `topup_status` | `planId` | the on-chain receipt (read by hash for every journaled transaction) and the exchange's deposit record matched by transaction hash: `pending`, `credited` (with `amount`, or `amount: null` and `amountUnavailable` when the exchange's amount is missing or not a decimal string), `held` (with the exchange's own status text; also when the exchange rejected or rolled back the deposit), `failed` (only when the receipt's status is explicitly reverted and the exchange lists no deposit with the hash), or `unknown` (no receipt, or a receipt without a recognisable status, on this RPC node and no deposit record at the exchange; a reverted receipt that the exchange contradicts or that could not be checked against the exchange; the answer points to the explorer link) |
 | `fundkit_credentials` | `provider` (`doppler`/`manual`), `exchanges`, `resume?` | the next private card to open |
 | `fundkit_secret_submit` | `stepId`, `file` | the next card, or `ready` (with `resume`) |
 | `fundkit_secret_cancel` | `stepId` | `cancelled`; a manual entry in progress keeps nothing |
@@ -135,12 +137,21 @@ the broadcast; any later confirm of that plan returns the journaled hash without
 repeated confirms, restarts and timeouts. Only a broadcast the node accepted is `status: "sent"`. Any other
 outcome once the transaction is journaled (an error answer from the node, including "insufficient funds" for
 the fee, a timeout, a dropped connection, or a failure to journal the outcome) is `status: "unknown"` with the
-hash, the explorer link and the node's own words, never "nothing sent", and is never retried or re-signed. `nothingSent: true` is
+hash, the explorer link and the node's own words, never "nothing sent", and is never retried or re-signed. The
+node has accepted the broadcast only when its answer is this transaction's own hash, computed by fundkit from the
+signed bytes (any letter case); an answer of `null`, no result, another hash or anything that is not a string is
+`unknown` (`BROADCAST_UNACKNOWLEDGED`, with the node's answer). `nothingSent: true` is
 said only when the broadcast was never attempted. `topup_status` then reads the chain by hash and the
-exchange's deposit record: a receipt whose status is explicitly reverted (`0x0`) is `failed`, and nothing else
-is; a receipt whose status is missing or not recognised proves nothing. Otherwise, if the exchange lists the
-hash, its record decides (`pending`/`credited`/`held`/`failed`), whether or not the RPC node shows a receipt
-(some load-balanced or pruned nodes lack receipts of mined transactions). With a successful receipt and no
+exchange's deposit record, always both. A receipt whose status is explicitly reverted (`0x0`) is `failed`
+("no USDT moved") only when the exchange was read and lists no deposit with the hash; if the exchange lists one
+(credited or not), the two contradict each other and the answer is `unknown` with both (`onChain.reverted`,
+`exchangeRecord`); if the exchange could not be read, it is `unknown` too. Nothing else is ever `failed`; a
+receipt whose status is missing or not recognised proves nothing. Otherwise, if the exchange lists the
+hash, its record decides (`pending`/`credited`/`held`), whether or not the RPC node shows a receipt
+(some load-balanced or pruned nodes lack receipts of mined transactions). An exchange that rejected or rolled
+back the deposit (Binance `2`, Bybit `4` and `70011`) is `held` with its own text, `exchangeRejected: true`
+and a plain note (`exchangeNote`): with a successful receipt, the USDT left the hot wallet on-chain and the
+exchange rejected or rolled back the credit, so the owner contacts the exchange with the hash. With a successful receipt and no
 record yet: `pending`; with a receipt without a recognisable status and no record: `unknown`, pointing to the
 explorer link. With no receipt and no record: `pending` while the node still has the transaction,
 otherwise `unknown`, saying that this RPC node shows no receipt and whether the hot wallet's nonce has moved on,
@@ -150,7 +161,7 @@ hash, the explorer link and what the other gave, and `unavailable` names the par
 `exchange`) with its error code and message. Its status is the most specific one what was read supports: the
 exchange's record if it lists the hash; `unknown` (with `onChain.success: true` when the receipt was read) when
 the exchange could not be read; `unknown` when the RPC node could not be read and the exchange lists nothing
-yet. It is never `failed` without a reverted receipt.
+yet. It is never `failed` without a reverted receipt and an exchange that lists no deposit with the hash.
 
 **The card** stays open until the plan expires (not the MCP SDK's 60-second default). A card that gets no
 answer by then, or that the client fails to show, is `CARD_NO_ANSWER`: nothing sent, and the plan stays
@@ -176,21 +187,24 @@ reported credit is a transfer of its own: if two journal records hold the same t
 to commit `7fdef90` could write), `topup_status` reports its status for the plan that signed it first and
 `unknown` (`sharedWith`) for the other.
 
-**A damaged journal record** is `PLAN_CORRUPT` with `status: "unknown"`: fundkit trusts a journal record only
-when it is intact, and treats every other one as possibly sent. Intact means: the file is readable JSON of
-version 1, its plan passes its hash check and names its own plan id, a known network, a hot wallet, a deposit
-address, an amount and an expiry, and its state is known; for `prepared` and `refused` it holds no transaction
-(and `refused` its refusal); for a state at or after signing (`signed`, `broadcast`, `unknown`, `rejected`) it
-holds a signed transaction that decodes, hashes to the journaled hash, was signed by the plan's hot wallet on
-the plan's chain and is exactly the plan's transfer. Only an intact `prepared` or `refused` record is ever
-answered "nothing sent". Any other record (an empty, truncated or unreadable file, a missing `tx` or `state`, an
-unknown state, a failed check, a record that changed while the card was open) is never signed or sent again,
-and `topup_confirm` and `topup_status` answer it with `status: "unknown"`, the reason (`damage`), and whatever
-can be recovered from it: the transaction hash (`txHashSource` says it comes from a damaged record; when the
-signed transaction decodes, its own hash), the explorer link, the nonce, the wallet and the network. Such a
-record also holds new signatures: on its wallet and chain, or, when they cannot be read from it, on every chain
-of that wallet or every wallet and chain. The hold ends by itself once its nonce is used on chain or its hash
-shows a receipt from the wallet; otherwise see **Unblocking a held wallet**.
+**A damaged journal record** is `PLAN_CORRUPT` with `status: "unknown"` and `possiblySent: true`. The state
+directory is trusted local storage, and fundkit trusts a journal record only when it is intact: the file is
+readable JSON of version 1, its plan passes its hash check and names its own plan id, a known network, a hot
+wallet, a deposit address, an amount and an expiry, and its state is known; for `prepared` and `refused` it
+holds no transaction (and `refused` its refusal); for a state at or after signing (`signed`, `broadcast`,
+`unknown`, `rejected`) it holds a signed transaction that decodes, whose hash is the journaled `tx.hash`, signed
+by the plan's hot wallet on the plan's chain, and that is exactly the plan's transfer (token, recipient,
+amount). Only an intact `prepared` or `refused` record is ever answered "nothing sent". Any other record (an
+empty, truncated or unreadable file, missing fields, an unknown state, any failed check, a record that changed
+while the card was open, any other `.json` file in `plans/`) is never signed or sent again, and
+`topup_confirm` and `topup_status` answer it as possibly sent: the transaction hash as journaled (`txHash`;
+`txHashSource` says it is not verified), the fields that passed their checks (`verified`, only when the plan
+passes its hash check), every damaged field (`damagedFields`), the explorer link on the plan's network (or on
+every network, `explorers`, when the network is not verified) and the file's path. fundkit never takes a wallet,
+chain or nonce from data that failed a check: what damaged signed bytes decode to is shown only under
+`unverified`. While any damaged record is in `plans/`, every `topup_confirm`, on every wallet and chain, holds
+`JOURNAL_DAMAGED` (naming each damaged file) and signs nothing, until the owner resolves it as described in
+**A damaged journal record halts all signing**.
 
 **Unblocking a held wallet.** fundkit never re-sends, re-signs or replaces a journaled transaction, so a
 transaction that was signed but never mined (for example the node refused it because the wallet had too little
@@ -213,23 +227,39 @@ used on chain. To unblock it, the owner:
      be mined; `topup_status` of the old plan stays `unknown` (the nonce has moved on).
 4. Calls `topup_confirm` for the held plan again before it expires, or prepares a new plan.
 
-A hold caused by a **damaged** record (`blockingPlan.damaged: true`) ends by itself in the same way when the
-record still holds a decodable transaction (its nonce) or a hash (once it shows a receipt from the wallet). If
-it holds neither, fundkit cannot tell when it is resolved: after checking on the explorer that the wallet has no
-pending transaction left (its pending and latest nonce are equal) and that the plan's transfer either happened
-or not, move the file `$FUNDKIT_STATE_DIR/plans/<planId>.json` out of the `plans` directory (keep it, for
-example in `$FUNDKIT_STATE_DIR/quarantine/`). fundkit itself never deletes or rewrites a damaged record.
+**A damaged journal record halts all signing.** `JOURNAL_DAMAGED` names each damaged file in
+`$FUNDKIT_STATE_DIR/plans/` (`damagedRecords`). fundkit never resolves it by itself, never deletes or rewrites a
+damaged record, and never sends it again. The owner:
+
+1. Calls `topup_status` for each damaged plan (a file not named as a plan: read it). The answer gives the
+   transaction hash as journaled (`txHash`) with its explorer link, or `explorers` on every network, the fields
+   that passed their checks and the damaged fields. A record may keep only its transaction hash (its signed
+   transaction is missing or unreadable, so there is no nonce): that hash never gets a receipt if the
+   transaction never reached the network, so nothing on chain can ever end the hold.
+2. Checks on the explorers what happened: whether that hash was mined, and whether the hot wallet has a pending
+   transaction left (on each chain, its pending and latest nonce are equal) and sent this plan's transfer (its
+   amount to its deposit address) or not. If the hash shows a transaction, `topup_status` of the plan's exchange
+   deposit history (or the exchange's web page) tells whether it was credited. When the signed transaction
+   `tx.raw` is still readable and the wallet's nonce for it is unused, the owner may first submit it as
+   described in **Unblocking a held wallet** (step 3), or cancel that nonce there.
+3. Moves the file out of `plans/` and keeps it, for example
+   `mkdir -p "$FUNDKIT_STATE_DIR/set-aside" && mv "$FUNDKIT_STATE_DIR/plans/<file>" "$FUNDKIT_STATE_DIR/set-aside/"`.
+   fundkit reads only `plans/`, so signing resumes on the next `topup_confirm`. A moved plan is no longer known
+   to `topup_status`; the owner follows that transfer on the explorer and at the exchange.
+4. Calls `topup_confirm` for the held plan again before it expires, or prepares a new plan.
 
 **Exchange deposit status mapping.** Binance (`sapi/v1/capital/deposit/hisrec`, [docs](https://developers.binance.com/docs/wallet/capital/deposite-history)):
-`0` pending, `1` and `6` credited, `2` failed, `7` (Wrong Deposit) and `8` (Waiting User confirm) held; any
+`0` pending, `1` and `6` credited, `2` (rejected) held as rejected by the exchange, `7` (Wrong Deposit) and `8` (Waiting User confirm) held; any
 row with `travelRuleStatus` 1 (travel rule information required) is held whatever its status. Bybit
 (`/v5/asset/deposit/query-record`, [status docs](https://bybit-exchange.github.io/docs/v5/enum#depositstatus),
 [record docs](https://bybit-exchange.github.io/docs/v5/asset/deposit/deposit-record)): `3`, `10012`, `70012`
-credited; `4`, `70011` failed; `0`, `1`, `2`, `7`, `10011`, `70013` pending; whatever the status, `depositType`
+credited; `4` (deposit failed), `70011` (deposit rolled back) held as rejected by the exchange; `0`, `1`, `2`,
+`7`, `10011`, `70013` pending; whatever the status, `depositType`
 10 (daily deposit limit reached), 20 (AML check, materials required) or 50 (blocked deposit) and
 `travelRuleStatus` 1 (counterparty information required), 2 (travel-rule review pending) or 3 (travel-rule
 review rejected) are held, with Bybit's own text in `exchangeStatus.text`. Any undocumented value is reported as
-`pending` with the raw value.
+`pending` with the raw value. The credited amount is taken only from a decimal string sent as a JSON string;
+otherwise the answer has `amount: null` and `amountUnavailable` with the reason.
 
 **Deposit lookup.** `topup_status` queries the exchange's deposit history filtered by the transaction hash
 (Binance `txId`, Bybit `txID`) from 10 minutes before the plan was created, within each API's maximum window
@@ -240,7 +270,8 @@ hash itself (case-insensitive, with or without `0x`).
 
 Every hold says that nothing was sent (`nothingSent: true`) and gives a plain reason. `topup_status` for a
 journaled transaction (including its `CREDENTIALS_NEEDED` and its `unavailable` read errors) and `PLAN_CORRUPT`
-carry the hash when it can be recovered and never say that nothing was sent.
+carry the transaction hash (for `PLAN_CORRUPT`: as journaled, unverified, when it is readable) and never say that
+nothing was sent.
 
 | Code | Meaning |
 | --- | --- |
@@ -249,13 +280,14 @@ carry the hash when it can be recovered and never say that nothing was sent.
 | `AMOUNT_TOO_PRECISE` | more decimal places than the token has (18 on BSC, 6 on Arbitrum) |
 | `NETWORK_UNSUPPORTED` | the named network is not `bsc` or `arbitrum` |
 | `DEPOSIT_DISABLED` | the named network's USDT deposit is disabled or busy on the account |
+| `DEPOSIT_FLAG_UNREADABLE` | the exchange's deposit flag for a network is unreadable (Binance `depositEnable` or `busy` not `true`/`false`; Bybit `chainDeposit` not `"0"`/`"1"`); it names the network and the field. Only the documented disabled value skips a network in the default choice |
 | `NO_NETWORK_ENABLED` | without a named network: no supported network is usable on the account (each is named with why: not listed, disabled or busy). A network the account does not list is skipped like a disabled one; a read failure or malformed data still holds |
 | `NETWORK_NOT_LISTED`, `AMBIGUOUS_ROWS`, `BAD_RESPONSE`, `WRONG_CHAIN`, `WRONG_COIN` | the exchange's answer is missing, ambiguous or for something else (Binance's deposit address list row must name the address space `ETH`, which Binance documents for every EVM network) |
 | `CONTRACT_MISMATCH` | the exchange's USDT contract for the network is not the table's |
 | `MEMO_REQUIRED`, `MEMO_FLAG_UNREADABLE` | the exchange requires a memo/tag on that network (Binance: the network row's `withdrawTag` is `true`, or the address row has a `tag`; Bybit: `tagDeposit` is set), or Binance's `withdrawTag` is not `true`/`false` |
 | `READS_DISAGREE` | the two deposit address reads disagree |
 | `ADDRESS_INVALID`, `ADDRESS_CHECKSUM`, `ADDRESS_ZERO`, `ADDRESS_IS_CONTRACT`, `ADDRESS_IS_HOT_WALLET` | the deposit address is not a usable EVM recipient |
-| `DEPOSIT_MINIMUM_UNREADABLE` | the exchange publishes a minimum that is not a decimal string (a JSON number, which may have lost digits when the response was parsed, an exponent form, anything else); fundkit never converts it |
+| `DEPOSIT_MINIMUM_UNREADABLE` | the exchange publishes a minimum that is not a decimal string (a JSON number, which may have lost digits when the response was parsed, an exponent form, anything else); fundkit never converts it. The JSON type is the one in the raw HTTP response: fundkit records it while ccxt parses the response, because ccxt turns every number of a response holding an integer above 2^53 into a string |
 | `BELOW_DEPOSIT_MINIMUM` | the amount is below the exchange's published deposit minimum (compared exactly, at any number of decimal places) |
 | `BELOW_DEPOSIT_DUST`, `DEPOSIT_DUST_UNREADABLE` | Binance publishes no `depositMin` but a `depositDust` on the network row: the amount is at or below it, or it is not a decimal string (a JSON number included). `depositDust` has no documented meaning, so it is never shown as the minimum; the plan and the card show it as the dust threshold |
 | `KEY_CANNOT_READ`, `KEY_NOT_MAIN_ACCOUNT`, `EXCHANGE_ERROR` | the exchange key cannot do the reads, or the exchange call failed |
@@ -264,7 +296,7 @@ carry the hash when it can be recovered and never say that nothing was sent.
 | `RPC_UNAVAILABLE`, `RPC_WRONG_CHAIN` | the chain could not be read, or the RPC serves another chain |
 | `DECIMALS_MISMATCH` | the token's on-chain decimals differ from the table |
 | `INSUFFICIENT_BALANCE` | the amount is above the hot wallet's on-chain USDT balance |
-| `PLAN_UNKNOWN`, `PLAN_CORRUPT`, `PLAN_EXPIRED`, `PLAN_NOT_SENT` | no such plan; a journal record that is not intact (`status: "unknown"`, possibly sent, with what can be recovered; see **A damaged journal record**); an expired plan (also checked immediately before signing, after every read, wait and estimate); a status query for an intact plan never signed (with its `state`) |
+| `PLAN_UNKNOWN`, `PLAN_CORRUPT`, `PLAN_EXPIRED`, `PLAN_NOT_SENT` | no such plan; a journal record that is not intact (`status: "unknown"`, `possiblySent: true`, the hash as journaled, `verified` and `damagedFields`; see **A damaged journal record**); an expired plan (also checked immediately before signing, after every read, wait and estimate); a status query for an intact plan never signed (with its `state`) |
 | `CARD_DECLINED` | the owner declined or dismissed the card (final for the plan) |
 | `CARD_NO_ANSWER` | the card got no answer before the plan expired, or the client could not show it (transport error); not a decline: the plan stays confirmable until it expires |
 | `ELICITATION_UNSUPPORTED` | the MCP client cannot show the card |
@@ -272,7 +304,8 @@ carry the hash when it can be recovered and never say that nothing was sent.
 | `HOT_WALLET_CHANGED` | the signer's address is not the plan's hot wallet (final) |
 | `CONFIRM_IN_PROGRESS` | another confirm of the same plan is running |
 | `WALLET_BUSY` | another confirm held the hot wallet's lock on that chain for 30 s; nothing signed, the plan stays confirmable |
-| `EARLIER_TRANSFER_UNRESOLVED` | another plan's journaled transaction from the same wallet on the same chain has a nonce the chain has not used yet, or a damaged journal record may hold one (`blockingPlan`: its plan id, hash, nonce, state, explorer link; `damaged`, `damage` and `holds` for a damaged record); nothing signed, the plan stays confirmable; `unblock` points to **Unblocking a held wallet** |
+| `EARLIER_TRANSFER_UNRESOLVED` | another plan's intact journaled transaction from the same wallet on the same chain has a nonce the chain has not used yet (`blockingPlan`: its plan id, hash, nonce, state, explorer link); nothing signed, the plan stays confirmable; `unblock` points to **Unblocking a held wallet** |
+| `JOURNAL_DAMAGED` | a journal record in `plans/` is damaged (`damagedRecords`: each file, plan id, damage, damaged fields, recorded hash): fundkit signs nothing on any wallet or chain until the owner resolves it; nothing signed, the plan stays confirmable; `unblock` points to **A damaged journal record halts all signing** |
 | `DUPLICATE_TRANSACTION` | the signed transaction is already journaled for another plan; not journaled or sent |
 | `GAS_ESTIMATE_FAILED` | not sent: the fee estimate failed before the broadcast attempt (e.g. too little BNB/ETH for the network fee), said in plain words. A refusal at or after the broadcast attempt is not a hold: it is `status: "unknown"` with the hash and the node's own words (see **Gas**) |
 | `SIGNED_TX_MISMATCH`, `UNEXPECTED_ERROR` | an internal check failed; nothing sent |
