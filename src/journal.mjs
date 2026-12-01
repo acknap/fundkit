@@ -3,7 +3,7 @@
 // Every write is atomic (temporary file, fsync, rename, fsync of the directory). On confirm the
 // signed transaction and its hash are written here before the broadcast, so a plan is broadcast
 // at most once across repeated confirms, restarts and timeouts. A confirm holds an exclusive
-// lock file for the plan while it runs.
+// lock file for the plan while it runs (exclusive between processes; see Journal#lock).
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -40,6 +40,81 @@ function pidAlive(pid) {
 
 /** Lock files held by this process (shared by every Journal instance in it). */
 const HELD = new Set();
+const OWNER = /^(\d+) ([0-9a-f]{32})\n$/;
+const LOCK_ATTEMPTS = 8;
+
+/**
+ * Create `target` holding `text`, only if it does not exist. The text is written to a private
+ * temporary file first and then hard-linked to `target`, so `target` appears atomically with its
+ * full content: an owner is never observable as an empty or partial file. True when created.
+ */
+function linkExclusive(target, text) {
+  const temp = `${target}.${crypto.randomBytes(8).toString('hex')}.tmp`;
+  fs.writeFileSync(temp, text, { flag: 'wx', mode: 0o600 });
+  try {
+    fs.linkSync(temp, target);
+    return true;
+  } catch (error) {
+    if (error.code === 'EEXIST') return false;
+    throw error;
+  } finally {
+    fs.rmSync(temp, { force: true });
+  }
+}
+
+/** The file's text, or null when it does not exist. */
+function readText(file) {
+  try {
+    return fs.readFileSync(file, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+function ownerText() {
+  return `${process.pid} ${crypto.randomBytes(16).toString('hex')}\n`;
+}
+
+/**
+ * Whether the owner recorded in a lock or marker text is a live process other than this one. A
+ * text of this process that this process does not hold, a dead process's, or a malformed one
+ * (never written by this version: every owner file appears complete) is stale.
+ */
+function ownerLive(text) {
+  const match = OWNER.exec(text);
+  if (!match) return false;
+  const pid = Number(match[1]);
+  return pid !== process.pid && pidAlive(pid);
+}
+
+/** A file-name-safe identity of one owner text (its nonce, or a digest of a malformed text). */
+function generation(text) {
+  const match = OWNER.exec(text);
+  return match ? match[2] : crypto.createHash('sha256').update(text).digest('hex').slice(0, 32);
+}
+
+/**
+ * Remove `file` if it still holds exactly `seen`, the text of a stale owner. Only the process that
+ * creates the reclaim marker for that owner generation may remove it, so two reclaimers never
+ * both act, and a lock taken by a new owner (a different text) is never removed. A marker left by
+ * a reclaimer that died is itself reclaimed the same way. Callers retry acquisition afterwards.
+ */
+function removeStale(file, seen) {
+  const marker = `${file}.reclaim-${generation(seen)}`;
+  if (!linkExclusive(marker, ownerText())) {
+    const reclaimer = readText(marker);
+    if (reclaimer !== null && !ownerLive(reclaimer)) removeStale(marker, reclaimer);
+    return;
+  }
+  try {
+    // While `file` holds `seen`, nobody else can change it: its owner is gone and we hold the
+    // only marker for that generation. A new owner's text differs (fresh random nonce).
+    if (readText(file) === seen) fs.rmSync(file, { force: true });
+  } finally {
+    fs.rmSync(marker, { force: true });
+  }
+}
 
 export class Journal {
   #dir;
@@ -81,30 +156,30 @@ export class Journal {
   }
 
   /**
-   * Take the plan's exclusive lock, or return null when another confirm holds it. A lock left by a
-   * process that no longer runs is taken over.
+   * Take the plan's exclusive lock, or return null when another confirm holds it. Exclusive
+   * between processes on this host: the lock file appears atomically with its owner (pid and a
+   * random nonce); a lock left by a process that no longer runs is reclaimed race-free (see
+   * removeStale), then acquisition is retried.
    */
   lock(id) {
     const lockFile = `${this.#file(id)}.lock`;
     if (HELD.has(lockFile)) return null;
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      try {
-        const fd = fs.openSync(lockFile, 'wx', 0o600);
-        fs.writeSync(fd, String(process.pid));
-        fs.fsyncSync(fd);
-        fs.closeSync(fd);
+    const mine = ownerText();
+    for (let attempt = 0; attempt < LOCK_ATTEMPTS; attempt += 1) {
+      if (linkExclusive(lockFile, mine)) {
         HELD.add(lockFile);
+        let released = false;
         return () => {
+          if (released) return;
+          released = true;
           HELD.delete(lockFile);
-          fs.rmSync(lockFile, { force: true });
+          if (readText(lockFile) === mine) fs.rmSync(lockFile, { force: true });
         };
-      } catch (error) {
-        if (error.code !== 'EEXIST') throw error;
-        const owner = Number.parseInt(fs.readFileSync(lockFile, 'utf8'), 10);
-        // A live other process holds it; a lock of this process not in HELD, or of a dead one, is stale.
-        if (owner !== process.pid && pidAlive(owner)) return null;
-        fs.rmSync(lockFile, { force: true });
       }
+      const seen = readText(lockFile);
+      if (seen === null) continue;
+      if (ownerLive(seen)) return null;
+      removeStale(lockFile, seen);
     }
     return null;
   }

@@ -142,6 +142,7 @@ export async function world(
     clients,
     builds,
     clock,
+    env,
     open,
     stateDir,
     hotTxCount,
