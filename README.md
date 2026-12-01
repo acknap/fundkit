@@ -198,7 +198,9 @@ temporary file and hard-linked into place), and a lock left by a dead process (o
 since reused: another start time) is reclaimed only by the one process that creates the reclaim marker for that
 owner, while the lock still names that owner (see **A wallet lock that will not clear**). After the card is approved, the confirm reads the
 plan's journal record again and signs only if it is still `prepared`; a record that is already signed, sent,
-unknown or refused is answered as it stands.
+unknown or refused is answered as it stands. A repeat confirm of a plan whose intact record already holds a
+journaled transaction answers that transaction (its hash, `already: true`) without taking the plan lock, so it is
+never `CONFIRM_IN_PROGRESS`.
 
 **One transaction per nonce.** The hot wallet's nonces on each chain belong to one confirm at a time, in every
 process: a confirm holds the wallet+chain lock (same mechanism as the plan lock) from choosing the nonce through

@@ -18,7 +18,7 @@ import { hold, isHold } from '../errors.mjs';
 import { redact } from '../log.mjs';
 import { NETWORKS, explorerLink } from '../networks.mjs';
 import { buildPlan, canonicalJson, isExpired, isPlanId } from '../plan.mjs';
-import { inspectRecord, JOURNALED_HASH_SOURCE } from '../record.mjs';
+import { inspectRecord, JOURNALED_HASH_SOURCE, TX_STATES } from '../record.mjs';
 import { chooseNetwork } from '../venues/choose.mjs';
 import { LOOKUP_MARGIN_MS, sameHash } from '../venues/common.mjs';
 
@@ -412,6 +412,11 @@ export function createTopupTools({
   async function confirm({ planId }, { signal } = {}) {
     const loaded = await loadPlan(planId);
     if (loaded.error) return loaded.error;
+    // H4 (repair round 9): an intact record that already holds a journaled transaction is final
+    // (never signed or sent again, never overwritten), so it is answered with its transaction
+    // without the plan lock: a concurrent repeat confirm never answers "nothing sent" without the
+    // hash. A prepared plan still takes the lock and is read again under it.
+    if (TX_STATES.includes(loaded.record.state)) return journaled(loaded.record, true);
     const release = journal.lock(planId);
     if (!release) {
       return {
