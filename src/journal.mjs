@@ -3,7 +3,9 @@
 // Every write is atomic (temporary file, fsync, rename, fsync of the directory). On confirm the
 // signed transaction and its hash are written here before the broadcast, so a plan is broadcast
 // at most once across repeated confirms, restarts and timeouts. A confirm holds an exclusive
-// lock file for the plan while it runs (exclusive between processes; see Journal#lock).
+// lock file for the plan while it runs (exclusive between processes; see Journal#lock), and the
+// hot wallet's lock for the chain from the nonce choice through the broadcast attempt
+// (Journal#walletLock, under FUNDKIT_STATE_DIR/locks).
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';

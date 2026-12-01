@@ -3,8 +3,10 @@
 // prepare  reads the destination network, its deposit address and minimum from the exchange
 //          account, and the hot wallet's on-chain USDT balance, then journals a plan.
 // confirm  shows exactly one card; only on approval it checks expiry, re-reads the deposit
-//          address (it must be identical), signs, journals the signed transaction (fsync) and
-//          broadcasts it once. A plan with a journaled transaction is never signed or sent again.
+//          address (it must be identical), takes the hot wallet's lock for the chain, signs,
+//          journals the signed transaction (fsync) and broadcasts it once. A plan with a journaled
+//          transaction is never signed or sent again, and no plan is signed while another plan's
+//          journaled transaction on the same wallet and chain has a nonce the chain has not used.
 // status   reads the receipt and the exchange's deposit record matched by transaction hash.
 
 import { parseTransaction, decodeFunctionData, erc20Abi } from 'viem';
@@ -700,7 +702,7 @@ export function createTopupTools({
       ...(failureDetail(record) ? { broadcastNote: failureDetail(record).slice(2, -1) } : {}),
     };
     // One transaction moves USDT once: if an earlier-signed plan journals the same transaction
-    // (fundkit before 0.3.1 could write that), its exchange credit is reported for that plan only.
+    // (fundkit 0.3.0 up to commit 7fdef90 could write that), its status is reported for that plan only.
     const twin = earlierTwin(planId, record);
     if (twin) {
       return {
