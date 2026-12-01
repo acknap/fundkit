@@ -41,6 +41,9 @@ export const APPROVE = () => ({ action: 'accept', content: { decision: 'approve'
  *   `proxy.receiptStatus` (undefined: the field is omitted), then sets the fields of
  *   `proxy.receiptPatch` (if any, e.g. another `transactionHash`). `proxy.rewritten` counts the rewrites.
  * - 'down': answers every request with a JSON-RPC error -32603 (an RPC node that cannot be read).
+ * - 'lookupFails': answers null to eth_getTransactionReceipt and a JSON-RPC error -32603 to
+ *   eth_getTransactionByHash, and forwards everything else (a node that lacks the receipt and whose
+ *   transaction lookup fails).
  * - 'ack': forwards eth_sendRawTransaction (the node takes the transaction), then answers it with
  *   `proxy.ack(hash)` as the JSON-RPC result, where `hash` is the node's own answer (the function's
  *   return value `undefined` omits the `result` field).
@@ -69,6 +72,7 @@ async function faultyProxy(target, initialFault) {
       const isBroadcast = data.includes('eth_sendRawTransaction');
       const withheld =
         (fault === 'noReceipt' && /eth_getTransaction(Receipt|ByHash)/.test(data)) ||
+        (fault === 'lookupFails' && data.includes('eth_getTransactionReceipt')) ||
         (fault === 'receiptWithheld' && data.includes('eth_getTransactionReceipt'));
       if (withheld) {
         const { id } = JSON.parse(data);
@@ -94,6 +98,7 @@ async function faultyProxy(target, initialFault) {
         res.end(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32603, message: 'internal error' } }));
       };
       if (fault === 'down' || (isBroadcast && fault === 'swallow')) return rpcError();
+      if (fault === 'lookupFails' && data.includes('eth_getTransactionByHash')) return rpcError();
       const upstream = await fetch(target, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
