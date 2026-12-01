@@ -24,13 +24,17 @@ USDT from one EVM hot wallet. See README.md for behaviour, secrets and tools.
 - `src/chain.mjs`: viem public client per network (reads, one broadcast, receipts), no retries.
 - `src/signer/child.mjs`: the only process that holds the hot-wallet key (from Doppler); signs only ERC-20
   `transfer` on a configured chain id and token. `src/signer/client.mjs` spawns and talks to it.
-- `src/plan.mjs` (plan, canonical hash, expiry), `src/journal.mjs` (atomic, fsynced journal and per-plan lock),
-  `src/card.mjs` (the elicitation card), `src/tools/topup.mjs` (the three top-up tools).
+- `src/plan.mjs` (plan, canonical hash, expiry), `src/journal.mjs` (atomic, fsynced journal and a per-plan lock
+  that is exclusive between processes), `src/card.mjs` (the elicitation card; it waits until the plan expires),
+  `src/tools/topup.mjs` (the three top-up tools).
+- `tests/lock-worker.mjs` and `tests/confirm-worker.mjs` are child processes started by `tests/lock.test.mjs`,
+  not test files.
 
 ## Rules
 
 - The hot-wallet key must never reach the MCP process, a tool result, a log line, an error or an MCP message.
   `tests/leak.test.mjs` sweeps for it; keep it passing and extend it with every new tool or path.
-- A plan's signed transaction is journaled (fsync) before its broadcast and never signed or sent again.
+- A plan's signed transaction is journaled (fsync) before its broadcast and never signed or sent again. Once it is
+  journaled, never answer "nothing sent": anything but an accepted broadcast is `unknown` with the hash.
 - No test may contact a real exchange, Doppler or a public RPC; use the fakes in `tests/`.
 - Pin dependencies exactly.
