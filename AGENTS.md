@@ -58,7 +58,9 @@ USDT from one EVM hot wallet. See README.md for behaviour, secrets and tools.
   hash decision from data that failed a check; such values appear only under `unverified`. Read journal files
   only through `Journal#read`/`Journal#list` and `inspectRecord`. After the card, re-read the record under the
   plan lock on every branch and never overwrite a record that is no longer this plan's intact `prepared` one.
-- Check plan expiry immediately before calling the signer (after every read, wait and estimate).
+- Before the signer call, in this order: the nonce reservation is saved (durable), then the final whole-journal
+  damage scan (decision 13), then the expiry check, then the signer call, with nothing awaited between the
+  expiry check and the call (`tests/sign-order.test.mjs`). Expiry is also checked after every read, wait and estimate.
 - Exchange amounts (minimum, dust, credited amount) come only from decimal strings that were JSON strings on the
   wire (`src/venues/wire.mjs`); never convert a number. An unreadable deposit-enable flag holds; only the
   documented disabled value skips a network.

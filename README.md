@@ -143,7 +143,9 @@ exact intact signed record is broadcast, and a failed save or check means no bro
 `broadcastAttempted: false`; "nothing sent" only while the plan's record is still its intact `prepared` one).
 Before signing, the nonce chosen for the plan is journaled as a field of its own (`nonceReservation`: plan id,
 plan hash, chain id, nonce); the signed transaction must carry exactly that nonce, before the broadcast and on
-every later inspection of the record. After the broadcast, its outcome is journaled only over the exact signed
+every later inspection of the record. Once that reservation is durable, and in this order immediately before the
+signer is called, the whole journal is scanned for damaged records (any one holds the confirm, `JOURNAL_DAMAGED`)
+and the plan's expiry is checked (`PLAN_EXPIRED`). After the broadcast, its outcome is journaled only over the exact signed
 record this confirm wrote: a record that changed or was damaged meanwhile is left as it is (so it halts all
 signing, see **A damaged journal record**) and the answer still carries the outcome and the hash, with
 `journalDamaged: true`; any later confirm of that plan returns the journaled hash without signing again, across
