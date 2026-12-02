@@ -172,9 +172,11 @@ export function minimumFrom(
   if (absent(row, key) || (blankUnknown && row[key] === '')) return { known: false, value: null, field };
   const problem = amountProblem(row[key], wireType(row, key), tracked);
   if (problem) {
+    // The field names usually start with the exchange ("Gate deposit_address ..."): name it once.
+    const named = field.startsWith(`${venue} `) ? field : `${venue} ${field}`;
     throw hold(
       'DEPOSIT_MINIMUM_UNREADABLE',
-      `${venue} ${field} for USDT on ${network.label} is ${problem}; fundkit does not guess a minimum, so it holds`,
+      `${named} for USDT on ${network.label} is ${problem}; fundkit does not guess a minimum, so it holds`,
     );
   }
   return { known: true, value: row[key], field };

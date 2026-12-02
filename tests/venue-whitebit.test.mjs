@@ -123,7 +123,11 @@ test('whitebit: unreadable deposit flag, memo required, numeric minimum', async 
     'whitebit',
     whitebit({ asset: usdt({ limits: { deposit: { BEP20: { min: 1 } } } }) }),
   );
-  assert.equal((await outcome(number.venue.networkStatus(bsc))).error.code, 'DEPOSIT_MINIMUM_UNREADABLE');
+  const unreadable = (await outcome(number.venue.networkStatus(bsc))).error;
+  assert.equal(unreadable.code, 'DEPOSIT_MINIMUM_UNREADABLE');
+  // Repair round 2, item 3: the exchange is named once.
+  assert.match(unreadable.message, /^WhiteBIT assets limits\.deposit\[network\]\.min for USDT on /);
+  assert.doesNotMatch(unreadable.message, /WhiteBIT WhiteBIT/);
   const gone = await wiredVenue('whitebit', { [`GET ${ASSETS}`]: { BTC: {} } });
   assert.equal((await outcome(gone.venue.networkStatus(bsc))).error.code, 'NETWORK_NOT_LISTED');
 });
@@ -250,7 +254,11 @@ test('whitebit: the deposit address answer carries required.minAmount as a minim
   const absent = await wiredVenue('whitebit', whitebit({ required: required({ minAmount: undefined }) }));
   assert.equal((await absent.venue.depositAddress(bsc)).minimum.known, false);
   const number = await wiredVenue('whitebit', whitebit({ required: required({ minAmount: 1 }) }));
-  assert.equal((await outcome(number.venue.depositAddress(bsc))).error?.code, 'DEPOSIT_MINIMUM_UNREADABLE');
+  const unreadable = (await outcome(number.venue.depositAddress(bsc))).error;
+  assert.equal(unreadable?.code, 'DEPOSIT_MINIMUM_UNREADABLE');
+  // Repair round 2, item 3: the exchange is named once.
+  assert.match(unreadable.message, /^WhiteBIT address required\.minAmount for USDT on /);
+  assert.doesNotMatch(unreadable.message, /WhiteBIT WhiteBIT/);
 });
 
 test('whitebit: 0.5 USDT below required.minAmount "1" (no public limit) holds at prepare: no card, no send; the higher minimum holds', async (t) => {

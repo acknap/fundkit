@@ -251,7 +251,11 @@ test('gate: min_deposit_amount is the minimum only when the address answer is un
     'gate',
     gate({ addresses: [addressRow(bsc)], answer: { address: ADDRESS, min_deposit_amount: 1 } }),
   );
-  assert.equal((await outcome(number.venue.depositAddress(bsc))).error?.code, 'DEPOSIT_MINIMUM_UNREADABLE');
+  const unreadable = (await outcome(number.venue.depositAddress(bsc))).error;
+  assert.equal(unreadable?.code, 'DEPOSIT_MINIMUM_UNREADABLE');
+  // Repair round 2, item 3: the exchange is named once.
+  assert.match(unreadable.message, /^Gate deposit_address min_deposit_amount for USDT on /);
+  assert.doesNotMatch(unreadable.message, /Gate Gate/);
   // Unambiguous without the field: unknown.
   const absent = await wiredVenue(
     'gate',
