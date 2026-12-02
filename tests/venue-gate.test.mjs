@@ -112,7 +112,9 @@ test('gate: wrong contract, unreadable flag, missing chain', async () => {
   );
   assert.equal((await outcome(wrong.venue.networkStatus(bsc))).error.code, 'CONTRACT_MISMATCH');
   const flag = await wiredVenue('gate', gate({ chains: [chainRow(bsc, { is_deposit_disabled: true })] }));
-  assert.equal((await outcome(flag.venue.networkStatus(bsc))).error.code, 'DEPOSIT_FLAG_UNREADABLE');
+  const flagError = (await outcome(flag.venue.networkStatus(bsc))).error;
+  assert.equal(flagError.code, 'DEPOSIT_FLAG_UNREADABLE');
+  assert.match(flagError.message, /cannot tell whether deposits are open there/);
   const absent = await wiredVenue('gate', gate({ chains: [chainRow(arbitrum)] }));
   assert.equal((await outcome(absent.venue.networkStatus(bsc))).error.code, 'NETWORK_NOT_LISTED');
   const blank = await wiredVenue('gate', gate({ chains: [chainRow(bsc, { contract_address: '' })] }));
@@ -345,7 +347,11 @@ test('gate: is_tag on the chosen chain holds MEMO_REQUIRED even without a paymen
     assert.equal((await venue.networkStatus(bsc)).enabled, true, String(isTag));
   }
   const odd = await wiredVenue('gate', gate({ chains: [chainRow(bsc, { is_tag: true })] }));
-  assert.equal((await outcome(odd.venue.networkStatus(bsc))).error?.code, 'DEPOSIT_FLAG_UNREADABLE');
+  const oddError = (await outcome(odd.venue.networkStatus(bsc))).error;
+  assert.equal(oddError?.code, 'DEPOSIT_FLAG_UNREADABLE');
+  // Repair round 2, item 4: an unreadable is_tag is about the tag, not whether deposits are open.
+  assert.match(oddError.message, /cannot tell whether a tag is required/);
+  assert.doesNotMatch(oddError.message, /deposits are open/);
 });
 
 test('gate: is_tag 1 with a valid address and no payment_id: topup_prepare holds MEMO_REQUIRED, zero sends', async (t) => {

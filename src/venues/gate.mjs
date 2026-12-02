@@ -116,8 +116,11 @@ export function createGateVenue(client) {
     return row;
   }
 
-  /** A Gate integer flag (0 or 1, a JSON integer or a string of digits), or a hold naming it. */
-  function flag(row, key, network, { optional = false } = {}) {
+  /**
+   * A Gate integer flag (0 or 1, a JSON integer or a string of digits), or a hold naming it and
+   * what fundkit cannot tell (`unknown`: by default whether deposits are open).
+   */
+  function flag(row, key, network, { optional = false, unknown = 'whether deposits are open there' } = {}) {
     const problem = typeProblem(row, key, 'integer', { tracked, optional });
     if (row[key] === undefined && optional && !problem) return 0;
     const value = problem ? undefined : integerOf(row[key]);
@@ -125,7 +128,7 @@ export function createGateVenue(client) {
       throw hold(
         'DEPOSIT_FLAG_UNREADABLE',
         `Gate ${key} for USDT on ${network.label} is ${JSON.stringify(row[key] ?? null)}` +
-          `${problem ? ` (${problem})` : ''}, not 0 or 1, so fundkit cannot tell whether deposits are open there; it holds`,
+          `${problem ? ` (${problem})` : ''}, not 0 or 1, so fundkit cannot tell ${unknown}; it holds`,
       );
     }
     return value;
@@ -174,7 +177,8 @@ export function createGateVenue(client) {
       }
       // is_tag (integer, 0 or 1; repair round 1, item 3): 1 means a deposit on this chain needs a
       // tag, whether or not the address row carries a payment_id. fundkit never sends one: it holds.
-      if (flag(row, 'is_tag', network, { optional: true }) === 1) {
+      const tagUnknown = 'whether a tag is required for a deposit there';
+      if (flag(row, 'is_tag', network, { optional: true, unknown: tagUnknown }) === 1) {
         noMemo('required', { venue: VENUE, field: 'is_tag', network });
       }
       return { enabled: true, minimum, dust: null, ...extra };
