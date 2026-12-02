@@ -90,10 +90,12 @@ export function createMexcVenue(client) {
   /**
    * Whether a history record's `coin` names USDT on the plan's chain (repair round 1, item 5): the
    * history rows ccxt 4.5.95 records carry `<COIN>-<network>` ("USDC-TRX"), so "USDT", or
-   * "USDT-<suffix>" whose suffix is the plan's `netWork` id or its config row's `network` name
-   * (case-insensitive). The config row is read only when the suffix is not the id.
+   * "USDT-<suffix>" whose suffix is the plan's `netWork` id or its config row's `network` name; the
+   * whole value is case-insensitive (repair round 2, item 2). The config row is read only when the
+   * suffix is not the id.
    */
-  async function usdtOnPlanChain(coin, network) {
+  async function usdtOnPlanChain(raw, network) {
+    const coin = raw.toUpperCase();
     if (coin === COIN) return true;
     if (!coin.startsWith(`${COIN}-`)) return false;
     const suffix = coin.slice(COIN.length + 1).toLowerCase();

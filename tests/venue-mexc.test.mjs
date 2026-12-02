@@ -250,3 +250,25 @@ test('mexc: history coin "USDT" or "USDT-<plan network>"; another coin or networ
     assert.equal(got.value?.status ?? got.error?.code, expected, `${coin}: ${got.error?.message}`);
   }
 });
+
+// Repair round 2, item 2: the whole history `coin` value is case-insensitive, the ticker included.
+test('mexc: history coin is case-insensitive on the ticker too; another coin or network stays BAD_RESPONSE', async () => {
+  const cases = [
+    ['usdt', bsc, 'credited'],
+    ['usdt-bsc', bsc, 'credited'],
+    ['USdt-BSC', bsc, 'credited'],
+    ['USDT-TRX', bsc, 'BAD_RESPONSE'],
+    ['USDC-BSC', bsc, 'BAD_RESPONSE'],
+    ['usdc-bsc', bsc, 'BAD_RESPONSE'],
+    ['usdt-', bsc, 'BAD_RESPONSE'],
+    ['usdtx', bsc, 'BAD_RESPONSE'],
+  ];
+  for (const [coin, network, expected] of cases) {
+    const { venue } = await wiredVenue(
+      'mexc',
+      mexc({ records: [record({ coin, network: network.ids.mexc })] }),
+    );
+    const got = await outcome(venue.findDeposit(network, HASH, { since: since() }));
+    assert.equal(got.value?.status ?? got.error?.code, expected, `${coin}: ${got.error?.message}`);
+  }
+});
