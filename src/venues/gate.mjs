@@ -42,6 +42,18 @@ const AMOUNT_FIELD = 'Gate deposit record amount';
  */
 const MIN_FIELD = 'Gate publishes no per-chain deposit minimum';
 const ADDRESS_MIN_FIELD = 'Gate deposit_address min_deposit_amount';
+
+/**
+ * Whether `value` is a valid EVM address (checked as `checkRecipient` checks a recipient) equal to
+ * the already-checked `address`; anything else (not a string, "multichain", a bad checksum) is not.
+ */
+function sameRecipient(value, address, network) {
+  try {
+    return checkRecipient(value, network) === address;
+  } catch {
+    return false;
+  }
+}
 /**
  * GET /wallet/deposits: "Record query time range cannot exceed 30 days"; `from`/`to` in seconds
  * (default: the last 7 days); `limit` "limited to 500 transactions" (default 100); `offset` from 0.
@@ -195,8 +207,9 @@ export function createGateVenue(client) {
       }
       noMemo(row.payment_id, { venue: VENUE, field: 'payment_id', network });
       const address = checkRecipient(row.address, network);
-      const unambiguous =
-        all.length === 1 && typeof answer.address === 'string' && answer.address === row.address;
+      // Repair round 2, item 1: the top-level address is compared as a validated EVM address value
+      // (checkRecipient, as for the row), so lowercase and EIP-55 spellings of one address match.
+      const unambiguous = all.length === 1 && sameRecipient(answer.address, address, network);
       const minimum = unambiguous
         ? minimumFrom(answer, ADDRESS_MIN_FIELD, {
             venue: VENUE,

@@ -299,6 +299,32 @@ test('gate: 0.5 USDT below an unambiguous min_deposit_amount "1" holds at prepar
   assert.equal(await w.hotTxCount('arbitrum'), 0);
 });
 
+// Repair round 2, item 1: the top-level address and the row address are compared as validated EVM
+// address values, so a lowercase top-level spelling of the checksummed row address is the same address.
+test('gate: lowercase top-level address, checksummed row: 0.5 below min_deposit_amount "1" holds, no card, no send', async (t) => {
+  const cards = [];
+  const routes = gate({
+    addresses: [addressRow(bsc, { address: ADDRESS })],
+    answer: { address: ADDRESS.toLowerCase(), min_deposit_amount: '1' },
+  });
+  assert.notEqual(ADDRESS, ADDRESS.toLowerCase());
+  const wired = await wiredVenue('gate', routes);
+  const w = await world(t, {
+    elicit: (params) => {
+      cards.push(params);
+      return { action: 'accept', content: { decision: 'approve' } };
+    },
+    exchangeClients: { gate: wired.client },
+  });
+  const session = await w.open();
+  const below = (await prepare(session, { exchange: 'gate', amount: '0.5' })).answer;
+  assert.equal(below.error, 'BELOW_DEPOSIT_MINIMUM', JSON.stringify(below));
+  assert.match(below.message, /min_deposit_amount/);
+  assert.equal(cards.length, 0);
+  assert.equal(await w.hotTxCount('bsc'), 0);
+  assert.equal(await w.hotTxCount('arbitrum'), 0);
+});
+
 // Repair round 1, item 3 (decision 4): a chain whose currency-chain row sets `is_tag` needs a tag,
 // whether or not the address row carries a payment_id; fundkit never sends one.
 test('gate: is_tag on the chosen chain holds MEMO_REQUIRED even without a payment_id', async () => {

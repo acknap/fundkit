@@ -373,7 +373,8 @@ these exchanges an undocumented status is `unknown` with the raw value. Deposit 
 `minDepositAmount`, KuCoin `depositMinSize`; WhiteBIT `limits.deposit[network].min` and the address answer's
 `required.minAmount`, the higher of the two when both are published; Gate the address answer's
 `min_deposit_amount`, only when that answer is unambiguous for the chain (exactly one `multichain_addresses` row,
-for the chosen chain, whose address is the top-level `address`). `topup_prepare` applies a minimum from the
+for the chosen chain, whose address is the top-level `address`, compared as a checked EVM address, so lowercase and
+EIP-55 spellings match). `topup_prepare` applies a minimum from the
 address read too. Otherwise, and on MEXC, `Destination deposit minimum unknown.` Token contract: checked against OKX `ctAddr`, Gate `contract_address`,
 Bitget and KuCoin `contractAddress`, MEXC `contract`; WhiteBIT publishes none, and an empty contract confirms
 nothing: the plan and card then say `Token contract not confirmed by <Exchange>.` Deposit address: Gate's and
