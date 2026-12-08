@@ -25,7 +25,10 @@ KuCoin, MEXC and WhiteBIT accounts with USDT from one EVM hot wallet. See README
   (`intakeDoppler`, on connect and every later read), which returns only accepted values or a refusal code.
   `intake.mjs` (run by `intake-child.mjs`, started per card file by `intake-client.mjs`) is the only code that
   reads a card's file: it runs in its own short-lived process, refuses wallet secrets on the raw bytes, deletes
-  the file only when it holds the card's value, and answers with the value or a refusal code.
+  the file only when it holds the card's value, and answers with the value or a refusal code. The intake gets
+  the hot wallet's public address (`hotWallet`, as the signer reported it; never the key) to check a value of
+  exactly 64 hex digits (a Gate secret): refused only when it is that wallet's key, and always without the
+  address. The signer is started before the Doppler download for that reason.
 - `src/venues/`: one module per exchange (deposit-side reads over an injected ccxt-like client; the slice-2
   modules call the exchange's raw endpoints, each with its doc sources in a header comment); `choose.mjs` picks the
   network; `wire.mjs` records the JSON type each response field had on the wire (installed by `ccxtClient`).

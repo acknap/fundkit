@@ -86,7 +86,7 @@ One Doppler config holds:
 | `BINANCE_APIKEY`, `BINANCE_SECRET` | Binance API key with reading enabled (deposit address, deposit history) | the intake process, which hands accepted values to the MCP process |
 | `BYBIT_APIKEY`, `BYBIT_SECRET` | Bybit **main-account** API key (Bybit gives deposit addresses only to main-account keys) | the intake process, which hands accepted values to the MCP process |
 | `OKX_APIKEY`, `OKX_SECRET`, `OKX_PASSWORD` | OKX API key with the **Read** permission, and its API passphrase | the intake process, which hands accepted values to the MCP process |
-| `GATE_APIKEY`, `GATE_SECRET` | Gate API v4 key with **Wallet** read permission | the intake process, which hands accepted values to the MCP process |
+| `GATE_APIKEY`, `GATE_SECRET` | Gate API v4 key with **Wallet** read permission (its secret is 64 hex characters) | the intake process, which hands accepted values to the MCP process |
 | `BITGET_APIKEY`, `BITGET_SECRET`, `BITGET_PASSWORD` | Bitget (Classic account) API key with read-only permission, and its API passphrase | the intake process, which hands accepted values to the MCP process |
 | `KUCOIN_APIKEY`, `KUCOIN_SECRET`, `KUCOIN_PASSWORD` | KuCoin (Classic account) API key with the **General** permission, and its API passphrase | the intake process, which hands accepted values to the MCP process |
 | `MEXC_APIKEY`, `MEXC_SECRET` | MEXC API key with **SPOT_WITHDRAW_READ** (MEXC requires this read permission for the deposit address and deposit history reads; it does not allow withdrawals) | the intake process, which hands accepted values to the MCP process |
@@ -110,7 +110,8 @@ names, and of those only the names of an exchange a request needs, whichever exc
 was connected (so a session connected for Binance reads `BYBIT_APIKEY`, `BYBIT_SECRET` for a Bybit plan; the
 Doppler option and the token card name every exchange secret above). It checks each value with the same checks as an exchange-key card (below) and answers the MCP process with
 the accepted values or a refusal (`DOPPLER_VALUE_REFUSED`, naming the secret and why, never its value), so a
-wallet key stored in Doppler under an exchange name never reaches the MCP process. The MCP process starts a separate **signer** process,
+wallet key stored in Doppler under an exchange name never reaches the MCP process. On connect the signer (below) is started before the
+exchange keys are read, so that the intake has the hot wallet's address. The MCP process starts a separate **signer** process,
 hands it the token over stdin, and the signer alone requests `WALLET_PRIVATE_KEY` (with `WALLET_EVM_ADDRESS`). The MCP process never
 holds the key; tools only show the wallet address. When the MCP client goes away (stdin reaches end-of-file),
 fundkit stops the signer, forgets the credentials and exits.
@@ -126,9 +127,18 @@ refuses any value that **contains** wallet-key material anywhere, whatever wraps
 `WALLET_PRIVATE_KEY=…`, JSON, a trailing comma, spaces, newlines, other text around it): a run of 60 or more
 contiguous hex digits (a private key, any letter case, also with a few of its 64 digits missing), 12 or more
 consecutive words of letters separated by anything but letters and digits (a seed phrase of 12, 15, 18, 21 or
-24 words, any letter case), an extended private key (`xprv…`) or a PEM private key block. Only these forms are
+24 words, any letter case), an extended private key (`xprv…`) or a PEM private key block. One value is judged
+otherwise: a value that is **exactly 64 hex characters** and nothing else (any letter case; no `0x`, spaces,
+quotes or other characters), the shape of a Gate API secret, is read as a secp256k1 private key and refused
+only when its address equals the hot wallet's (compared case-insensitively). The hot wallet's address is the one
+the signer reports for the key it loaded; the intake gets that address, never the key. A value that is not a
+valid private key (0, or the curve order or above) is accepted. When the address is not known (no Doppler
+Service Token connected, or the signer did not start, for example `KEY_MALFORMED`), such a value is refused
+like any other hex run: connect the Doppler Service Token before entering a 64-hex secret manually. (With
+`WALLET_EVM_ADDRESS` set to another address the signer still starts and reports the address of the key it
+loaded, signing nothing; that key is what such a value is compared with.) Only these forms are
 detected: a wallet key in any other encoding (for example base64, or hex split into groups by spaces or
-dashes) is not recognised, so never paste one. Exchange keys never match these: Binance's documented HMAC key
+dashes) is not recognised, so never paste one. Binance's documented HMAC key
 and secret are 64 letters and digits of mixed case, not hex
 ([example](https://github.com/binance/binance-spot-api-docs/blob/master/rest-api.md#signed-endpoint-examples-for-post-apiv3order));
 Bybit's docs give no format (their placeholder is 18 characters), and its keys are one word of letters and
