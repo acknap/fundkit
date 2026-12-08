@@ -1,0 +1,35 @@
+{
+  "name": "fundkit",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Top up your own exchange accounts with USDT from one self-custody hot wallet, through an MCP server.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "fundkit": "bin/fundkit.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test --test-concurrency=1 'tests/**/*.test.mjs'",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "ccxt": "4.5.95",
+    "viem": "2.58.8",
+    "zod": "3.25.76"
+  },
+  "overrides": {
+    "ws": "8.23.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "9.39.1",
+    "eslint": "9.39.1",
+    "globals": "16.5.0",
+    "prettier": "3.10.1"
+  }
+}

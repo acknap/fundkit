@@ -1,0 +1,293 @@
+// Criterion 2: the hot-wallet key never leaks. With a known test key, every tool runs on success
+// and error paths; every tool result, every MCP message in either direction, every log line
+// (including the signer's stderr, relayed), everything this process writes to stdout/stderr and
+// every journal file is searched for the key, with and without 0x.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { keccak256 } from 'viem';
+import { binanceDeposit } from './fakes.mjs';
+import { body, deliverSecret, privateDir, TEST_KEY } from './helpers.mjs';
+import { APPROVE, world } from './world.mjs';
+
+const BARE = TEST_KEY.slice(2).toLowerCase();
+
+function captureProcessOutput(t) {
+  const captured = [];
+  for (const stream of [process.stdout, process.stderr]) {
+    const original = stream.write.bind(stream);
+    stream.write = (chunk, ...rest) => {
+      captured.push(String(chunk));
+      return original(chunk, ...rest);
+    };
+    t.after(() => {
+      stream.write = original;
+    });
+  }
+  return captured;
+}
+
+function filesUnder(dir) {
+  return fs.readdirSync(dir, { recursive: true }).map((name) => path.join(dir, String(name)));
+}
+
+function assertClean(texts, where) {
+  for (const text of texts) {
+    const lower = String(text).toLowerCase();
+    assert.ok(!lower.includes(BARE), `${where} contains the key: ${String(text).slice(0, 200)}`);
+  }
+}
+
+test('the hot-wallet key never appears in any tool result, MCP message, log line, output or journal', async (t) => {
+  const output = captureProcessOutput(t);
+  const w = await world(t, { rpcProxy: true });
+  const results = [];
+  const call = async (session, name, args) => {
+    const result = await session.call(name, args);
+    results.push(JSON.stringify(result));
+    return body(result);
+  };
+
+  // Credentials: error paths before any session, then a manual card fed the hot-wallet key itself.
+  const session = await w.open({ withDoppler: false });
+  await call(session, 'fundkit_credentials', { provider: 'doppler', exchanges: ['kraken'] });
+  await call(session, 'fundkit_secret_submit', { stepId: 'st-0', file: '/nonexistent' });
+  await call(session, 'fundkit_secret_cancel', { stepId: 'st-0' });
+  await call(session, 'topup_prepare', { exchange: 'binance', amount: '2' });
+  const manual = await call(session, 'fundkit_credentials', { provider: 'manual', exchanges: ['binance'] });
+  let step = manual.secretStep;
+  // Wrapped keys too (review round 4, I4).
+  for (const value of [TEST_KEY, BARE, `"${TEST_KEY}",`, `WALLET_PRIVATE_KEY=${TEST_KEY}`]) {
+    const refused = await call(session, 'fundkit_secret_submit', {
+      stepId: step.stepId,
+      file: deliverSecret(privateDir(), value),
+    });
+    assert.equal(refused.error, 'VALUE_REFUSED');
+    step = refused.retry;
+  }
+  await call(session, 'fundkit_secret_cancel', { stepId: step.stepId });
+
+  // A token card answered with the key instead of a token.
+  const tokenCard = await call(session, 'fundkit_credentials', {
+    provider: 'doppler',
+    exchanges: ['binance'],
+  });
+  const wrongToken = await call(session, 'fundkit_secret_submit', {
+    stepId: tokenCard.secretStep.stepId,
+    file: deliverSecret(privateDir(), TEST_KEY),
+  });
+  assert.equal(wrongToken.error, 'TOKEN_FORMAT');
+
+  // The real Doppler path with a malformed key that contains the key's hex: the signer refuses it.
+  w.doppler.secrets.WALLET_PRIVATE_KEY = `${TEST_KEY}ff`;
+  const badKeyCard = await call(session, 'fundkit_credentials', {
+    provider: 'doppler',
+    exchanges: ['binance'],
+  });
+  const badKey = await call(session, 'fundkit_secret_submit', {
+    stepId: badKeyCard.secretStep.stepId,
+    file: deliverSecret(privateDir(), w.token),
+  });
+  assert.equal(badKey.error, 'KEY_MALFORMED');
+  w.doppler.secrets.WALLET_PRIVATE_KEY = TEST_KEY;
+
+  // Spec v5: WALLET_EVM_ADDRESS that is not the key's address (here it holds the key itself): the
+  // signer starts, signs nothing, and its WALLET_ADDRESS_MISMATCH answer never repeats the value.
+  w.doppler.secrets.WALLET_EVM_ADDRESS = TEST_KEY;
+  const okCard = await call(session, 'fundkit_credentials', {
+    provider: 'doppler',
+    exchanges: ['binance', 'bybit'],
+  });
+  const ready = await call(session, 'fundkit_secret_submit', {
+    stepId: okCard.secretStep.stepId,
+    file: deliverSecret(privateDir(), w.token),
+  });
+  assert.equal(ready.status, 'ready', JSON.stringify(ready));
+  const mismatchPlan = await call(session, 'topup_prepare', { exchange: 'binance', amount: '1' });
+  assert.equal(
+    (await call(session, 'topup_confirm', { planId: mismatchPlan.plan.planId })).error,
+    'WALLET_ADDRESS_MISMATCH',
+  );
+  // A different address: the same refusal, naming both addresses.
+  w.doppler.secrets.WALLET_EVM_ADDRESS = '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed';
+  await session.app.credentials.signer().close();
+  assert.equal(
+    (await call(session, 'topup_confirm', { planId: mismatchPlan.plan.planId })).error,
+    'WALLET_ADDRESS_MISMATCH',
+  );
+  // Present but empty (repair round 12, item 4): the same refusal, over MCP.
+  w.doppler.secrets.WALLET_EVM_ADDRESS = '';
+  await session.app.credentials.signer().close();
+  assert.equal(
+    (await call(session, 'topup_confirm', { planId: mismatchPlan.plan.planId })).error,
+    'WALLET_ADDRESS_MISMATCH',
+  );
+  // Absent again: the restarted signer signs as before.
+  delete w.doppler.secrets.WALLET_EVM_ADDRESS;
+  await session.app.credentials.signer().close();
+
+  // Success paths with the good key, then error paths of the top-up tools.
+  const planned = await call(session, 'topup_prepare', { exchange: 'binance', amount: '2' });
+  assert.equal(planned.status, 'planned');
+  const sent = await call(session, 'topup_confirm', { planId: planned.plan.planId });
+  assert.equal(sent.status, 'sent');
+  await call(session, 'topup_confirm', { planId: planned.plan.planId });
+  await call(session, 'topup_status', { planId: planned.plan.planId });
+  // Status through an RPC node that lacks the receipt: unknown, then the exchange's record.
+  w.proxy.fault = 'noReceipt';
+  assert.equal((await call(session, 'topup_status', { planId: planned.plan.planId })).status, 'unknown');
+  w.clients.binance.state.deposits = [binanceDeposit({ txId: sent.txHash, status: 1, amount: '2' })];
+  assert.equal((await call(session, 'topup_status', { planId: planned.plan.planId })).status, 'credited');
+  // A receipt without its status field (review round 3, D2).
+  w.clients.binance.state.deposits = [];
+  w.proxy.fault = 'receiptStatus';
+  assert.equal((await call(session, 'topup_status', { planId: planned.plan.planId })).status, 'unknown');
+  // Review round 5, R2-2: an empty broadcast acknowledgement is unknown, with the node's answer.
+  w.proxy.fault = 'ack';
+  w.proxy.ack = () => null;
+  const ackPlan = await call(session, 'topup_prepare', { exchange: 'binance', amount: '1' });
+  assert.equal((await call(session, 'topup_confirm', { planId: ackPlan.plan.planId })).status, 'unknown');
+  w.proxy.fault = null;
+
+  for (const args of [
+    { exchange: 'binance', amount: '0.1234567', network: 'arbitrum' },
+    { exchange: 'binance', amount: '1000' },
+    { exchange: 'kraken', amount: '2' },
+    { exchange: 'bybit', amount: '2', network: 'tron' },
+  ]) {
+    assert.ok((await call(session, 'topup_prepare', args)).error);
+  }
+  w.answers.elicit = () => ({ action: 'decline' });
+  const declinedPlan = await call(session, 'topup_prepare', { exchange: 'bybit', amount: '1' });
+  assert.equal(
+    (await call(session, 'topup_confirm', { planId: declinedPlan.plan.planId })).error,
+    'CARD_DECLINED',
+  );
+  await call(session, 'topup_status', { planId: declinedPlan.plan.planId });
+  await call(session, 'topup_confirm', { planId: 'tp-nope' });
+  await call(session, 'topup_status', { planId: 'tp-nope' });
+
+  // A card that gets no answer (the client fails the request): CARD_NO_ANSWER.
+  w.answers.elicit = () => {
+    throw new Error('the host lost the card');
+  };
+  const silentPlan = await call(session, 'topup_prepare', { exchange: 'bybit', amount: '1' });
+  assert.equal(
+    (await call(session, 'topup_confirm', { planId: silentPlan.plan.planId })).error,
+    'CARD_NO_ANSWER',
+  );
+
+  // A changed address, then a gas failure (no native coin: the node refuses the broadcast ->
+  // unknown with the hash) and its status; the next plan on that wallet and chain holds, naming it.
+  w.answers.elicit = APPROVE;
+  const movedPlan = await call(session, 'topup_prepare', { exchange: 'bybit', amount: '1' });
+  w.clients.bybit.state.address = '0x00000000000000000000000000000000000000cc';
+  assert.equal(
+    (await call(session, 'topup_confirm', { planId: movedPlan.plan.planId })).error,
+    'ADDRESS_CHANGED',
+  );
+  await w.chains.bsc.anvil.client.setBalance({ address: planned.plan.hotWallet, value: 0n });
+  const gasPlan = await call(session, 'topup_prepare', { exchange: 'binance', amount: '1' });
+  assert.equal((await call(session, 'topup_confirm', { planId: gasPlan.plan.planId })).status, 'unknown');
+  assert.equal((await call(session, 'topup_status', { planId: gasPlan.plan.planId })).status, 'unknown');
+  const heldPlan = await call(session, 'topup_prepare', { exchange: 'binance', amount: '1' });
+  assert.equal(
+    (await call(session, 'topup_confirm', { planId: heldPlan.plan.planId })).error,
+    'EARLIER_TRANSFER_UNRESOLVED',
+  );
+  await call(session, 'topup_status', { planId: heldPlan.plan.planId });
+
+  // Review round 4, I2: the plan expires during the address re-read after approval (on Arbitrum: BSC
+  // is held by the gas plan above); nothing is signed.
+  const latePlan = await call(session, 'topup_prepare', {
+    exchange: 'binance',
+    amount: '1',
+    network: 'arbitrum',
+  });
+  const binanceClient = w.clients.binance;
+  const readAddress = binanceClient.fetchDepositAddress;
+  w.answers.elicit = () => {
+    binanceClient.fetchDepositAddress = async (...args) => {
+      w.clock.offsetMs = 16 * 60_000;
+      return readAddress.apply(binanceClient, args);
+    };
+    return APPROVE();
+  };
+  assert.equal(
+    (await call(session, 'topup_confirm', { planId: latePlan.plan.planId })).error,
+    'PLAN_EXPIRED',
+  );
+  binanceClient.fetchDepositAddress = readAddress;
+  w.clock.offsetMs = 0;
+  w.answers.elicit = APPROVE;
+
+  // Review round 4, I3: status with the exchange, then the RPC node, unreadable.
+  binanceClient.state.error = { message: 'binance is down' };
+  assert.ok((await call(session, 'topup_status', { planId: gasPlan.plan.planId })).unavailable);
+  delete binanceClient.state.error;
+  w.proxy.fault = 'down';
+  assert.ok((await call(session, 'topup_status', { planId: gasPlan.plan.planId })).unavailable);
+  w.proxy.fault = null;
+
+  // A damaged journal record that holds a transaction (review round 3, D4).
+  const planFile = path.join(w.stateDir, 'plans', `${planned.plan.planId}.json`);
+  const damaged = JSON.parse(fs.readFileSync(planFile, 'utf8'));
+  damaged.plan.hotWalletBalance = '1000000';
+  fs.writeFileSync(planFile, JSON.stringify(damaged));
+  assert.equal((await call(session, 'topup_confirm', { planId: planned.plan.planId })).error, 'PLAN_CORRUPT');
+  assert.equal((await call(session, 'topup_status', { planId: planned.plan.planId })).error, 'PLAN_CORRUPT');
+  // A truncated record (review round 4, I1), and the hold it causes on a new plan.
+  fs.writeFileSync(planFile, `${JSON.stringify(damaged, null, 2)}`.slice(0, 900));
+  assert.equal((await call(session, 'topup_status', { planId: planned.plan.planId })).error, 'PLAN_CORRUPT');
+  assert.equal((await call(session, 'topup_confirm', { planId: planned.plan.planId })).error, 'PLAN_CORRUPT');
+  const arbitrumPlan = await call(session, 'topup_prepare', {
+    exchange: 'bybit',
+    amount: '1',
+    network: 'arbitrum',
+  });
+  // Spec v5, decision 13: the damaged record blocks only its own plan; another plan is sent, and
+  // the result carries the journal warning naming the damaged record.
+  const arbitrumSent = await call(session, 'topup_confirm', { planId: arbitrumPlan.plan.planId });
+  assert.equal(arbitrumSent.status, 'sent');
+  assert.ok(arbitrumSent.journalWarning.damagedRecords.some((entry) => entry.planId === planned.plan.planId));
+  // A changed digit in the signed transaction: what it decodes to is shown only as unverified.
+  const raw = `${damaged.tx.raw.slice(0, -3)}${damaged.tx.raw.at(-3) === 'f' ? 'e' : 'f'}${damaged.tx.raw.slice(-2)}`;
+  fs.writeFileSync(
+    planFile,
+    JSON.stringify({ ...damaged, tx: { ...damaged.tx, raw, hash: keccak256(raw) } }),
+  );
+  assert.ok((await call(session, 'topup_status', { planId: planned.plan.planId })).unverified);
+
+  // A fresh session without exchange credentials asks for them with the chain's view (D3).
+  const fresh = await w.open({ withDoppler: false });
+  assert.equal(
+    (await call(fresh, 'topup_status', { planId: gasPlan.plan.planId })).error,
+    'CREDENTIALS_NEEDED',
+  );
+  await fresh.close();
+  assertClean(fresh.messages, 'an MCP message of the fresh session');
+
+  // The signer stops: the next call restarts it (or holds) without leaking anything.
+  await session.app.credentials.signer().close();
+  await call(session, 'topup_prepare', { exchange: 'bybit', amount: '1' });
+
+  await session.close();
+
+  assert.ok(results.length >= 30, `ran ${results.length} tool calls`);
+  assertClean(results, 'a tool result');
+  assertClean(session.messages, 'an MCP message');
+  assertClean(w.logs, 'a log line');
+  assert.ok(
+    w.logs.some((line) => line.includes('signer')),
+    'signer lines are relayed to the log',
+  );
+  assertClean(output, 'process output');
+  const journalFiles = filesUnder(w.stateDir).filter((file) => fs.statSync(file).isFile());
+  assert.ok(journalFiles.length > 0);
+  assertClean(
+    journalFiles.map((file) => fs.readFileSync(file, 'utf8')),
+    'a journal file',
+  );
+});

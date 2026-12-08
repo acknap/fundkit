@@ -1,0 +1,87 @@
+# AGENTS.md
+
+fundkit: an MCP server (Node.js >= 22, ES modules) that tops up the owner's Binance and Bybit accounts with
+USDT from one EVM hot wallet. See README.md for behaviour, secrets and tools.
+
+## Commands
+
+- Install: `npm ci`
+- Test: `npm test` (`node --test`; integration tests need `anvil` from Foundry 1.10.1 on `PATH` or `ANVIL_BIN`;
+  they fail, never skip, without it)
+- Lint: `npx eslint .`; format: `npx prettier --check .` (Markdown is hand-wrapped, not formatted)
+- Run: `node bin/fundkit.mjs mcp` (MCP over stdio); `node bin/fundkit.mjs inspect <planId>` (read-only record report)
+
+## Module boundaries
+
+- `bin/fundkit.mjs`: CLI entry; `inspect <planId>` prints `src/inspect.mjs`'s report; `mcp` starts the stdio server and, on stdin end-of-file, closes the server
+  (stopping the signer) and exits.
+- `src/server.mjs`: creates the McpServer and registers the six tools; every dependency is injectable for tests.
+- `src/networks.mjs`: the network table (bsc, arbitrum) and RPC defaults. `src/amount.mjs`: exact decimals.
+  `src/address.mjs`: recipient checks.
+- `src/credentials/`: Doppler client, private-card steps, the in-memory credential session, the three
+  credential tools. The MCP process never downloads from Doppler itself: the exchange credentials
+  (`<EXCHANGE>_APIKEY`/`<EXCHANGE>_SECRET` only) are downloaded and checked in an intake process
+  (`intakeDoppler`, on connect and every later read), which returns only accepted values or a refusal code.
+  `intake.mjs` (run by `intake-child.mjs`, started per card file by `intake-client.mjs`) is the only code that
+  reads a card's file: it runs in its own short-lived process, refuses wallet secrets on the raw bytes, deletes
+  the file only when it holds the card's value, and answers with the value or a refusal code.
+- `src/venues/`: Binance and Bybit deposit-side reads over an injected ccxt-like client; `choose.mjs` picks the
+  network; `wire.mjs` records the JSON type each response field had on the wire (installed by `ccxtClient`).
+- `src/chain.mjs`: viem public client per network (reads, one broadcast, receipts), no retries.
+- `src/signer/child.mjs`: the only process that holds the hot-wallet key (`WALLET_PRIVATE_KEY` from Doppler,
+  with the optional `WALLET_EVM_ADDRESS`); signs only ERC-20 `transfer` on a configured chain id and token, and
+  nothing while `WALLET_EVM_ADDRESS` is set and differs from the key's address (`WALLET_ADDRESS_MISMATCH`). `src/signer/client.mjs` spawns and talks to it.
+- `src/inspect.mjs`: `fundkit inspect <planId>`, a read-only report of one record for the owner (opens the
+  journal with `readOnly`: creates no directory; signed bytes only for an intact record; for a damaged one the
+  same `possiblySent`, `verified`, damage and journaled hash as `topup_status`).
+- `src/plan.mjs` (plan, canonical hash, expiry), `src/record.mjs` (whether a journal record is intact; for a
+  damaged one, every failed check, the fields that passed and the hash as journaled), `src/journal.mjs` (atomic, fsynced journal, a per-plan lock
+  and a per-wallet-and-chain lock, both exclusive between processes), `src/card.mjs` (the elicitation card; it waits until the plan expires),
+  `src/tools/topup.mjs` (the three top-up tools).
+- `tests/lock-worker.mjs` and `tests/confirm-worker.mjs` are child processes started by `tests/lock.test.mjs`
+  and `tests/wallet-nonce.test.mjs`, not test files.
+
+## Rules
+
+- The hot-wallet key must never reach the MCP process, a tool result, a log line, an error or an MCP message.
+  `tests/leak.test.mjs` sweeps for it; keep it passing and extend it with every new tool or path. The MCP process
+  never opens a private card's file; only the intake process does (`tests/intake.test.mjs`).
+- A plan's signed transaction is journaled (whole buffer written, fsync, rename, read back and inspected) before
+  its broadcast and never signed or sent again; a failed save or check means no broadcast. The nonce is
+  journaled first (`nonceReservation`, bound to plan id and hash) and must equal the signed transaction's. The
+  broadcast outcome is saved only over the exact signed record this confirm wrote; a changed record is left as is. Once it is
+  journaled, never answer "nothing sent": anything but an accepted broadcast is `unknown` with the hash. That
+  holds for `topup_status` without exchange credentials or with a failed read too (`unavailable`).
+- `src/record.mjs` decides what a journal record can be trusted for. Only an intact `prepared`/`refused` record
+  is ever "nothing sent"; every other record (unreadable, truncated, failing a check, unknown state) is
+  `PLAN_CORRUPT`, possibly sent (decision 13, spec v5). A damaged record (or any other `.json` file in `plans/`)
+  blocks only its own plan: never signed or sent again; it contributes nothing to other plans' nonces, and every
+  `topup_prepare`/`topup_confirm`/`topup_status` result carries `journalWarning` listing it. There is no global
+  or per-wallet halt. Never take a wallet, chain or nonce decision from data that failed a check; such values
+  appear only under `unverified`. Its recorded hashes are used only to refuse an identical transaction for
+  another plan (`DUPLICATE_TRANSACTION`). Read journal files
+  only through `Journal#read`/`Journal#list` and `inspectRecord`. After the card, re-read the record under the
+  plan lock on every branch and never overwrite a record that is no longer this plan's intact `prepared` one.
+- Before the signer call, in this order: the nonce reservation is saved (durable), then this plan's own record is
+  read again (damaged or changed: not signed), then the expiry check, then the signer call, with nothing awaited
+  between the expiry check and the call (`tests/sign-order.test.mjs`). Expiry is also checked after every read, wait and estimate.
+- Exchange amounts (minimum, dust, credited amount) come only from decimal strings that were JSON strings on the
+  wire (`src/venues/wire.mjs`); never convert a number. An unreadable deposit-enable flag holds; only the
+  documented disabled value skips a network.
+- Every other exchange field fundkit decides on (flags, contract, status codes, retCode) is checked against its
+  documented JSON type on the wire with `typeProblem`/`requireType` in `src/venues/common.mjs`; every list read
+  goes through `rowsOf` (a missing or malformed list is `BAD_RESPONSE`, never empty).
+- A broadcast is `sent` only when the node answers with the transaction's own hash; `failed` only for a reverted
+  receipt whose `transactionHash` is the journaled hash, with a completed exchange history search (not
+  `HISTORY_INCOMPLETE`) that lists no matching record. Never say that no USDT moved.
+- Integer-documented exchange codes are a JSON number with integer syntax on the wire (`wireIntegerSyntax`) or
+  a JSON string of decimal digits (Bybit V5 sends documented integers as strings); read their value with
+  `integerOf`, never `String()`/`Number()`. A transaction in a block
+  without a receipt from this node is "mined, outcome unknown", never "not mined".
+- A card whose `topup_confirm` request is cancelled (its abort signal) before the answer is unanswered.
+- Nonces: hold the wallet+chain lock from the nonce choice through the broadcast attempt, and never sign while
+  another plan's intact journaled transaction on that wallet and chain has an unused nonce. No two intact records
+  hold the same `nonceReservation`: a confirm that ends without a journaled signed transaction clears its own, and
+  nonce selection (under the wallet+chain lock and that plan's lock) clears another pre-signing record's first.
+- No test may contact a real exchange, Doppler or a public RPC; use the fakes in `tests/`.
+- Pin dependencies exactly.
