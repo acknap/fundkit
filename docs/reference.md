@@ -109,6 +109,20 @@ is used on chain, later plans from the same wallet on that chain hold `EARLIER_T
 
 ## The confirmation card
 
+The card's message starts with a short summary, then one empty line, a line `Details:` and every plan field
+(the plan id and expiry, hot wallet, exchange, network and chain id, token contract, the full deposit address with
+its source, read time and memo/tag, amount, balances, deposit minimum, plan hash). The summary has three lines:
+
+```
+Send 2 USDT to your Gate account
+Network: BNB Smart Chain (BEP20) · deposit address 0xE9005D…24BB
+Network fee up to 0.000002091 BNB (hot wallet has 0.001768593042635314 BNB)
+```
+
+The deposit address is shortened to its first 8 characters (with `0x`) and its last 4; a memo or tag, if any,
+follows as ` · memo <memo>`. The fee line takes the plan's `hotWalletGas` values as they are (exact decimals, no
+rounding); a plan journaled before `hotWalletGas` existed has no fee line, so its summary has two lines.
+
 The card stays open until the plan expires (not the MCP SDK's 60-second default). A card that gets no
 answer by then, or that the client fails to show, is `CARD_NO_ANSWER`: nothing sent, and the plan stays
 confirmable until it expires. So is a card whose `topup_confirm` call the client cancels or times out before the

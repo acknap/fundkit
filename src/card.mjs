@@ -14,8 +14,34 @@ import { hold } from './errors.mjs';
 
 export const APPROVE_LABEL = 'Approve this exact transfer';
 
-/** The card text: every plan field, the plan id, its hash and the expiry. Fixed English labels. */
+/**
+ * The card text: a short summary (spec v4, D-C3), an empty line, `Details:`, then every plan field,
+ * the plan id, its hash and the expiry. Fixed English labels.
+ */
 export function cardText(plan) {
+  return [...summaryLines(plan), '', 'Details:', detailsText(plan)].join('\n');
+}
+
+/**
+ * D-C3: what is sent, where and at what fee, in three lines (two for a plan journaled before v3,
+ * which has no hotWalletGas). Values as the plan holds them: exact decimal strings, no rounding.
+ */
+function summaryLines(plan) {
+  const { address, memo } = plan.depositAddress;
+  const memoPart = memo ? ` · memo ${memo}` : '';
+  const lines = [
+    `Send ${plan.amount} USDT to your ${plan.exchangeLabel} account`,
+    `Network: ${plan.network.label} · deposit address ${address.slice(0, 8)}…${address.slice(-4)}${memoPart}`,
+  ];
+  if (plan.hotWalletGas) {
+    const { symbol, balance, estimatedFee } = plan.hotWalletGas;
+    lines.push(`Network fee up to ${estimatedFee} ${symbol} (hot wallet has ${balance} ${symbol})`);
+  }
+  return lines;
+}
+
+/** Every plan field, as the whole card showed it before D-C3; unchanged under `Details:`. */
+function detailsText(plan) {
   return [
     `Confirm top-up ${plan.planId} (valid until ${plan.expiresAt})`,
     `From hot wallet: ${plan.hotWallet}`,
