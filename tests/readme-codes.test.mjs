@@ -1,6 +1,6 @@
 // Repair round 8 (README codes): every error, hold and failure code string in src/ appears in the
-// README's "Hold and refusal codes" table, by its exact name; and the section no longer claims that
-// every hold carries `nothingSent: true` (the signed-but-not-broadcast answer does not). On c6ff89f
+// "Hold and refusal codes" table (spec v3: moved to docs/reference.md), by its exact name; and the
+// section no longer claims that every hold carries `nothingSent: true` (the signed-but-not-broadcast answer does not). On c6ff89f
 // JOURNAL_WRITE_FAILED, JOURNAL_VERIFY_FAILED, PLAN_CHANGED, BROADCAST_UNKNOWN and others were
 // missing from the table, and it said "Every hold says that nothing was sent (`nothingSent: true`)".
 
@@ -11,7 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
-const README = path.join(ROOT, 'README.md');
+const REFERENCE = path.join(ROOT, 'docs', 'reference.md');
 
 /**
  * Upper-case names in src/ that are not codes: environment variables fundkit reads or passes to
@@ -50,10 +50,10 @@ function literalsInSource() {
 
 /** The "Hold and refusal codes" section, through the line before the next heading. */
 function codesSection() {
-  const readme = fs.readFileSync(README, 'utf8');
-  const start = readme.indexOf('### Hold and refusal codes');
-  assert.ok(start >= 0, 'the README has the codes section');
-  const rest = readme.slice(readme.indexOf('\n', start) + 1);
+  const readme = fs.readFileSync(REFERENCE, 'utf8');
+  const start = readme.indexOf('\n## Hold and refusal codes\n');
+  assert.ok(start >= 0, 'docs/reference.md has the codes section');
+  const rest = readme.slice(readme.indexOf('\n', start + 1) + 1);
   const end = rest.search(/^#/m);
   return rest.slice(0, end < 0 ? undefined : end);
 }
@@ -75,7 +75,7 @@ test('README codes: every error, hold and failure code string in src/ is in the 
   const codes = [...literals].filter((name) => !NOT_CODES.includes(name)).sort();
   const table = tableCodes(codesSection());
   const missing = codes.filter((code) => !table.has(code));
-  assert.deepEqual(missing, [], `codes missing from the README table: ${missing.join(', ')}`);
+  assert.deepEqual(missing, [], `codes missing from the codes table: ${missing.join(', ')}`);
   // The ones named by the review are among them.
   for (const code of ['JOURNAL_WRITE_FAILED', 'JOURNAL_VERIFY_FAILED', 'PLAN_CHANGED', 'BROADCAST_UNKNOWN']) {
     assert.ok(codes.includes(code), `${code} is a code in src/`);

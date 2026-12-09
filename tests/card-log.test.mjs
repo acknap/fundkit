@@ -1,9 +1,8 @@
 // Spec v3, D-C1 and D-C2 (criterion 11). The `next` of topup_prepare and the description of
 // topup_confirm tell the agent to call topup_confirm alone, never in the same batch as other tool
-// calls, and that the card stays open until the plan's expiresAt (live check of 2026-12-09: a
-// topup_confirm batched with another call got no card). fundkit writes one stderr line when it
-// sends the card request and one when the wait ends (answer, decline, no answer or cancellation),
-// each with the plan id and the time, and no secrets.
+// calls, and that the card stays open until the plan's expiresAt. fundkit writes one stderr line
+// when it sends the card request and one when the wait ends (answer, decline, no answer or
+// cancellation), each with the plan id and the time, and no secrets.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

@@ -3,7 +3,7 @@
 // so a pid reused by another process is recognised as stale and the lock reclaimed. A lock without
 // a start time (written by fundkit up to 670d068) whose pid is alive cannot be told apart from a
 // live owner, so it is respected, and WALLET_BUSY names the lock file and its pid and points to the
-// README procedure "A wallet lock that will not clear". On 670d068 such a lock blocked with
+// procedure "A wallet lock that will not clear" (docs/troubleshooting.md). On 670d068 such a lock blocked with
 // "another confirmation is signing or broadcasting ... right now" and no procedure.
 
 import { test } from 'node:test';
@@ -17,7 +17,7 @@ import { Journal } from '../src/journal.mjs';
 import { TEST_KEY_ADDRESS } from './helpers.mjs';
 import { confirm, prepare, world } from './world.mjs';
 
-const README = fileURLToPath(new URL('../README.md', import.meta.url));
+const GUIDE = fileURLToPath(new URL('../docs/troubleshooting.md', import.meta.url));
 const NONCE = 'a'.repeat(32);
 
 /** A live process unrelated to fundkit (killed after the test). */
@@ -65,10 +65,10 @@ test('X2: a lock naming a live pid whose start time is not the recorded one is r
 });
 
 test('X2: confirm with a wallet lock of a reused pid signs; with a lock that cannot be told apart, WALLET_BUSY points to the procedure, which frees it', async (t) => {
-  const readme = fs.readFileSync(README, 'utf8');
-  const heading = '**A wallet lock that will not clear.**';
-  assert.ok(readme.includes(heading), 'README section');
-  const section = readme.slice(readme.indexOf(heading), readme.indexOf('\n\n', readme.indexOf(heading)));
+  const readme = fs.readFileSync(GUIDE, 'utf8');
+  const heading = '\n## A wallet lock that will not clear\n';
+  assert.ok(readme.includes(heading), 'troubleshooting section');
+  const section = readme.slice(readme.indexOf(heading), readme.indexOf('\n## ', readme.indexOf(heading) + 1));
   assert.match(section, /locks\/wallet-<chain id>-<wallet address>\.lock/);
   assert.match(section, /ps -p/);
 
@@ -90,7 +90,7 @@ test('X2: confirm with a wallet lock of a reused pid signs; with a lock that can
   assert.match(busy.message, new RegExp(`process ${pid}`));
   assert.ok(busy.message.includes(lockFile), busy.message);
   assert.match(busy.message, /A wallet lock that will not clear/);
-  assert.match(busy.unblock, /README\.md.*A wallet lock that will not clear/);
+  assert.match(busy.unblock, /docs\/troubleshooting\.md, section "A wallet lock that will not clear"/);
   assert.doesNotMatch(busy.message, /right now/);
   // The owner follows the procedure: the pid is not fundkit, so the lock file is removed.
   fs.rmSync(lockFile);

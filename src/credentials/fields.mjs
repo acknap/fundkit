@@ -51,7 +51,7 @@ const isAlphanumeric = (b) => isLetter(b) || isDigit(b);
  * secrets 36 letters and digits; a Doppler Service Token's tail is 40 to 44 characters. A value that
  * is exactly 64 hex digits and nothing else (Gate's API v4 secret, observed live; reportedly
  * Bitget's) is judged by hotWalletKey instead. Hex split into groups (spaces, dashes) or other
- * encodings (base64) are still not detected (README, "Secrets").
+ * encodings (base64) are still not detected (docs/secrets.md, section "Secrets (Doppler)").
  */
 const KEY_HEX_DIGITS = 60;
 /** The shortest BIP-39 seed phrase, in words; any longer run contains one. */
@@ -60,7 +60,7 @@ const SEED_WORDS = 12;
 /**
  * A run of 60 or more contiguous hex digits anywhere in the value: a raw private key, however it
  * is wrapped (`0x…`, quotes, `NAME=…`, JSON, whitespace, other text around it). Binance and Bybit
- * API keys and secrets never contain one (see README, "Exchange keys").
+ * API keys and secrets never contain one (see docs/secrets.md, section "Secrets (Doppler)").
  */
 function hasHexKeyRun(bytes) {
   let run = 0;

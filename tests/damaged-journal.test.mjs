@@ -207,7 +207,7 @@ test('damaged records contribute nothing to another plan (spec v5): each later p
         problems.push('the warning does not name the earlier plan');
       }
       if (!/A damaged journal record/.test(answer.journalWarning?.unblock ?? '')) {
-        problems.push('no pointer to the README');
+        problems.push('no pointer to the troubleshooting procedure');
       }
       const repeated = await answerOf(() => session.call('topup_confirm', { planId: earlier }));
       problems.push(...damagedAnswerProblems(repeated, first.txHash, damage).map((p) => `earlier: ${p}`));

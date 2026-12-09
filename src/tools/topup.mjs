@@ -38,17 +38,17 @@ const NOTHING_SENT = 'Nothing was sent.';
 /** topup_status `failed`: what the receipt says, never a claim about what moved (X1). */
 const REVERTED = 'the receipt for this hash reports the transaction reverted; verify on the explorer link';
 /** Where the owner's procedure for a wallet held by an unresolved transaction is documented. */
-const UNBLOCK = 'README.md, section "Unblocking a held wallet"';
+const UNBLOCK = 'docs/troubleshooting.md, section "Unblocking a held wallet"';
 /** Where the owner's procedure for a wallet lock that does not clear is documented (X2). */
-const STUCK_LOCK = 'README.md, section "A wallet lock that will not clear"';
+const STUCK_LOCK = 'docs/troubleshooting.md, section "A wallet lock that will not clear"';
 /** Where the owner's procedure for a damaged journal record is documented (decision 13). */
-const HALT = 'README.md, section "A damaged journal record"';
+const HALT = 'docs/troubleshooting.md, section "A damaged journal record"';
 /** Before acting on a damaged record's hash, the owner checks it on the explorer (decision 13). */
 const CHECK_EXPLORER =
   'Check the recorded hash on the explorer before acting on it: it is not verified, and a signed transaction that no ' +
   'node shows now may still be mined later.';
 
-/** D-C1 (spec v3): a card requested in a batch with other tool calls was not shown (live check). */
+/** D-C1 (spec v3): how the agent calls topup_confirm so that the client shows the card. */
 export const CONFIRM_ALONE = 'Call topup_confirm alone, never in the same batch as other tool calls';
 
 /** How long a confirm waits for another confirm on the same wallet and chain (signing, broadcast). */
@@ -1506,7 +1506,7 @@ export function createTopupTools({
   function chainWords(onChain) {
     if (!onChain) return 'On chain: the RPC node could not be read now';
     if (onChain.reverted) {
-      // One node's receipt alone is not proof that the transfer failed (README, topup_status);
+      // One node's receipt alone is not proof that the transfer failed (docs/reference.md, section "Exactly once");
       // what it means is decided only together with the exchange's record.
       return (
         `On chain: this RPC node's receipt says the transaction reverted (block ${onChain.blockNumber ?? 'not given'}); ` +

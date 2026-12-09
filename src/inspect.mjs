@@ -2,7 +2,7 @@
 // command line (never through the MCP client). For a record fundkit finds intact (src/record.mjs)
 // it prints the verified fields of its signed transaction (signer, chain, nonce, token, recipient,
 // amount, hash) and the signed bytes, so the owner can check them before resubmitting that exact
-// transaction (README, "Unblocking a held wallet"). For a damaged record it prints what
+// transaction (docs/troubleshooting.md, section "Unblocking a held wallet"). For a damaged record it prints what
 // `topup_status` reports (possibly sent, the plan fields that passed their checks, every failed
 // check, the hash as journaled and unverified), never the signed bytes: they must never be
 // published. It changes nothing: no lock, no write, no directory created, no network.
@@ -18,7 +18,7 @@ const DAMAGED_NOTE =
   'This record fails its integrity checks (damage, damagedFields), so the plan is possibly sent and its payment ' +
   'status is unknown. The fields under `verified` passed their checks: they describe the payment this plan was ' +
   'for, not proof of what was signed or executed. Nothing else in the record is trusted. Never publish, submit ' +
-  'or broadcast anything from it; follow README.md, section "A damaged journal record".';
+  'or broadcast anything from it; follow docs/troubleshooting.md, section "A damaged journal record".';
 
 /** {code, report} for plan `planId` in the journal under `stateDir`. */
 export async function inspectPlan(stateDir, planId) {
@@ -91,7 +91,7 @@ export async function inspectPlan(stateDir, planId) {
       note:
         "fundkit checked this record: the signed transaction hashes to txHash and is exactly the plan's " +
         'transfer (signer, chain, nonce, token, recipient, amount above). Compare these fields with the plan ' +
-        'before resubmitting signedTransaction (README.md, section "Unblocking a held wallet").',
+        'before resubmitting signedTransaction (docs/troubleshooting.md, section "Unblocking a held wallet").',
     },
   };
 }
