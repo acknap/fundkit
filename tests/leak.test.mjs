@@ -1,5 +1,5 @@
 // Criterion 2: the hot-wallet key never leaks. With a known test key, every tool runs on success
-// and error paths; every tool result, every MCP message in either direction, every log line
+// and error paths (spec v3: INSUFFICIENT_GAS at prepare and confirm, and the card log lines); every tool result, every MCP message in either direction, every log line
 // (including the signer's stderr, relayed), everything this process writes to stdout/stderr and
 // every journal file is searched for the key, with and without 0x.
 
@@ -193,8 +193,10 @@ test('the hot-wallet key never appears in any tool result, MCP message, log line
     'CARD_NO_ANSWER',
   );
 
-  // A changed address, then a gas failure (no native coin: the node refuses the broadcast ->
-  // unknown with the hash) and its status; the next plan on that wallet and chain holds, naming it.
+  // A changed address; then spec v3's INSUFFICIENT_GAS at prepare and at confirm; then a gas
+  // failure at the broadcast (the native coin withdrawn as the broadcast reaches the node, which
+  // refuses it -> unknown with the hash) and its status; the next plan on that wallet and chain
+  // holds, naming it.
   w.answers.elicit = APPROVE;
   const movedPlan = await call(session, 'topup_prepare', { exchange: 'bybit', amount: '1' });
   w.clients.bybit.state.address = '0x00000000000000000000000000000000000000cc';
@@ -202,9 +204,29 @@ test('the hot-wallet key never appears in any tool result, MCP message, log line
     (await call(session, 'topup_confirm', { planId: movedPlan.plan.planId })).error,
     'ADDRESS_CHANGED',
   );
-  await w.chains.bsc.anvil.client.setBalance({ address: planned.plan.hotWallet, value: 0n });
+  const bscClient = w.chains.bsc.anvil.client;
+  const nativeBalance = await bscClient.getBalance({ address: planned.plan.hotWallet });
+  const drain = () => bscClient.setBalance({ address: planned.plan.hotWallet, value: 0n });
+  const refill = () => bscClient.setBalance({ address: planned.plan.hotWallet, value: nativeBalance });
+  await drain();
+  assert.equal(
+    (await call(session, 'topup_prepare', { exchange: 'binance', amount: '1' })).error,
+    'INSUFFICIENT_GAS',
+  );
+  await refill();
   const gasPlan = await call(session, 'topup_prepare', { exchange: 'binance', amount: '1' });
+  await drain();
+  assert.equal(
+    (await call(session, 'topup_confirm', { planId: gasPlan.plan.planId })).error,
+    'INSUFFICIENT_GAS',
+  );
+  await refill();
+  w.proxy.onRequest = async (data) => {
+    if (data.includes('eth_sendRawTransaction')) await drain();
+  };
   assert.equal((await call(session, 'topup_confirm', { planId: gasPlan.plan.planId })).status, 'unknown');
+  w.proxy.onRequest = null;
+  await refill();
   assert.equal((await call(session, 'topup_status', { planId: gasPlan.plan.planId })).status, 'unknown');
   const heldPlan = await call(session, 'topup_prepare', { exchange: 'binance', amount: '1' });
   assert.equal(
@@ -296,6 +318,21 @@ test('the hot-wallet key never appears in any tool result, MCP message, log line
   assert.ok(
     w.logs.some((line) => line.includes('signer')),
     'signer lines are relayed to the log',
+  );
+  // Spec v3, D-C2: the card lines (sent, and every kind of end the run reached) are in the sweep.
+  for (const card of [
+    /card for plan tp-\w+ sent at /,
+    /: wait ended at .*: approved/,
+    /: wait ended at .*: declined/,
+  ]) {
+    assert.ok(
+      w.logs.some((line) => card.test(line)),
+      `a card log line ${card}`,
+    );
+  }
+  assert.ok(
+    w.logs.some((line) => /: wait ended at .*: no answer/.test(line)),
+    'a no-answer card line',
   );
   assertClean(output, 'process output');
   const journalFiles = filesUnder(w.stateDir).filter((file) => fs.statSync(file).isFile());

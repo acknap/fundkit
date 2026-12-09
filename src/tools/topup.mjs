@@ -48,6 +48,9 @@ const CHECK_EXPLORER =
   'Check the recorded hash on the explorer before acting on it: it is not verified, and a signed transaction that no ' +
   'node shows now may still be mined later.';
 
+/** D-C1 (spec v3): a card requested in a batch with other tool calls was not shown (live check). */
+export const CONFIRM_ALONE = 'Call topup_confirm alone, never in the same batch as other tool calls';
+
 /** How long a confirm waits for another confirm on the same wallet and chain (signing, broadcast). */
 const WALLET_LOCK_WAIT_MS = 30_000;
 
@@ -233,8 +236,10 @@ export function createTopupTools({
         plan,
         next:
           'Show the owner every plan field (amount, exchange, network, deposit address with its source and ' +
-          'read time, hot-wallet USDT balance on the plan network, minimum, dust threshold if any, expiry), then call topup_confirm with plan.planId. ' +
-          'fundkit opens one confirmation card; only the owner approves it.',
+          'read time, hot-wallet USDT balance on the plan network, hot-wallet native coin and network fee, ' +
+          'minimum, dust threshold if any, expiry), then call topup_confirm with plan.planId. ' +
+          'fundkit opens one confirmation card; only the owner approves it. ' +
+          `${CONFIRM_ALONE}; the card stays open until ${plan.expiresAt} (plan.expiresAt).`,
       };
     } catch (error) {
       return refusal(error);
@@ -602,7 +607,7 @@ export function createTopupTools({
     const chain = makeChain(network);
     await walletNonces(plan, network, chain);
 
-    const answer = await askApproval(server, plan, { now: now(), signal });
+    const answer = await askApproval(server, plan, { now: now(), signal, log, clock: now });
     // The card may have been open for minutes: on every answer, read the plan's record again (this
     // confirm still holds the plan's lock). Only the intact `prepared` record of this plan goes on.
     const after = await stillPrepared(plan);

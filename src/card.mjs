@@ -9,6 +9,7 @@
 // timed out) before the answer: an approval that arrives after that signs nothing, because the
 // assistant would never get the result. A host without elicitation support approves nothing.
 
+import { ErrorCode } from '@modelcontextprotocol/sdk/types.js';
 import { hold } from './errors.mjs';
 
 export const APPROVE_LABEL = 'Approve this exact transfer';
@@ -69,6 +70,9 @@ export function canElicit(server) {
   return Boolean(server.server.getClientCapabilities()?.elicitation);
 }
 
+/** D-C2: how the card log names a wait ended by the client cancelling topup_confirm. */
+const CANCELLED = 'cancelled (the client cancelled the topup_confirm call)';
+
 /** The shortest time a card stays open; otherwise it stays open for the plan's remaining life. */
 const MIN_CARD_MS = 1000;
 
@@ -78,8 +82,16 @@ const MIN_CARD_MS = 1000;
  * 'declined', 'dismissed', or 'no-answer' (timeout, failed request, or `signal` aborted before the
  * answer: the client cancelled the topup_confirm call); a host without elicitation support is a
  * hold (nothing shown, nothing sent).
+ *
+ * Spec v3, D-C2: `log` gets one line when the card request is sent and one when the wait ends
+ * (its outcome), each with the plan id and the time on `clock` (the server clock, ms). Neither
+ * line holds anything but the plan id, the times and the outcome.
  */
-export async function askApproval(server, plan, { now = Date.now(), signal } = {}) {
+export async function askApproval(
+  server,
+  plan,
+  { now = Date.now(), signal, log = () => {}, clock = Date.now } = {},
+) {
   if (!canElicit(server)) {
     throw hold(
       'ELICITATION_UNSUPPORTED',
@@ -88,17 +100,25 @@ export async function askApproval(server, plan, { now = Date.now(), signal } = {
   }
   if (signal?.aborted) return 'no-answer';
   const timeout = Math.max(MIN_CARD_MS, Date.parse(plan.expiresAt) - now);
+  const at = () => new Date(clock()).toISOString();
+  const ended = (result, outcome = result) => {
+    log(`card for plan ${plan.planId}: wait ended at ${at()}: ${outcome}`);
+    return result;
+  };
+  log(`card for plan ${plan.planId} sent at ${at()}; it stays open until ${plan.expiresAt}`);
   let answer;
   try {
     answer = await server.server.elicitInput(
       { message: cardText(plan), requestedSchema: cardSchema() },
       { timeout, ...(signal ? { signal } : {}) },
     );
-  } catch {
-    return 'no-answer';
+  } catch (error) {
+    if (signal?.aborted) return ended('no-answer', CANCELLED);
+    const timedOut = error?.code === ErrorCode.RequestTimeout;
+    return ended('no-answer', `no answer (${timedOut ? 'timed out' : 'request failed'})`);
   }
   // An answer that arrives once the call was cancelled is not acted on.
-  if (signal?.aborted) return 'no-answer';
-  if (answer?.action === 'accept' && answer.content?.decision === 'approve') return 'approved';
-  return answer?.action === 'decline' ? 'declined' : 'dismissed';
+  if (signal?.aborted) return ended('no-answer', CANCELLED);
+  if (answer?.action === 'accept' && answer.content?.decision === 'approve') return ended('approved');
+  return ended(answer?.action === 'decline' ? 'declined' : 'dismissed');
 }

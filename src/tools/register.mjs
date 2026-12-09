@@ -11,8 +11,8 @@ export function registerTopupTools(server, tools) {
       description:
         "Plan a USDT top-up of the owner's own Binance, Bybit, OKX, Gate, Bitget, KuCoin, MEXC or WhiteBIT account " +
         'from the fundkit hot wallet. Reads the ' +
-        "deposit address from the exchange account and the hot wallet's USDT balance on the chosen network " +
-        '(that network only). Returns a plan (expires ' +
+        "deposit address from the exchange account, and the hot wallet's USDT balance, its native coin " +
+        '(BNB or ETH) and the network fee on the chosen network (that network only). Returns a plan (expires ' +
         'in 15 minutes) or a hold with the exact reason. Sends nothing.',
       inputSchema: {
         exchange: z.string().describe(EXCHANGE_CHOICES),
@@ -28,7 +28,8 @@ export function registerTopupTools(server, tools) {
       description:
         'Open the one confirmation card for a prepared plan. Only if the owner approves it: re-check the plan, ' +
         'sign and broadcast exactly once. Returns the transaction hash and an explorer link. A repeated call ' +
-        'returns the first result and never sends again.',
+        'returns the first result and never sends again. Call it alone, never in the same batch as other tool ' +
+        "calls; the card stays open until the plan's expiresAt.",
       inputSchema: { planId: z.string() },
     },
     // `signal`: aborted when the client cancels this call (or its request times out); a card still
