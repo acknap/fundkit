@@ -29,6 +29,8 @@ export function cardText(plan) {
     `Amount: ${plan.amount} USDT (${plan.amountUnits} token units)`,
     // The balance on the plan's network only, never a total over networks (round 13).
     `Hot-wallet USDT balance on ${plan.network.label}: ${plan.hotWalletBalance} USDT`,
+    // Spec v3, D-G1 (absent from a plan prepared before it).
+    ...(plan.hotWalletGas ? [gasLine(plan)] : []),
     plan.depositMinimum.text,
     ...(plan.depositDust ? [plan.depositDust.text] : []),
     `Created: ${plan.createdAt}; expires: ${plan.expiresAt}`,
@@ -36,6 +38,20 @@ export function cardText(plan) {
     'One on-chain transfer only. The network fee is paid in the native coin from the hot wallet. ' +
       'Declining or closing this card sends nothing.',
   ].join('\n');
+}
+
+/** The chain's name without the token standard in parentheses ("BNB Smart Chain (BEP20)"). */
+function chainName(label) {
+  return label.replace(/\s*\([^)]*\)$/, '');
+}
+
+/** D-G1: "Hot-wallet BNB on BNB Smart Chain: <balance> BNB; network fee up to <estimatedFee> BNB". */
+function gasLine(plan) {
+  const { symbol, balance, estimatedFee } = plan.hotWalletGas;
+  return (
+    `Hot-wallet ${symbol} on ${chainName(plan.network.label)}: ${balance} ${symbol}; ` +
+    `network fee up to ${estimatedFee} ${symbol}`
+  );
 }
 
 export function cardSchema() {

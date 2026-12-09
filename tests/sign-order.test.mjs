@@ -6,6 +6,8 @@
 // the checks ran before the reservation save (observed order: list > clock > reservation saved >
 // sign), so damage or the plan's expiry that appeared during the save went unseen and the plan was
 // signed.
+// Spec v3, D-G3: the native-balance recheck sits after that expiry check and is followed by one more
+// expiry check, so nothing is awaited between the last expiry check and the signer call.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -102,7 +104,7 @@ test('G3: the clock passes expiry while the nonce reservation is saved -> PLAN_E
   assert.equal(status.state, 'refused');
 });
 
-test('G2/G3: an ordinary confirm records the order reservation saved > own record read > clock > sign', async (t) => {
+test('G2/G3 + D-G3: an ordinary confirm records the order reservation saved > own record read > clock > gas read > clock > sign', async (t) => {
   const { w, session, plan, counts, hooks, journal } = await setup(t);
   const events = [];
   let armed = false;
@@ -127,6 +129,11 @@ test('G2/G3: an ordinary confirm records the order reservation saved > own recor
     },
   });
   hooks.onReservationSaved = () => events.push('reservation saved');
+  // Spec v3, D-G3: the native-balance read of the gas recheck.
+  w.proxy.onRequest = async (data) => {
+    if (data.includes('eth_sendRawTransaction')) counts.broadcasts += 1;
+    if (armed && data.includes('eth_getBalance')) events.push('gas');
+  };
   hooks.onSign = () => {
     events.push('sign');
     armed = false;
@@ -138,7 +145,7 @@ test('G2/G3: an ordinary confirm records the order reservation saved > own recor
   assert.ok(from >= 0, `events: ${events.join(' > ')}`);
   assert.deepEqual(
     events.slice(from),
-    ['reservation saved', 'read', 'clock', 'sign'],
+    ['reservation saved', 'read', 'clock', 'gas', 'clock', 'sign'],
     `events: ${events.join(' > ')}`,
   );
   // Nothing of the re-read or the expiry check comes after the signer call.

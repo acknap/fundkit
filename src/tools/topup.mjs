@@ -17,7 +17,14 @@
 import { parseTransaction, decodeFunctionData, erc20Abi, keccak256 } from 'viem';
 import { compareDecimal, formatUnits, parseAmount } from '../amount.mjs';
 import { askApproval } from '../card.mjs';
-import { errorText, isInsufficientFunds, nodeText } from '../chain.mjs';
+import {
+  errorText,
+  gasLimitFor,
+  isInsufficientFunds,
+  maxNetworkFee,
+  NATIVE_DECIMALS,
+  nodeText,
+} from '../chain.mjs';
 import { EXCHANGE_CHOICES, exchangeLabel, normalizeExchange } from '../credentials/exchanges.mjs';
 import { hold, isHold } from '../errors.mjs';
 import { redact } from '../log.mjs';
@@ -181,6 +188,22 @@ export function createTopupTools({
             `${network.label}, less than ${args.amount} USDT`,
         );
       }
+      // Spec v3, D-G1/D-G2: the network fee and the native coin to pay it, or no plan.
+      const fee = await networkFee(chain, network, {
+        hotWallet: signer.address,
+        to: deposit.address,
+        amountUnits,
+      });
+      const native = await chain.nativeBalance(signer.address);
+      if (native < fee.maxFee) {
+        throw insufficientGas(
+          network,
+          signer.address,
+          native,
+          fee.maxFee,
+          'Top it up and prepare the plan again.',
+        );
+      }
       const plan = buildPlan({
         exchange,
         exchangeLabel: label,
@@ -190,6 +213,12 @@ export function createTopupTools({
         amount: args.amount,
         amountUnits,
         balance: formatUnits(balance, network.decimals),
+        gas: {
+          symbol: network.nativeSymbol,
+          balance: formatUnits(native, NATIVE_DECIMALS),
+          estimatedFee: formatUnits(fee.maxFee, NATIVE_DECIMALS),
+          enough: true,
+        },
         minimum,
         dust,
         tokenContractNote: networkStatus.contractUnconfirmed
@@ -210,6 +239,36 @@ export function createTopupTools({
     } catch (error) {
       return refusal(error);
     }
+  }
+
+  /**
+   * The fee strategy for the plan's transfer (spec v3 keeps it): {fees, gasLimit, maxFee} with the
+   * node's fees, gas limit = estimate x 1.2 and maxFee = gasLimit x maxFeePerGas (or x gasPrice), in
+   * wei. A failed estimate is GAS_ESTIMATE_FAILED.
+   */
+  async function networkFee(chain, network, { hotWallet, to, amountUnits }) {
+    const fees = await chain.fees();
+    let estimate;
+    try {
+      estimate = await chain.estimateTransferGas({ from: hotWallet, to, amountUnits });
+    } catch (estimateError) {
+      throw gasHold('GAS_ESTIMATE_FAILED', 'the network fee estimate failed', estimateError, network, {
+        hotWallet,
+      });
+    }
+    const gasLimit = gasLimitFor(estimate);
+    return { fees, gasLimit, maxFee: maxNetworkFee(gasLimit, fees) };
+  }
+
+  /** INSUFFICIENT_GAS (D-G2, D-G3): the balance, the required fee and the coin, in plain words. */
+  function insufficientGas(network, hotWallet, native, maxFee, then) {
+    const symbol = network.nativeSymbol;
+    return hold(
+      'INSUFFICIENT_GAS',
+      `the hot wallet ${hotWallet} holds ${formatUnits(native, NATIVE_DECIMALS)} ${symbol} on ` +
+        `${network.label}, less than the network fee of up to ${formatUnits(maxFee, NATIVE_DECIMALS)} ` +
+        `${symbol} this transfer needs (paid in ${symbol}). ${NOTHING_SENT} ${then}`,
+    );
   }
 
   /**
@@ -808,17 +867,11 @@ export function createTopupTools({
     const { next, others, damagedHashes } = await walletNonces(plan, network, chain, { reclaim: true });
     const pending = await chain.nonce(plan.hotWallet);
     const nonce = next === null ? pending : Math.max(pending, next);
-    const fees = await chain.fees();
-    let gas;
-    try {
-      gas = await chain.estimateTransferGas({
-        from: plan.hotWallet,
-        to: plan.depositAddress.address,
-        amountUnits,
-      });
-    } catch (estimateError) {
-      throw gasHold('GAS_ESTIMATE_FAILED', 'the network fee estimate failed', estimateError, network, plan);
-    }
+    const fee = await networkFee(chain, network, {
+      hotWallet: plan.hotWallet,
+      to: plan.depositAddress.address,
+      amountUnits,
+    });
     // This plan's own record, after the last RPC wait: still its intact `prepared` record.
     const ready = await stillPrepared(plan);
     if (ready.answer) {
@@ -831,7 +884,7 @@ export function createTopupTools({
     const reservation = { planId, planHash: plan.hash, chainId: network.chainId, nonce };
     try {
       journal.save({ ...ready.record, nonceReservation: reservation });
-      return await signReserved({ ...context, reservation, others, damagedHashes, gas, fees });
+      return await signReserved({ ...context, reservation, others, damagedHashes, fee });
     } finally {
       // Repair round 12: no signed transaction journaled (the signer refused or failed, a check
       // held, the save failed): the reservation is cleared, under the plan and wallet locks.
@@ -842,16 +895,32 @@ export function createTopupTools({
   /** signAndBroadcast once this plan's nonce reservation is durable. */
   async function signReserved(context) {
     const { record, plan, network, chain, signer, amountUnits, progress } = context;
-    const { reservation, others, damagedHashes, gas, fees } = context;
+    const { reservation, others, damagedHashes, fee } = context;
     const { planId } = plan;
     const { nonce } = reservation;
     // G2/G3 (repair round 8), in this order once the reservation is durable: this plan's own record
     // read again (H1: damaged now, it is possibly sent and never signed, decision 13), then expiry,
-    // then the signer call, with nothing awaited between the expiry check and the call.
+    // then (spec v3, D-G3) the native balance read again against the fee this transaction is signed
+    // with, then expiry once more, then the signer call, with nothing awaited between that last
+    // expiry check and the call. A shortfall signs nothing; the reservation is cleared (finally of
+    // signAndBroadcast), and the plan stays confirmable until it expires.
     const reserved = await stillPrepared(plan);
     if (reserved.answer) {
       log(`plan ${planId}: the record changed after the nonce reservation; nothing was signed`);
       return reserved.answer;
+    }
+    if (isExpired(plan, now())) return expiredBeforeSigning(record, plan, 'before it was signed');
+    const native = await chain.nativeBalance(plan.hotWallet);
+    if (native < fee.maxFee) {
+      log(`plan ${planId}: too little ${network.nativeSymbol} for the network fee; nothing was signed`);
+      throw insufficientGas(
+        network,
+        plan.hotWallet,
+        native,
+        fee.maxFee,
+        `Plan ${planId} stays valid until ${plan.expiresAt}: top up the hot wallet with ` +
+          `${network.nativeSymbol} and call topup_confirm again, or prepare a new plan.`,
+      );
     }
     if (isExpired(plan, now())) return expiredBeforeSigning(record, plan, 'before it was signed');
     const signed = await signer.signTransfer({
@@ -860,8 +929,8 @@ export function createTopupTools({
       to: plan.depositAddress.address,
       amountUnits,
       nonce,
-      gas: (gas * 12n) / 10n,
-      ...fees,
+      gas: fee.gasLimit,
+      ...fee.fees,
     });
     checkSigned(signed, plan, network, nonce);
     // And once more before the signed transaction is journaled: if the plan expired while it was

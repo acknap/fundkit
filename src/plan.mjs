@@ -59,6 +59,7 @@ export function buildPlan({
   amount,
   amountUnits,
   balance,
+  gas,
   minimum,
   dust = null,
   tokenContractNote = null,
@@ -79,6 +80,9 @@ export function buildPlan({
     // The USDT balance on this plan's network only (round 13: the card line names it).
     hotWalletBalance: balance,
     hotWalletBalanceNetwork: network.key,
+    // Spec v3, D-G1: the native coin for the network fee on this plan's network
+    // ({symbol, balance, estimatedFee, enough}; decimal strings in the native coin).
+    hotWalletGas: gas,
     depositMinimum: planMinimum(minimum),
     depositDust: planDust(dust),
     // Slice 2, decision 5: only for an exchange that publishes no USDT contract for the network
