@@ -190,11 +190,13 @@ export function createBinanceVenue(client) {
         network: network.ids.binance,
       });
       // `isDefault` is a JSON integer (1 for the default address); ccxt may hand it over re-quoted,
-      // and a string of digits reads too (round 13).
+      // and a string of digits reads too (round 13). Only the integer 1 (the number 1, or "1") marks
+      // the default; "01" does not (follow-ups, decision 16).
       const current = only(
         rowsOf(list, 'the Binance address list').filter(
           (entry) =>
-            !typeProblem(entry, 'isDefault', 'integer', { tracked }) && integerOf(entry.isDefault) === 1,
+            !typeProblem(entry, 'isDefault', 'integer', { tracked }) &&
+            (entry.isDefault === 1 || entry.isDefault === '1'),
         ),
         'default Binance deposit address (isDefault: 1)',
       );
@@ -267,7 +269,7 @@ export function createBinanceVenue(client) {
         if (capped) throw historyIncomplete(VENUE, capped);
         const unreadable = search.unreadable();
         if (unreadable) throw historyIncomplete(VENUE, unreadable);
-        return null;
+        return search.none();
       }
       // The codes decided on, by their documented wire types (deposit history docs): status and
       // travelRuleStatus integers (a JSON integer or a string of digits: round 13); anything else

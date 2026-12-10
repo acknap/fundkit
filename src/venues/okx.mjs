@@ -88,7 +88,7 @@ export function createOkxVenue(client) {
   function contractOk(network, row, key) {
     requireType(row, key, 'string', { tracked, optional: true, what: `the OKX USDT ${key}` });
     const published = typeof row[key] === 'string' && row[key] !== '';
-    if (published && !contractMatches(network, row, key, { tracked })) {
+    if (published && !contractMatches(network, row, key, { tracked, suffix: true })) {
       throw hold(
         'CONTRACT_MISMATCH',
         `OKX ${network.ids.okx} USDT ${key} does not name ${network.usdt} (${network.label})`,
@@ -230,7 +230,7 @@ export function createOkxVenue(client) {
         if (incomplete) throw historyIncomplete(VENUE, incomplete);
         const unreadable = search.unreadable();
         if (unreadable) throw historyIncomplete(VENUE, unreadable);
-        return null;
+        return search.none();
       }
       const what = 'the OKX deposit record';
       requireType(row, 'state', 'integer', { tracked, what });

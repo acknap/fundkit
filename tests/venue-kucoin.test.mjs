@@ -168,7 +168,7 @@ test('kucoin: deposit address through v3 (never v1); none, several, memo, wrong 
 test('kucoin: history status mapping (incl. the 2026-06-03 statuses), @ suffix stripped', async () => {
   const cases = [
     ['SUCCESS', 'credited'],
-    ['PRE_SUCCESS', 'credited'],
+    ['PRE_SUCCESS', 'pending'],
     ['PROCESSING', 'pending'],
     ['WALLET_PROCESSING', 'pending'],
     ['WAIT_TRM_MGT', 'held'],
@@ -262,4 +262,33 @@ test('kucoin: keyCheck names the General permission', async () => {
   const got = await outcome(venue.keyCheck());
   assert.equal(got.error.code, 'KEY_CANNOT_READ');
   assert.match(got.error.message, /General/);
+});
+
+// Follow-ups, decision 1: PRE_SUCCESS is a provisional credit: pending, never credited.
+test('kucoin: PRE_SUCCESS is pending and provisional; SUCCESS is credited and final', async () => {
+  for (const [status, expected, provisional] of [
+    ['PRE_SUCCESS', 'pending', true],
+    ['SUCCESS', 'credited', undefined],
+  ]) {
+    const { venue } = await wiredVenue('kucoin', kucoin({ items: [item({ status })] }));
+    const found = await venue.findDeposit(bsc, HASH, { since: since() });
+    assert.equal(found.status, expected, status);
+    assert.equal(found.provisional, provisional, status);
+    assert.equal(found.exchangeStatus.raw, status);
+  }
+});
+
+// Follow-ups, decision 7: a deposit with an empty or blank walletTxId is skipped and counted (null
+// stays an internal transfer, skipped without counting).
+test('kucoin: deposits with an empty or blank walletTxId are skipped and counted; a match still wins', async () => {
+  const blank = await wiredVenue(
+    'kucoin',
+    kucoin({ items: [item({ walletTxId: '' }), item({ walletTxId: ' ' }), item({ walletTxId: null })] }),
+  );
+  assert.deepEqual(await blank.venue.findDeposit(bsc, HASH, { since: since() }), {
+    notListed: true,
+    withoutHash: 2,
+  });
+  const both = await wiredVenue('kucoin', kucoin({ items: [item({ walletTxId: '' }), item()] }));
+  assert.equal((await both.venue.findDeposit(bsc, HASH, { since: since() })).status, 'credited');
 });

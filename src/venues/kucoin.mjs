@@ -29,6 +29,7 @@ import {
   nowIso,
   only,
   probeKey,
+  PROVISIONAL,
   requestBudget,
   requireType,
   rowsOf,
@@ -61,11 +62,12 @@ const TXID_SUFFIX = /@.*$/;
  * WAIT_TRM_MGT "undergoing standard risk / compliance verification", RISK_MGT_REJECTED /
  * TRM_MGT_REJECTED "rejected after risk verification. Please contact support to submit required
  * information for review", PRE_SUCCESS "Funds have been credited to the account ahead of final
- * Block confirmation".
+ * Block confirmation". PRE_SUCCESS is a provisional credit: pending until SUCCESS (follow-ups,
+ * decision 1).
  */
 const DEPOSIT_STATUS = Object.freeze({
   SUCCESS: ['credited', 'SUCCESS: deposit success'],
-  PRE_SUCCESS: ['credited', 'PRE_SUCCESS: credited ahead of final block confirmation'],
+  PRE_SUCCESS: ['pending', 'PRE_SUCCESS: credited ahead of final block confirmation', PROVISIONAL],
   PROCESSING: ['pending', 'PROCESSING: deposit processing'],
   WALLET_PROCESSING: ['pending', 'WALLET_PROCESSING: deposit processing'],
   WAIT_TRM_MGT: ['held', 'WAIT_TRM_MGT: compliance verification; contact KuCoin support'],
@@ -230,7 +232,7 @@ export function createKucoinVenue(client) {
         if (incomplete) throw historyIncomplete(VENUE, incomplete);
         const unreadable = search.unreadable();
         if (unreadable) throw historyIncomplete(VENUE, unreadable);
-        return null;
+        return search.none();
       }
       const what = 'the KuCoin deposit record';
       requireType(row, 'status', 'string', { tracked, what });
@@ -239,12 +241,13 @@ export function createKucoinVenue(client) {
       if (row.currency !== COIN) {
         throw hold('BAD_RESPONSE', `${what} is for ${JSON.stringify(row.currency)}, not USDT`);
       }
-      const { status, text, raw } = statusFrom(DEPOSIT_STATUS, row.status, row.status, VENUE);
+      const { status, text, raw, provisional } = statusFrom(DEPOSIT_STATUS, row.status, row.status, VENUE);
       return {
         status,
         ...creditedAmount(row, AMOUNT_FIELD, { venue: VENUE, tracked }),
         network: row.chain,
         exchangeStatus: { raw, text },
+        ...(provisional ? { provisional } : {}),
       };
     },
   };

@@ -317,19 +317,39 @@ export function createTopupTools({
    */
   async function recheckNetwork(venue, plan, network) {
     const label = plan.exchangeLabel;
-    try {
+    return afterApproval(plan, async () => {
       const current = await fromExchange(label, `read its USDT status on ${network.label} again`, () =>
         venue.networkStatus(network),
       );
       if (!current.enabled) throw hold('DEPOSIT_DISABLED', current.reason);
       depositRules(label, network, current, plan.amount);
+      return current;
+    });
+  }
+
+  /**
+   * After approval: the minimum the deposit address read publishes (Gate, WhiteBIT) applies again,
+   * as in topup_prepare (the higher of it and the network's; follow-ups, decision 12). A raised
+   * minimum holds BELOW_DEPOSIT_MINIMUM: nothing signed, the plan stays confirmable.
+   */
+  async function recheckAddressMinimum(plan, network, current, deposit) {
+    await afterApproval(plan, async () => {
+      const minimum = higherMinimum(current.minimum, deposit.minimum);
+      depositRules(plan.exchangeLabel, network, { ...current, minimum }, plan.amount);
+    });
+  }
+
+  /** `check()`, whose hold is answered as read again after approval: not signed, still confirmable. */
+  async function afterApproval(plan, check) {
+    try {
+      return await check();
     } catch (error) {
       if (!isHold(error)) throw error;
       throw hold(
         error.code,
         `${error.message}. Read again after the card was approved: plan ${plan.planId} was not signed. ` +
           `${NOTHING_SENT} The plan stays valid until ${plan.expiresAt}; call topup_confirm again once ` +
-          `${label} accepts it, or prepare a new plan.`,
+          `${plan.exchangeLabel} accepts it, or prepare a new plan.`,
       );
     }
   }
@@ -645,7 +665,7 @@ export function createTopupTools({
       );
     }
     const label = plan.exchangeLabel;
-    await recheckNetwork(venue, plan, network);
+    const current = await recheckNetwork(venue, plan, network);
     const deposit = await fromExchange(label, 'read the deposit address again', () =>
       venue.depositAddress(network),
     );
@@ -656,6 +676,7 @@ export function createTopupTools({
         `${label} now returns deposit address ${deposit.address}, not the planned ${plan.depositAddress.address}. ${NOTHING_SENT}`,
       );
     }
+    await recheckAddressMinimum(plan, network, current, deposit);
     await chain.checkChainId();
     await checkDecimals(chain, network);
     const amountUnits = BigInt(plan.amountUnits);
@@ -753,7 +774,9 @@ export function createTopupTools({
         'WALLET_BUSY',
         `plan ${info.id} still holds an unused nonce reservation on this hot wallet on ${network.label} and ` +
           `another confirmation of plan ${info.id} is running, so this plan was not signed. ${NOTHING_SENT} ` +
-          `Call topup_confirm again in a moment; the plan is valid until ${plan.expiresAt}.`,
+          `Call topup_confirm again in a moment; the plan is valid until ${plan.expiresAt}. If no other ` +
+          `fundkit confirmation is running and the lock does not clear, see ${STUCK_LOCK}.`,
+        { unblock: STUCK_LOCK },
       );
     }
     try {
@@ -1319,6 +1342,8 @@ export function createTopupTools({
     }
     let deposit = null;
     let exchangeRead = false;
+    // Records the exchange listed without a transaction hash (follow-ups, decision 7).
+    let withoutHash = 0;
     try {
       const { venue, needed } = await venueFor(plan.exchange, {
         tool: 'topup_status',
@@ -1333,12 +1358,25 @@ export function createTopupTools({
         }),
       );
       exchangeRead = true;
+      if (deposit?.notListed) {
+        withoutHash = deposit.withoutHash;
+        deposit = null;
+      }
     } catch (exchangeError) {
       unreadable('exchange', exchangeError);
     }
     const label = plan.exchangeLabel;
     const partial = () => (unavailable.length > 0 ? { unavailable } : {});
-    if (onChain?.reverted) return revertedAnswer({ base, onChain, deposit, exchangeRead, partial, label });
+    // Shown whenever the exchange was read and lists no record with this hash.
+    const hashless =
+      withoutHash > 0
+        ? {
+            exchangeNote: `${label} listed ${withoutHash} deposit record(s) without a transaction hash; check them in its history`,
+          }
+        : {};
+    if (onChain?.reverted) {
+      return revertedAnswer({ base, onChain, deposit, exchangeRead, partial, label, hashless });
+    }
     if (deposit) {
       // The exchange lists this hash, so the transaction is on chain whatever this node shows.
       return {
@@ -1370,6 +1408,7 @@ export function createTopupTools({
       return {
         status: 'unknown',
         ...base,
+        ...hashless,
         onChain,
         ...partial(),
         message:
@@ -1382,6 +1421,7 @@ export function createTopupTools({
         return {
           status: 'pending',
           ...base,
+          ...hashless,
           onChain,
           exchange: `${label} lists no deposit with this transaction hash yet`,
         };
@@ -1389,6 +1429,7 @@ export function createTopupTools({
       return {
         status: 'unknown',
         ...base,
+        ...hashless,
         onChain,
         message:
           `this RPC node returned a receipt for the transaction (block ${onChain.blockNumber ?? 'not given'}) ` +
@@ -1401,6 +1442,7 @@ export function createTopupTools({
       return {
         status: 'unknown',
         ...base,
+        ...hashless,
         onChain,
         ...partial(),
         message:
@@ -1413,6 +1455,7 @@ export function createTopupTools({
       return {
         status: 'pending',
         ...base,
+        ...hashless,
         onChain,
         exchange: 'the transaction is not mined yet, so the exchange cannot list it',
       };
@@ -1453,6 +1496,7 @@ export function createTopupTools({
     return {
       status: 'unknown',
       ...base,
+      ...hashless,
       onChain: { ...onChain, ...(usedNonces === null ? {} : { confirmedNonce: usedNonces }) },
       ...partial(),
       message,
@@ -1464,9 +1508,11 @@ export function createTopupTools({
    * only when the exchange's history search completed and lists no deposit with the hash; a
    * deposit record there contradicts the receipt (unknown, both shown); an exchange that was not
    * read, or whose search did not complete, leaves it unknown. Never claims what the transfer moved: one
-   * node's receipt is reported as what it says, for the owner to verify on the explorer.
+   * node's receipt is reported as what it says, for the owner to verify on the explorer. While the
+   * exchange lists records without a transaction hash (`hashless`), one of them may be this
+   * transfer: unknown, never failed (follow-ups, decision 7).
    */
-  function revertedAnswer({ base, onChain, deposit, exchangeRead, partial, label }) {
+  function revertedAnswer({ base, onChain, deposit, exchangeRead, partial, label, hashless }) {
     const receiptWords = `this RPC node's receipt for this hash reports the transaction reverted (block ${onChain.blockNumber ?? 'not given'})`;
     if (deposit) {
       return {
@@ -1490,6 +1536,19 @@ export function createTopupTools({
         message:
           `${receiptWords}, and the ${label} deposit history could not be read completely now; verify on the ` +
           'explorer link, and call topup_status again later. fundkit never sends this transaction again.',
+      };
+    }
+    if (hashless.exchangeNote) {
+      return {
+        status: 'unknown',
+        ...base,
+        ...hashless,
+        onChain,
+        ...partial(),
+        message:
+          `${receiptWords}, and ${label} lists no deposit with this hash, but it lists deposit records without ` +
+          'a transaction hash, so fundkit cannot rule this transfer out among them. Check the explorer link and ' +
+          `the ${label} deposit history. fundkit never sends this transaction again.`,
       };
     }
     return {
@@ -1586,7 +1645,9 @@ export function createTopupTools({
   /**
    * The exchange's deposit record as a status answer. An exchange-side failure (the exchange
    * rejected or rolled back the deposit) is `held` with the exchange's own text and a plain note:
-   * `failed` is kept for a receipt that explicitly reverted (revertedAnswer).
+   * `failed` is kept for a receipt that explicitly reverted (revertedAnswer). A provisional credit
+   * is `pending` with a note (follow-ups, decision 1); a held deposit says that the exchange holds
+   * it and not to send again (decision 2).
    */
   function depositAnswer(deposit, onChain, label) {
     const amount = deposit.amountUnavailable ? { amountUnavailable: deposit.amountUnavailable } : {};
@@ -1595,7 +1656,17 @@ export function createTopupTools({
         ? { amount: deposit.amount, ...amount }
         : { depositAmount: deposit.amount, ...amount };
     if (deposit.status !== 'failed') {
-      return { status: deposit.status, ...amounts, exchangeStatus: deposit.exchangeStatus };
+      let note = {};
+      if (deposit.status === 'pending' && deposit.provisional) {
+        note = { exchangeNote: `credited provisionally by ${label}; waiting for its final confirmation` };
+      } else if (deposit.status === 'held') {
+        note = {
+          exchangeNote:
+            `held by ${label} (${deposit.exchangeStatus.text}); this usually clears by itself; ` +
+            'do not send again',
+        };
+      }
+      return { status: deposit.status, ...amounts, exchangeStatus: deposit.exchangeStatus, ...note };
     }
     const said = `${label} reports this deposit as "${deposit.exchangeStatus.text}": ${label} rejected or rolled back the credit`;
     return {

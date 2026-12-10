@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { NETWORKS } from '../src/networks.mjs';
 import { chooseNetwork } from '../src/venues/choose.mjs';
 import { ADDRESS, DAY, HASH, OTHER_HASH, outcome, wiredVenue } from './wired.mjs';
-import { prepare, world } from './world.mjs';
+import { confirm, prepare, world } from './world.mjs';
 
 const { bsc, arbitrum } = NETWORKS;
 const CHAINS = '/api/v4/wallet/currency_chains';
@@ -378,4 +378,49 @@ test('gate: is_tag 1 with a valid address and no payment_id: topup_prepare holds
   assert.equal(cards.length, 0);
   assert.equal(await w.hotTxCount('bsc'), 0);
   assert.equal(await w.hotTxCount('arbitrum'), 0);
+});
+
+// Follow-ups, decision 7: a deposit record with an empty or blank txid is skipped and counted.
+test('gate: records with an empty or blank txid are skipped and counted; a match still wins', async () => {
+  const blank = await wiredVenue(
+    'gate',
+    gate({ deposits: [deposit({ txid: '' }), deposit({ txid: '  ' })] }),
+  );
+  assert.deepEqual(await blank.venue.findDeposit(bsc, HASH, { since: since() }), {
+    notListed: true,
+    withoutHash: 2,
+  });
+  const both = await wiredVenue('gate', gate({ deposits: [deposit({ txid: '' }), deposit()] }));
+  assert.equal((await both.venue.findDeposit(bsc, HASH, { since: since() })).status, 'credited');
+});
+
+// Follow-ups, decision 12: topup_confirm applies the address read's min_deposit_amount again. A
+// minimum raised while the card was open holds (BELOW_DEPOSIT_MINIMUM); nothing is signed and the
+// plan stays confirmable.
+test('gate: min_deposit_amount raised above the amount at confirm holds BELOW_DEPOSIT_MINIMUM; nothing signed', async (t) => {
+  const state = { min: '1' };
+  const routes = gate({ addresses: [addressRow(bsc)] });
+  routes[`GET ${ADDRESSES}`] = () => ({
+    currency: 'USDT',
+    address: addressRow(bsc).address,
+    min_deposit_amount: state.min,
+    multichain_addresses: [addressRow(bsc)],
+  });
+  const wired = await wiredVenue('gate', routes);
+  const w = await world(t, { exchangeClients: { gate: wired.client } });
+  const session = await w.open();
+  const planned = (await prepare(session, { exchange: 'gate', amount: '2' })).answer;
+  assert.equal(planned.status, 'planned', JSON.stringify(planned));
+  assert.equal(planned.plan.depositMinimum.value, '1');
+  state.min = '3';
+  const held = (await confirm(session, planned.plan.planId)).answer;
+  assert.equal(held.error, 'BELOW_DEPOSIT_MINIMUM', JSON.stringify(held));
+  assert.equal(held.nothingSent, true);
+  assert.match(held.message, /min_deposit_amount/);
+  assert.equal(await w.hotTxCount('bsc'), 0);
+  // Back at 1, the same plan is still confirmable and is sent.
+  state.min = '1';
+  const sent = (await confirm(session, planned.plan.planId)).answer;
+  assert.equal(sent.status, 'sent', JSON.stringify(sent));
+  assert.equal((await w.outgoing()).length, 1);
 });

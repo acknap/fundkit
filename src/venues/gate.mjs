@@ -271,7 +271,7 @@ export function createGateVenue(client) {
         if (capped) throw historyIncomplete(VENUE, capped);
         const unreadable = search.unreadable();
         if (unreadable) throw historyIncomplete(VENUE, unreadable);
-        return null;
+        return search.none();
       }
       const what = 'the Gate deposit record';
       requireType(row, 'status', 'string', { tracked, what });

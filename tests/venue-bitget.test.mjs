@@ -253,3 +253,17 @@ test('bitget: the address chain echo is compared case-insensitively; empty or mi
     assert.equal(got.value?.address ?? got.error?.code, expected, JSON.stringify(echo));
   }
 });
+
+// Follow-ups, decision 7: a deposit record with an empty or blank tradeId is skipped and counted.
+test('bitget: records with an empty or blank tradeId are skipped and counted; a match still wins', async () => {
+  const blank = await wiredVenue(
+    'bitget',
+    bitget({ records: [record({ tradeId: '' }), record({ tradeId: ' ' })] }),
+  );
+  assert.deepEqual(await blank.venue.findDeposit(bsc, HASH, { since: since() }), {
+    notListed: true,
+    withoutHash: 2,
+  });
+  const both = await wiredVenue('bitget', bitget({ records: [record({ tradeId: '' }), record()] }));
+  assert.equal((await both.venue.findDeposit(bsc, HASH, { since: since() })).status, 'credited');
+});
