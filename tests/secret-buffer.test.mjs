@@ -1,5 +1,7 @@
-// Review finding 4: a wallet secret submitted into a private card is refused on the raw bytes,
-// never decoded into a JS string, and the buffer that held it is zeroed on every path. Since
+// Review finding 4: a value submitted into a private card that does not have the card's format is
+// refused on the raw bytes, never decoded into a JS string, and the buffer that held it is zeroed on
+// every path. (Since the follow-ups' decision 18 only the format is checked: a seed phrase or a PEM
+// key is refused because it is not one word, a bare hex key is accepted.) Since
 // review round 3 (D5) that code runs in the intake process; here it runs in-process
 // (intakeSecretFile), so the test can watch the buffer. tests/intake.test.mjs covers the boundary.
 
@@ -7,7 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CredentialSession } from '../src/credentials/session.mjs';
 import { intakeSecretFile } from '../src/credentials/intake.mjs';
-import { deliverSecret, FAKE_KEYS, privateDir, testToken } from './helpers.mjs';
+import { deliverSecret, FAKE_KEYS, pastTokenCard, privateDir, testToken } from './helpers.mjs';
 
 const HEX = 'ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
 const WORDS = Array.from({ length: 12 }, (_, i) => ['abandon', 'ability', 'able'][i % 3]).join(' ');
@@ -59,22 +61,25 @@ function session(t, options = {}) {
 
 const zeroed = (buffer) => buffer.length > 0 && buffer.every((byte) => byte === 0);
 
-test('manual card: a wallet secret is refused on the raw bytes, never decoded, and its buffer zeroed', async (t) => {
-  const bad = [`0x${HEX}`, HEX, HEX.toUpperCase(), WORDS, WORDS.toUpperCase(), PEM, XPRV];
+test('manual card: a value of the wrong format is refused on the raw bytes, never decoded, and its buffer zeroed', async (t) => {
+  const bad = [`0x${HEX} ${HEX}`, WORDS, WORDS.toUpperCase(), PEM, `${XPRV}\t${XPRV}`, 'short'];
   const counter = watchDecodes(t, bad);
   const { credentials, read } = session(t);
-  let step = (await credentials.start({ provider: 'manual', exchanges: ['binance'] })).secretStep;
+  const submit = (stepId, file) => credentials.submit({ stepId, file });
+  const started = await credentials.start({ provider: 'manual', exchanges: ['binance'] });
+  let step = (await pastTokenCard(started, submit)).secretStep;
+  read.length = 0;
   for (const value of bad) {
     const answer = await credentials.submit({
       stepId: step.stepId,
       file: deliverSecret(privateDir(), value),
     });
     assert.equal(answer.error, 'VALUE_REFUSED', value);
-    assert.match(answer.message, /seed phrase|private key/);
+    assert.match(answer.message, /one word of 8 to 512 visible ASCII characters/);
     assert.ok(!JSON.stringify(answer).includes(value.trim().slice(0, 20)));
     step = answer.retry;
   }
-  assert.equal(counter.decodes, 0, 'a refused wallet secret was decoded into a string');
+  assert.equal(counter.decodes, 0, 'a refused value was decoded into a string');
   assert.equal(read.length, bad.length);
   for (const buffer of read) assert.ok(zeroed(buffer), 'the refused buffer is zeroed');
 });
@@ -98,7 +103,11 @@ test('token card: a wallet key or a non-token is refused on the raw bytes, never
 
 test('accepted values and expired cards: the buffer read is zeroed too', async (t) => {
   const { credentials, read } = session(t);
-  let reply = await credentials.start({ provider: 'manual', exchanges: ['binance'] });
+  const submit = (stepId, file) => credentials.submit({ stepId, file });
+  let reply = await pastTokenCard(
+    await credentials.start({ provider: 'manual', exchanges: ['binance'] }),
+    submit,
+  );
   for (const value of [FAKE_KEYS.BINANCE_APIKEY, FAKE_KEYS.BINANCE_SECRET]) {
     reply = await credentials.submit({
       stepId: reply.secretStep.stepId,

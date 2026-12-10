@@ -78,8 +78,8 @@ export function choiceStep({ exchanges, resume = null, why = null }) {
         default: false,
         description:
           `No Doppler for the exchange keys. Private cards, one value at a time: ${manualFieldsText}. Kept in ` +
-          "fundkit's memory for this session only; never a wallet private key or seed phrase. Sending from " +
-          'the hot wallet still needs the Doppler Service Token.',
+          "fundkit's memory for this session only. Sending from the hot wallet still needs the Doppler " +
+          'Service Token, so its card comes first when it is not connected yet.',
         then: { tool: 'fundkit_credentials', arguments: { provider: 'manual', ...base } },
       },
     ],
@@ -145,7 +145,7 @@ export function manualSecretStep(step, { remaining }) {
     {
       label: fieldLabel(step.exchange, step.field),
       reason:
-        `${what} (never a wallet private key or seed phrase). It goes straight to fundkit on this machine and ` +
+        `${what}. It goes straight to fundkit on this machine and ` +
         'stays in its memory for this session only; the assistant never sees it.' +
         (next ? ` Next: the ${fieldLabel(step.exchange, next)}.` : ''),
     },

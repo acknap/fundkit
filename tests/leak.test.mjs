@@ -7,7 +7,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import crypto from 'node:crypto';
 import { keccak256 } from 'viem';
 import { CredentialSession } from '../src/credentials/session.mjs';
 import { runIntake } from '../src/credentials/intake-client.mjs';
@@ -70,16 +69,19 @@ test('the hot-wallet key never appears in any tool result, MCP message, log line
   await call(session, 'fundkit_secret_submit', { stepId: 'st-0', file: '/nonexistent' });
   await call(session, 'fundkit_secret_cancel', { stepId: 'st-0' });
   await call(session, 'topup_prepare', { exchange: 'binance', amount: '2' });
+  // Follow-ups, decision 6: manual entry without a Doppler session opens the token card first; the
+  // key fed to it, bare and wrapped (review round 4, I4), is refused as not a token.
   const manual = await call(session, 'fundkit_credentials', { provider: 'manual', exchanges: ['binance'] });
   let step = manual.secretStep;
-  // Wrapped keys too (review round 4, I4).
+  assert.equal(step.request.label, 'Doppler Service Token');
   for (const value of [TEST_KEY, BARE, `"${TEST_KEY}",`, `WALLET_PRIVATE_KEY=${TEST_KEY}`]) {
     const refused = await call(session, 'fundkit_secret_submit', {
       stepId: step.stepId,
       file: deliverSecret(privateDir(), value),
     });
-    assert.equal(refused.error, 'VALUE_REFUSED');
-    step = refused.retry;
+    assert.equal(refused.error, 'TOKEN_FORMAT');
+    step = (await call(session, 'fundkit_credentials', { provider: 'manual', exchanges: ['binance'] }))
+      .secretStep;
   }
   await call(session, 'fundkit_secret_cancel', { stepId: step.stepId });
 
@@ -358,71 +360,86 @@ function assertNoKeyMaterial(chunks, where) {
   }
 }
 
-// Repair after the live check (round 1): a value of exactly 64 hex digits (Gate's API secret) is
-// accepted unless it is the hot-wallet key, which the intake tells from the signer's address. The
-// hot-wallet key itself, bare (either case) in a 64-hex exchange slot, from Doppler (on connect and
-// on a later read) and on a manual card, never reaches the MCP process, a result, a log line, an
-// error or an MCP message; the intake gets the signer's address and nothing else about the wallet.
-test('the hot-wallet key in a 64-hex exchange slot (Doppler and manual) never leaks; the intake gets only the address', async (t) => {
+// Follow-ups, decisions 5, 6 and 18: a Doppler value that holds the hot-wallet key but is refused
+// by the format check (not one word) never reaches the MCP process, a result, a log line, an error or
+// an MCP message, on connect (the request's own exchange: the refusal is the answer), on a partial
+// connect (the other exchange's keys are kept) and on a later read. Manual entry without a Doppler
+// session opens the token card first. fundkit no longer looks for wallet secrets: the key entered
+// as an exchange value is accepted and still never appears in any of them. The intake gets no
+// wallet address.
+test('a refused Doppler value holding the key, a partial connect and manual entry after the token never leak the key', async (t) => {
   const output = captureProcessOutput(t);
   const token = testToken();
-  const gateSecret = crypto.randomBytes(32).toString('hex');
+  const refusedValue = `gate ${BARE}`;
   const doppler = await startFakeDoppler({
     token,
-    secrets: { ...FAKE_KEYS, WALLET_PRIVATE_KEY: TEST_KEY, GATE_SECRET: BARE },
+    secrets: { ...FAKE_KEYS, WALLET_PRIVATE_KEY: TEST_KEY, GATE_SECRET: refusedValue },
   });
   t.after(() => doppler.close());
   const env = { PATH: process.env.PATH, FUNDKIT_DOPPLER_API: doppler.url };
 
   // Over MCP, with the real signer process.
   const logs = [];
-  const session = await connect({ env, write: (line) => logs.push(line) });
-  t.after(() => session.close());
   const results = [];
-  const call = async (name, args) => {
+  const sessions = [];
+  const open = async () => {
+    const session = await connect({ env, write: (line) => logs.push(line) });
+    t.after(() => session.close());
+    sessions.push(session);
+    return session;
+  };
+  const call = async (session, name, args) => {
     const result = await session.call(name, args);
     results.push(JSON.stringify(result));
     return body(result);
   };
-  const connectDoppler = async (exchanges) => {
-    const card = await call('fundkit_credentials', { provider: 'doppler', exchanges });
-    return call('fundkit_secret_submit', {
-      stepId: card.secretStep.stepId,
-      file: deliverSecret(privateDir(), token),
-    });
+  const submit = (session, stepId, value) =>
+    call(session, 'fundkit_secret_submit', { stepId, file: deliverSecret(privateDir(), value) });
+  const connectDoppler = async (session, exchanges) => {
+    const card = await call(session, 'fundkit_credentials', { provider: 'doppler', exchanges });
+    return submit(session, card.secretStep.stepId, token);
   };
-  assert.equal((await connectDoppler(['gate'])).error, 'DOPPLER_VALUE_REFUSED');
-  doppler.secrets.GATE_SECRET = BARE.toUpperCase();
-  assert.equal((await connectDoppler(['gate', 'okx'])).error, 'DOPPLER_VALUE_REFUSED');
-  doppler.secrets.GATE_SECRET = gateSecret;
-  doppler.secrets.OKX_PASSWORD = BARE;
-  const ready = await connectDoppler(['binance']);
-  assert.equal(ready.status, 'ready', JSON.stringify(ready));
-  assert.equal(ready.hotWallet, TEST_KEY_ADDRESS);
-  // A later read: OKX's passphrase is the key (refused), Gate's 64-hex secret is accepted.
-  assert.equal((await call('topup_prepare', { exchange: 'okx', amount: '1' })).error, 'CREDENTIALS_NEEDED');
-  assert.equal((await session.app.credentials.keysFor('gate')).secret, gateSecret);
-  // Manual cards: the key as a Bitget API key, secret and passphrase.
-  let reply = await call('fundkit_credentials', { provider: 'manual', exchanges: ['bitget'] });
-  for (const value of [BARE, FAKE_KEYS.BITGET_APIKEY, BARE.toUpperCase(), FAKE_KEYS.BITGET_SECRET, BARE]) {
-    const step = reply.secretStep ?? reply.retry;
-    const file = deliverSecret(privateDir(), value);
-    reply = await call('fundkit_secret_submit', { stepId: step.stepId, file });
-    if (value.length === 64) {
-      assert.equal(reply.error, 'VALUE_REFUSED', JSON.stringify(reply));
-      fs.rmSync(file);
-    }
+  // Decision 5: the request's own exchange refused is the answer; a later read refuses it again.
+  const first = await open();
+  const own = await connectDoppler(first, ['gate']);
+  assert.equal(own.error, 'DOPPLER_VALUE_REFUSED', JSON.stringify(own));
+  assert.equal(
+    (await call(first, 'topup_prepare', { exchange: 'gate', amount: '1' })).error,
+    'DOPPLER_VALUE_REFUSED',
+  );
+  // A partial connect: Binance kept, Gate named.
+  const second = await open();
+  const partial = await connectDoppler(second, ['binance', 'gate']);
+  assert.equal(partial.status, 'ready', JSON.stringify(partial));
+  assert.equal(partial.hotWallet, TEST_KEY_ADDRESS);
+  assert.deepEqual(
+    partial.refused.map((entry) => [entry.exchange, entry.error]),
+    [['gate', 'DOPPLER_VALUE_REFUSED']],
+  );
+  assert.equal((await second.app.credentials.keysFor('binance')).apiKey, FAKE_KEYS.BINANCE_APIKEY);
+  // Decision 6 and 18: manual entry opens the token card first; the key as a Bitget API key and
+  // secret is accepted now, and still never echoed.
+  const third = await open();
+  let reply = await call(third, 'fundkit_credentials', { provider: 'manual', exchanges: ['bitget'] });
+  assert.equal(reply.secretStep.request.label, 'Doppler Service Token');
+  reply = await submit(third, reply.secretStep.stepId, token);
+  assert.equal(reply.secretStep.request.label, 'Bitget API key', JSON.stringify(reply));
+  for (const value of [BARE, BARE.toUpperCase(), FAKE_KEYS.BITGET_PASSWORD]) {
+    reply = await submit(third, reply.secretStep.stepId, value);
   }
-  await call('fundkit_secret_cancel', { stepId: reply.retry.stepId });
-  await session.close();
+  assert.equal(reply.status, 'ready', JSON.stringify(reply));
+  assertNoKeyMaterial(first.app.credentials.values(), 'the session of a refused connect');
+  assertNoKeyMaterial(second.app.credentials.values(), 'the session of a partial connect');
+  for (const session of sessions) await session.close();
   assertNoKeyMaterial(results, 'a tool result');
-  assertNoKeyMaterial(session.messages, 'an MCP message');
+  assertNoKeyMaterial(
+    sessions.flatMap((session) => session.messages),
+    'an MCP message',
+  );
   assertNoKeyMaterial(logs, 'a log line');
   assertNoKeyMaterial(output, 'process output');
-  assertNoKeyMaterial(session.app.credentials.values(), 'the session');
 
   // The intake boundary: what the MCP process sends to the intake and receives from it.
-  doppler.secrets.GATE_SECRET = BARE;
   const requests = [];
   const received = [];
   const signerLogs = [];
@@ -445,18 +462,14 @@ test('the hot-wallet key in a 64-hex exchange slot (Doppler and manual) never le
       file: deliverSecret(privateDir(), value),
     });
   };
-  const refusedConnect = await viaCard(
-    credentials.start({ provider: 'doppler', exchanges: ['gate'] }),
+  const connected = await viaCard(
+    credentials.start({ provider: 'doppler', exchanges: ['binance', 'gate'] }),
     token,
   );
-  assert.equal(refusedConnect.error, 'DOPPLER_VALUE_REFUSED');
-  doppler.secrets.GATE_SECRET = gateSecret;
-  const connected = await viaCard(credentials.start({ provider: 'doppler', exchanges: ['gate'] }), token);
   assert.equal(connected.status, 'ready', JSON.stringify(connected));
-  assert.equal(await credentials.keysFor('okx'), null, 'OKX_PASSWORD (the key) refused on a later read');
-  let manual = await credentials.start({ provider: 'manual', exchanges: ['mexc'] });
-  manual = await viaCard(manual, FAKE_KEYS.MEXC_APIKEY);
-  const refusedCard = await viaCard(manual, BARE.toUpperCase());
+  assert.equal(await credentials.keysFor('gate'), null, 'GATE_SECRET refused on a later read too');
+  const manual = await credentials.start({ provider: 'manual', exchanges: ['mexc'] });
+  const refusedCard = await viaCard(manual, `key ${TEST_KEY}`);
   assert.equal(refusedCard.error, 'VALUE_REFUSED');
   credentials.cancel({ stepId: refusedCard.retry.stepId });
   await credentials.close();
@@ -464,34 +477,14 @@ test('the hot-wallet key in a 64-hex exchange slot (Doppler and manual) never le
   const tokenCards = requests.filter((request) => request.card === 'token');
   const fieldCards = requests.filter((request) => request.card === 'field');
   const dopplerReads = requests.filter((request) => request.kind === 'doppler');
-  assert.equal(tokenCards.length, 2);
-  assert.equal(fieldCards.length, 2);
-  assert.equal(dopplerReads.length, 3);
-  for (const request of tokenCards) {
-    assert.deepEqual(Object.keys(request).sort(), [
-      'card',
-      'discard',
-      'field',
-      'file',
-      'hotWallet',
-      'notBefore',
-    ]);
-    assert.equal(request.hotWallet, null, 'the token card is checked as before');
-  }
-  for (const request of fieldCards) {
-    assert.deepEqual(Object.keys(request).sort(), [
-      'card',
-      'discard',
-      'field',
-      'file',
-      'hotWallet',
-      'notBefore',
-    ]);
-    assert.equal(request.hotWallet, TEST_KEY_ADDRESS);
+  assert.equal(tokenCards.length, 1);
+  assert.equal(fieldCards.length, 1);
+  assert.equal(dopplerReads.length, 2);
+  for (const request of [...tokenCards, ...fieldCards]) {
+    assert.deepEqual(Object.keys(request).sort(), ['card', 'discard', 'field', 'file', 'notBefore']);
   }
   for (const request of dopplerReads) {
-    assert.deepEqual(Object.keys(request).sort(), ['api', 'hotWallet', 'kind', 'names', 'token']);
-    assert.equal(request.hotWallet, TEST_KEY_ADDRESS);
+    assert.deepEqual(Object.keys(request).sort(), ['api', 'kind', 'names', 'token']);
     assert.ok(
       request.names.every((name) => !name.startsWith('WALLET_')),
       'the intake never reads a wallet secret',
@@ -499,7 +492,7 @@ test('the hot-wallet key in a 64-hex exchange slot (Doppler and manual) never le
   }
   assertNoKeyMaterial([JSON.stringify(requests)], 'a request to the intake');
   assertNoKeyMaterial(received, 'what the intake sent back');
-  assertNoKeyMaterial([JSON.stringify([refusedConnect, connected, refusedCard])], 'an answer');
+  assertNoKeyMaterial([JSON.stringify([connected, refusedCard])], 'an answer');
   assertNoKeyMaterial([credentials.lastProblem ?? ''], 'an error');
   assertNoKeyMaterial(signerLogs, 'a log line');
   assertNoKeyMaterial(output, 'process output');

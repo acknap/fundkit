@@ -93,10 +93,13 @@ export function createTopupTools({
   async function venueFor(exchange, resume) {
     const keys = await credentials.keysFor(exchange);
     if (!keys) {
+      // The exchange's own Doppler value refused: that refusal is the answer (follow-ups, decision 5).
+      const refused = credentials.refusal?.(exchange) ? { code: 'DOPPLER_VALUE_REFUSED' } : {};
       return {
         needed: credentials.credentialsNeeded([exchange], {
           resume,
           why: credentials.lastProblem ?? undefined,
+          ...refused,
         }),
       };
     }

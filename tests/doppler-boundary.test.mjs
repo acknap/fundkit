@@ -1,9 +1,10 @@
 // Repair round 7, F6: exchange credentials from Doppler are downloaded and checked in the intake
-// process, never in the MCP process. The intake runs the same wallet-secret checks as for a card on
-// each value and returns to the MCP process only accepted exchange values or a refusal code, both
-// when the Doppler Service Token is connected and on any later reload. On 670d068 the MCP process
-// downloaded the secrets itself, so a wallet key stored under BINANCE_APIKEY entered its memory (and
-// was accepted as the API key).
+// process, never in the MCP process. The intake runs the same format checks as for a card on each
+// value and returns to the MCP process only accepted exchange values and, for a refused value, its
+// name and why, both when the Doppler Service Token is connected and on any later reload. On 670d068
+// the MCP process downloaded the secrets itself. Follow-ups, decision 18: fundkit no longer looks
+// for wallet secrets; here a value that holds the wallet key but is not one word (so the format
+// check refuses it) shows that a refused value still never reaches the MCP process (decision 5).
 //
 // Instrumentation of the process boundary: every HTTP response this (MCP) process receives through
 // fetch is recorded, and every chunk the intake process sends back (runIntake's onData).
@@ -68,12 +69,12 @@ async function setUp(t, secrets) {
   return { doppler, fetched, received, pids, credentials, connect };
 }
 
-test('F6: a wallet key stored as BINANCE_APIKEY in Doppler is refused on connect; none of its bytes reach the MCP process', async (t) => {
-  const world = await setUp(t, { ...FAKE_KEYS, BINANCE_APIKEY: TEST_KEY });
+test('F6: a refused BINANCE_APIKEY holding the wallet key is refused on connect; none of its bytes reach the MCP process', async (t) => {
+  const world = await setUp(t, { ...FAKE_KEYS, BINANCE_APIKEY: `key ${TEST_KEY}` });
   const answer = await world.connect(['binance']);
   assert.equal(answer.error, 'DOPPLER_VALUE_REFUSED', JSON.stringify(answer));
   assert.match(answer.message, /BINANCE_APIKEY/);
-  assert.match(answer.message, /private key/);
+  assert.match(answer.message, /one word/);
   assert.ok(answer.choiceStep, 'the choice is offered again');
   assert.ok(
     world.doppler.requests.some((request) => request.names.includes('BINANCE_APIKEY')),
@@ -84,11 +85,13 @@ test('F6: a wallet key stored as BINANCE_APIKEY in Doppler is refused on connect
   assertNoKey(world.received, 'the MCP process over the intake channel');
   assertNoKey([Buffer.from(JSON.stringify(answer))], 'the answer');
   assertNoKey([Buffer.from(world.credentials.values().join('\n'))], 'the session');
-  assert.equal(world.credentials.hasDoppler(), false, 'nothing kept');
+  // Decision 5: the Doppler session stays connected; no Binance keys are kept.
+  assert.equal(world.credentials.hasDoppler(), true);
   assert.equal(await world.credentials.keysFor('binance'), null);
+  assertNoKey(world.received, 'the MCP process over the intake channel after a later read');
 });
 
-test('F6: on a later reload (another exchange read after connecting), a wallet key in Doppler is refused the same way', async (t) => {
+test('F6: on a later reload (another exchange read after connecting), a refused value in Doppler is refused the same way', async (t) => {
   const world = await setUp(t, { ...FAKE_KEYS, BINANCE_SECRET: `seed: ${TEST_KEY}` });
   const ready = await world.connect(['bybit']);
   assert.equal(ready.status, 'ready', JSON.stringify(ready));
@@ -99,7 +102,7 @@ test('F6: on a later reload (another exchange read after connecting), a wallet k
   });
   assert.equal(await world.credentials.keysFor('binance'), null);
   assert.match(world.credentials.lastProblem, /BINANCE_SECRET/);
-  assert.match(world.credentials.lastProblem, /private key/);
+  assert.match(world.credentials.lastProblem, /one word/);
   assert.ok(world.doppler.requests.some((request) => request.names.includes('BINANCE_SECRET')));
   assertNoKey(world.fetched, 'the MCP process through fetch');
   assertNoKey(world.received, 'the MCP process over the intake channel');
