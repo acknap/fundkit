@@ -63,7 +63,7 @@ fundkit reads the token's `decimals()` on-chain and holds if it differs from thi
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
-| `topup_prepare` | `exchange` (`binance`, `bybit`, `okx`, `gate`, `bitget`, `kucoin`, `mexc` or `whitebit`), `amount` (exact decimal string, e.g. `"2"`), `network?` (`bsc`/`arbitrum`) | a plan: plan id, hot-wallet address, exchange, network and chain id, token contract, deposit address with its source and UTC read time, amount, hot-wallet USDT balance on the plan's network only (`hotWalletBalance`, with `hotWalletBalanceNetwork` naming the network key; the card shows `Hot-wallet USDT balance on BNB Smart Chain (BEP20): 5 USDT`), the hot wallet's native coin and the network fee on that network (`hotWalletGas`, see [Network fee](#network-fee)), deposit minimum (or `Destination deposit minimum unknown.`), the Binance `depositDust` threshold when published, `tokenContractNote` (`Token contract not confirmed by <Exchange>.`, also on the card) when the exchange publishes no USDT contract for the network, expiry (15 minutes), plan hash; or a hold with its code and reason |
+| `topup_prepare` | `exchange` (`binance`, `bybit`, `okx`, `gate`, `bitget`, `kucoin`, `mexc` or `whitebit`), `amount` (exact decimal string, e.g. `"2"`), `network?` (`bsc`/`arbitrum`) | a plan: plan id, hot-wallet address, exchange, network and chain id, token contract, deposit address with its source and UTC read time, amount, hot-wallet USDT balance on the plan's network only (`hotWalletBalance`, with `hotWalletBalanceNetwork` naming the network key; the card shows `Hot-wallet USDT balance on BNB Smart Chain (BEP20): 5 USDT`), the hot wallet's native coin and the network fee on that network (`hotWalletGas`, see [Network fee](#network-fee)), deposit minimum (or `Destination deposit minimum unknown.`; a published minimum of zero reads `no minimum above zero published (<field>: 0)`), the Binance `depositDust` threshold when published, `tokenContractNote` (`Token contract not confirmed by <Exchange>.`, also on the card) when the exchange publishes no USDT contract for the network, expiry (15 minutes), plan hash; or a hold with its code and reason |
 | `topup_confirm` | `planId` | opens exactly one confirmation card with every plan field; the card waits for the owner until the plan expires. Only on approval: checks the expiry, re-reads the deposit address (it must be identical), checks decimals and balance, reads the native coin again against the fee it signs with (`INSUFFICIENT_GAS`), signs, journals the signed transaction, broadcasts it once. Call it alone, never in the same batch as other tool calls (see [The confirmation card](#the-confirmation-card)). Returns `status: "sent"`, the transaction hash and an explorer link. A repeated confirm returns the first hash and sends nothing |
 | `topup_status` | `planId` | the on-chain receipt (read by hash for every journaled transaction) and the exchange's deposit record matched by transaction hash: `pending`, `credited` (with `amount`, or `amount: null` and `amountUnavailable` when the exchange's amount is missing or not a decimal string), `held` (with the exchange's own status text; also when the exchange rejected or rolled back the deposit), `failed` (only when the receipt's status is explicitly reverted and the exchange lists no deposit with the hash), or `unknown` (no receipt, or a receipt without a recognisable status, on this RPC node and no deposit record at the exchange; a reverted receipt that the exchange contradicts or that could not be checked against the exchange; the answer points to the explorer link) |
 | `fundkit_credentials` | `provider` (`doppler`/`manual`), `exchanges`, `resume?` | the next private card to open |
@@ -176,9 +176,17 @@ says exactly "the receipt for this hash reports the transaction reverted; verify
 does not infer from one receipt what the transfer did). If the exchange lists one (credited or not), the two contradict each
 other and the answer is `unknown` with both (`onChain.reverted`, `exchangeRecord`); if the exchange could not be
 read, or its search did not complete (`HISTORY_INCOMPLETE`, see [Deposit lookup](#deposit-lookup)), it is `unknown` too.
+While the exchange's search window holds deposit records without a transaction hash (an empty or blank hash),
+one of them may be this transfer, so the answer is `unknown`, never `failed`.
 Nothing else is ever `failed`; a receipt whose status is missing or not recognised proves nothing. Otherwise, if the exchange lists the
 hash, its record decides (`pending`/`credited`/`held`), whether or not the RPC node shows a receipt
-(some load-balanced or pruned nodes lack receipts of mined transactions). An exchange that rejected or rolled
+(some load-balanced or pruned nodes lack receipts of mined transactions). `credited` is reported only on the
+exchange's final success status: a provisional credit (MEXC `9` PRE_SUCCESS, KuCoin `PRE_SUCCESS`, WhiteBIT
+`29`) is `pending` with the raw status and the note (`exchangeNote`) "credited provisionally by <Exchange>;
+waiting for its final confirmation". A `held` record carries the note "held by <Exchange> (<status text>); this
+usually clears by itself; do not send again". A record whose hash is empty or blank is skipped; when no record
+matches, the answer notes "<Exchange> listed N deposit record(s) without a transaction hash; check them in its
+history". An exchange that rejected or rolled
 back the deposit (Binance `2`, Bybit `4` and `70011`) is `held` with its own text, `exchangeRejected: true`
 and a plain note (`exchangeNote`): with a successful receipt, the USDT left the hot wallet on-chain and the
 exchange rejected or rolled back the credit, so the owner contacts the exchange with the hash. With a successful receipt and no
@@ -280,12 +288,12 @@ Status fields (sources quoted in `src/venues/<exchange>.mjs`). OKX (`state`,
 Gate (`status`, [docs](https://www.gate.com/docs/developers/apiv4/en/)): `DONE`, `DEP_CREDITED` credited; `PEND`,
 `TRACK` pending; `REVIEW`, `BLOCKED`, `MANUAL` and any record with `refund_status` held; `INVALID` rejected. Bitget
 Classic (`status`): `success` credited, `pending` pending, `fail` rejected. KuCoin Classic (`status`, including the
-statuses of KuCoin's 2026-06-03 API upgrade): `SUCCESS`, `PRE_SUCCESS` credited; `PROCESSING`, `WALLET_PROCESSING`
+statuses of KuCoin's 2026-06-03 API upgrade): `SUCCESS` credited; `PRE_SUCCESS` (provisional), `PROCESSING`, `WALLET_PROCESSING`
 pending; `WAIT_TRM_MGT`, `TRM_MGT_REJECTED`, `WAIT_RISK_MGT`, `RISK_MGT_REJECTED`, `ROLLBACKING` held; `FAILURE`,
-`ROLLBACK` rejected. MEXC (`status`, [docs](https://mexcdevelop.github.io/apidocs/spot_v3_en/)): `5`, `9`, `12`
-credited; `2`, `3`, `4` pending; `1`, `6`, `8`, `11` held; `7`, `10` rejected. WhiteBIT (`status`,
-[docs](https://docs.whitebit.com/api-reference/account-wallet/get-deposit-withdraw-history.md)): `3`, `7`, `29`
-(credited, on hold until the network fully confirms) credited; `15`, `23` pending; `5` (unconfirmed by user), `21`,
+`ROLLBACK` rejected. MEXC (`status`, [docs](https://mexcdevelop.github.io/apidocs/spot_v3_en/)): `5`, `12`
+credited; `9` (PRE_SUCCESS, provisional), `2`, `3`, `4` pending; `1`, `6`, `8`, `11` held; `7`, `10` rejected. WhiteBIT (`status`,
+[docs](https://docs.whitebit.com/api-reference/account-wallet/get-deposit-withdraw-history.md)): `3`, `7`
+credited; `29` (credited, on hold until the network fully confirms; provisional), `15`, `23` pending; `5` (unconfirmed by user), `21`,
 `22`, `26`, `27`, `28` held; `4`, `9` rejected. "Rejected" is `held` with `exchangeRejected: true`, as above. For
 these exchanges an undocumented status is `unknown` with the raw value. Deposit minimum: OKX `minDep`, Bitget
 `minDepositAmount`, KuCoin `depositMinSize`; WhiteBIT `limits.deposit[network].min` and the address answer's
@@ -293,15 +301,18 @@ these exchanges an undocumented status is `unknown` with the raw value. Deposit 
 `min_deposit_amount`, only when that answer is unambiguous for the chain (exactly one `multichain_addresses` row,
 for the chosen chain, whose address is the top-level `address`, compared as a checked EVM address, so lowercase and
 EIP-55 spellings match). `topup_prepare` applies a minimum from the
-address read too. Otherwise, and on MEXC, `Destination deposit minimum unknown.` Token contract: checked against OKX `ctAddr`, Gate `contract_address`,
-Bitget and KuCoin `contractAddress`, MEXC `contract`; WhiteBIT publishes none, and an empty contract confirms
+address read too, and `topup_confirm` applies it again after the card (a raised minimum holds
+`BELOW_DEPOSIT_MINIMUM`; nothing is signed). Otherwise, and on MEXC, `Destination deposit minimum unknown.` Token contract: checked against OKX `ctAddr`, Gate `contract_address`,
+Bitget and KuCoin `contractAddress`, MEXC `contract`, as the full address (any letter case) on every exchange;
+only OKX `ctAddr` (and Bybit's deposit-address row, which documents the last 6 characters only) may be a suffix of
+at least 6 characters; WhiteBIT publishes none, and an empty contract confirms
 nothing: the plan and card then say `Token contract not confirmed by <Exchange>.` Deposit address: Gate's and
 WhiteBIT's reads create the owner's address on first use; on the others, an account without one holds
 `DEPOSIT_ADDRESS_MISSING` (open the exchange's deposit page for USDT on that network once). fundkit never calls an
 address-create endpoint. OKX uses the row marked `selected`; KuCoin the v3 endpoint; Bitget its own chain id
 `BEP20`; MEXC the row whose `network` is the currency-config row's. A MEXC deposit record's `coin` is `USDT`, or
-`USDT-<network>` with the plan's `netWork` id or config-row network name, in any case (ticker included); anything else is
-`BAD_RESPONSE`.
+`USDT-<network>` with the plan's `netWork` id or config-row network name, in any ASCII letter case (ticker
+included; only `a`-`z` and `A`-`Z` fold, so `ſ`, `ı` or `ﬀ` never match); anything else is `BAD_RESPONSE`.
 
 ## Exchange field types
 
@@ -310,7 +321,8 @@ wire, as recorded from the raw response (`src/venues/wire.mjs`), not as ccxt han
 number of a response that holds an integer above 2^53, so the JSON number `1` would otherwise pass as the string
 `"1"`. Strings: Bybit `chainDeposit`, `depositMin`, `contractAddress`, `depositType`; Binance `depositMin`,
 `depositDust`, `contractAddress`; credited amounts. Integers: Bybit `retCode`, `status`, `travelRuleStatus`;
-Binance `status`, `travelRuleStatus`, `isDefault`; an integer is read as a JSON number written on the wire
+Binance `status`, `travelRuleStatus`, `isDefault` (only `1` or `"1"` marks the default address, not `"01"`;
+Bybit `retCode` is success only for `0` or `"0"`, not `"00"`); an integer is read as a JSON number written on the wire
 without a fraction or an exponent (`1`, not `1.0` or `1.00000000000000001`, which parse to the same number), or
 as a JSON string of decimal digits only (`"0"`, `"03"`; not `"-1"`, `"1.0"`, `" 1"` or `"abc"`), which Bybit V5
 sends for documented integers such as `travelRuleStatus`. Slice 2: integers Gate `is_disabled`,
@@ -375,7 +387,7 @@ sent.
 | `AMOUNT_TOO_PRECISE` | a non-zero digit beyond the decimal places the token has (18 on BSC, 6 on Arbitrum); trailing zeros are accepted |
 | `NETWORK_UNSUPPORTED` | the named network is not `bsc` or `arbitrum` |
 | `DEPOSIT_DISABLED` | the named network's USDT deposit is disabled or busy on the account |
-| `DEPOSIT_FLAG_UNREADABLE` | the exchange's deposit flag for a network is unreadable (Binance `depositEnable` or `busy` not the JSON boolean `true`/`false`; Bybit `chainDeposit` not the JSON string `"0"`/`"1"`, a JSON number included); it names the network and the field. Only the documented disabled value skips a network in the default choice |
+| `DEPOSIT_FLAG_UNREADABLE` | the exchange's deposit flag for a network is unreadable (Binance `depositEnable` or `busy` not the JSON boolean `true`/`false`; Bybit `chainDeposit` not the JSON string `"0"`/`"1"`, a JSON number included; OKX `canDep`, KuCoin `isDepositEnabled`, MEXC `depositEnable`, WhiteBIT `can_deposit` not the JSON boolean `true`/`false`; Bitget `rechargeable` not `true`/`false` or `"true"`/`"false"`; Gate `is_disabled`, `is_deposit_disabled` or `is_tag` not the integer `0`/`1`); it names the network and the field. Only the documented disabled value skips a network in the default choice |
 | `NO_NETWORK_ENABLED` | without a named network: no supported network is usable on the account (each is named with why: not listed, disabled or busy). A network the account does not list is skipped like a disabled one; a read failure or malformed data still holds |
 | `NETWORK_NOT_LISTED`, `AMBIGUOUS_ROWS`, `BAD_RESPONSE`, `WRONG_CHAIN`, `WRONG_COIN` | the exchange's answer is missing, ambiguous, malformed (a list that is not a list of records, a field of another JSON type than documented; see [Exchange field types](#exchange-field-types)) or for something else (Binance's deposit address list row must name the address space `ETH`, which Binance documents for every EVM network) |
 | `CONTRACT_MISMATCH` | the exchange's USDT contract for the network is not the table's |
@@ -400,7 +412,7 @@ sent.
 | `ADDRESS_CHANGED` | the deposit address re-read after approval differs from the plan (final) |
 | `HOT_WALLET_CHANGED` | the signer's address is not the plan's hot wallet (final) |
 | `CONFIRM_IN_PROGRESS` | another confirm of the same plan is running and has not journaled a transaction yet (no hash); this call sent nothing. Once the transaction is journaled, a repeat confirm returns its hash |
-| `WALLET_BUSY` | the hot wallet's lock on that chain stayed held for 30 s (normally by another confirm; the message names the lock file and its pid; `unblock` points to [A wallet lock that will not clear](troubleshooting.md#a-wallet-lock-that-will-not-clear)), or another plan on that wallet and chain still holds an unused nonce reservation while a confirmation of that plan is running (the message names it); nothing signed, the plan stays confirmable |
+| `WALLET_BUSY` | the hot wallet's lock on that chain stayed held for 30 s (normally by another confirm; the message names the lock file and its pid; `unblock` points to [A wallet lock that will not clear](troubleshooting.md#a-wallet-lock-that-will-not-clear)), or another plan on that wallet and chain still holds an unused nonce reservation while a confirmation of that plan is running (the message names it; `unblock` points to the same section, which covers a plan's lock too); nothing signed, the plan stays confirmable |
 | `EARLIER_TRANSFER_UNRESOLVED` | another plan's intact journaled transaction from the same wallet on the same chain has a nonce the chain has not used yet (`blockingPlan`: its plan id, hash, nonce, state, explorer link); nothing signed, the plan stays confirmable; `unblock` points to [Unblocking a held wallet](troubleshooting.md#unblocking-a-held-wallet) |
 | `DUPLICATE_TRANSACTION` | the signed transaction is already journaled for another plan, or is the one a damaged record names (its hash as journaled or of its signed bytes); this confirm sent nothing (`nothingSent: true`): the signature is discarded, never journaled or sent. The identical transaction may already have been sent under the damaged record (or under the other plan) |
 | `GAS_ESTIMATE_FAILED` | not sent: the fee estimate failed (at `topup_prepare`: no plan is made; at `topup_confirm`: before the broadcast attempt), said in plain words (e.g. too little BNB/ETH for the network fee). A refusal at or after the broadcast attempt is not a hold: it is `status: "unknown"` with the hash and the node's own words (see [Network fee](#network-fee)) |
@@ -412,7 +424,7 @@ sent.
 | `SIGNER_EXITED`, `SIGNER_TIMEOUT`, `SIGNER_FAILED`, `SIGN_FAILED`, `CHAIN_NOT_CONFIGURED`, `TOKEN_NOT_CONFIGURED` | the signer process exited, did not answer in time, or refused (a chain id or token it is not configured for, a signing failure); nothing signed is kept, nothing sent |
 | `WALLET_ADDRESS_MISMATCH` | `WALLET_EVM_ADDRESS` in the Doppler config is not the address of `WALLET_PRIVATE_KEY` (the message names both addresses, or says the value is not an address without repeating it); the signer signed nothing, nothing sent, the plan stays confirmable. Correct the Doppler config, then restart fundkit: the signer reads Doppler only when it starts |
 | `BAD_REQUEST`, `BAD_WALLET` | a malformed request (to the signer, the intake process or `fundkit_credentials`), or a wallet lock asked for without a chain id and address (a fundkit bug); nothing sent |
-| `TOKEN_FORMAT`, `TOKEN_REJECTED`, `TOKEN_DROPPED`, `MISSING_SECRETS`, `KEY_MALFORMED`, `DOPPLER_UNAVAILABLE`, `DOPPLER_TIMEOUT`, `DOPPLER_RATE_LIMITED`, `DOPPLER_BAD_RESPONSE`, `DOPPLER_UNEXPECTED_SECRETS`, `DOPPLER_API_REFUSED`, `DOPPLER_VALUE_REFUSED`, `DOPPLER_ERROR` | the Doppler Service Token or a Doppler secret could not be used: the token is malformed, rejected or no longer held; a secret is missing, malformed, unexpected or refused (a wallet secret where an exchange key belongs, named, never its value); Doppler is unreachable, slow, rate-limited or answered something unusable; `FUNDKIT_DOPPLER_API` is not a loopback test server; or another Doppler failure |
+| `TOKEN_FORMAT`, `TOKEN_REJECTED`, `TOKEN_DROPPED`, `MISSING_SECRETS`, `KEY_MALFORMED`, `DOPPLER_UNAVAILABLE`, `DOPPLER_TIMEOUT`, `DOPPLER_RATE_LIMITED`, `DOPPLER_BAD_RESPONSE`, `DOPPLER_UNEXPECTED_SECRETS`, `DOPPLER_API_REFUSED`, `DOPPLER_VALUE_REFUSED`, `DOPPLER_ERROR` | the Doppler Service Token or a Doppler secret could not be used: the token is malformed, rejected or no longer held; a secret is missing, malformed, unexpected or refused (`DOPPLER_VALUE_REFUSED`: a value that does not have an exchange key's format, named, never its value; the other exchanges' keys are kept, and only a refusal of the request's own exchange is the answer); Doppler is unreachable, slow, rate-limited or answered something unusable; `FUNDKIT_DOPPLER_API` is not a loopback test server; or another Doppler failure |
 | `VALUE_REFUSED`, `FILE_PATH`, `FILE_MISSING`, `FILE_STALE`, `FILE_UNSAFE`, `FILE_EMPTY`, `FILE_NOT_CONSUMED`, `STEP_UNKNOWN`, `STEP_USED`, `STEP_CANCELLED`, `STEP_EXPIRED`, `INTAKE_FAILED` | a private card's value or file was refused (a refused value's file is left in place: a path that is not the host's absolute path, a missing, older-than-the-step, unsafe or empty file, a file that changed or disappeared before fundkit could remove it), the card is unknown, already used, cancelled or expired, or the intake process failed |
 
 ## Environment
