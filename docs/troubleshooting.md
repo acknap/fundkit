@@ -1,0 +1,99 @@
+# Troubleshooting
+
+What the owner does when fundkit holds a wallet or a plan and cannot resolve it by itself. Tool results point
+here by section name (`unblock`). Every hold and refusal code is listed in
+[Hold and refusal codes](reference.md#hold-and-refusal-codes).
+
+- [Too little BNB or ETH for the network fee](#too-little-bnb-or-eth-for-the-network-fee)
+- [Unblocking a held wallet](#unblocking-a-held-wallet)
+- [A wallet lock that will not clear](#a-wallet-lock-that-will-not-clear)
+- [A damaged journal record](#a-damaged-journal-record)
+
+## Too little BNB or ETH for the network fee
+
+`topup_prepare` answers `INSUFFICIENT_GAS` when the hot wallet holds less BNB (BNB Smart Chain) or ETH (Arbitrum
+One) than the network fee the transfer may cost; the message names the balance, the fee and the coin, and no
+plan is made. `topup_confirm` answers the same code, with `nothingSent: true`, when the native coin was withdrawn
+after the plan was made; nothing is signed and the plan stays confirmable until it expires. In both cases the
+owner sends some BNB or ETH to the hot wallet on that network, then prepares the plan again (or, for a plan that
+has not expired, calls `topup_confirm` again). fundkit never tops up the native coin by itself. How the fee is
+estimated: [Network fee](reference.md#network-fee).
+
+## Unblocking a held wallet
+
+fundkit never re-sends, re-signs or replaces a journaled transaction, so a
+transaction that was signed but never mined (for example the node refused it because the wallet had too little
+BNB/ETH for the fee) keeps its nonce unused, and every later plan from that wallet on that chain holds
+`EARLIER_TRANSFER_UNRESOLVED` (`blockingPlan` names the plan, hash, nonce and explorer link) until that nonce is
+used on chain. To unblock it, the owner:
+
+1. Calls `topup_status` for the blocking plan and opens its explorer link. If the transaction is mined, the hold
+   has already ended: call `topup_confirm` for the held plan again (or prepare a new one).
+2. Adds BNB (BSC) or ETH (Arbitrum) to the hot wallet if the fee was the problem.
+3. Uses the nonce, in one of two ways:
+   - **Send the approved transfer itself**, only when fundkit reports the blocking plan's record as intact.
+     First run the read-only command `fundkit inspect <planId>` (`node bin/fundkit.mjs inspect <planId>` with
+     the same `FUNDKIT_STATE_DIR`): it changes nothing, and for an intact record it prints `"intact": true`,
+     the fields fundkit verified in the signed transaction (`verified`: signer, network and chain id, nonce,
+     token contract, recipient, amount, hash) and the signed bytes (`signedTransaction`). Check that the
+     signer is the hot wallet, the nonce is the one `blockingPlan` names, and the token, recipient and amount
+     are the plan's, and that the exchange still shows that deposit address for that network. Only then submit
+     exactly `signedTransaction`, for example with `cast publish --rpc-url <the chain's RPC URL>
+     <signedTransaction>` (Foundry) or a block explorer's "broadcast transaction" page. It sends the planned
+     amount to the planned address with the journaled nonce and hash, so `topup_status` of that plan then
+     follows it to the credit. If `inspect` prints `"intact": false` (exit code 3), it prints what
+     `topup_status` reports for that record (`possiblySent: true`, the plan fields that passed their checks
+     under `verified`, which describe the intended payment and are no proof of what was signed or executed,
+     `damage`, `damagedFields`, and the hash as journaled, unverified) and no signed bytes: do not take any
+     from the file; follow [A damaged journal record](#a-damaged-journal-record) instead. `inspect` never creates
+     the state directory or anything in it.
+   - **Cancel it.** In the owner's wallet app, send any transaction from the hot wallet with that nonce (for
+     example 0 BNB/ETH to the wallet itself, with the nonce set by hand). Once that transaction is mined (check
+     it on the explorer), the approved transfer can never be mined; until then either may be.
+     `topup_status` of the old plan then stays `unknown` (the nonce has moved on).
+4. Calls `topup_confirm` for the held plan again before it expires, or prepares a new plan.
+
+## A wallet lock that will not clear
+
+A confirm holds the wallet+chain lock file
+`$FUNDKIT_STATE_DIR/locks/wallet-<chain id>-<wallet address>.lock` (the address in lower case) only while it
+signs and broadcasts. The file names its owner: the pid, a random nonce and, on Linux, the owner's start time
+(field 22 of `/proc/<pid>/stat`). A lock whose process has exited, or whose pid now belongs to a process with
+another start time (the pid was reused), is reclaimed by the next confirm. A lock without a start time (written by
+fundkit up to commit `670d068`, or where `/proc` is not available) whose pid is running cannot be told apart from
+a live confirmation, so `WALLET_BUSY` keeps naming the lock file and its pid. Then the owner:
+
+1. Makes sure no fundkit confirmation is running: no other `fundkit mcp` process, and no `topup_confirm` call
+   waiting for a card.
+2. Checks the process the lock names: `ps -p <pid> -o pid,lstart,args`. If it is a fundkit process, waits for it
+   (or stops that MCP client); the lock clears when it ends.
+3. If that pid is not fundkit (or no longer runs), removes the lock file: `rm "$FUNDKIT_STATE_DIR/locks/<file>"`.
+   The same applies to a plan's lock `$FUNDKIT_STATE_DIR/plans/<planId>.json.lock` behind
+   `CONFIRM_IN_PROGRESS`. Never remove a lock while a fundkit confirmation may be running.
+4. Calls `topup_confirm` again.
+
+## A damaged journal record
+
+A damaged record in `$FUNDKIT_STATE_DIR/plans/` blocks only its own plan: fundkit
+never signs or broadcasts that plan again, answers it as possibly sent (`PLAN_CORRUPT`), and lists it in the
+`journalWarning` of every top-up result. fundkit never resolves it by itself and never deletes or rewrites a
+damaged record. The owner:
+
+1. Calls `topup_status` for each damaged plan (a file not named as a plan: read its entry in `journalWarning`).
+   The answer gives the transaction hash as journaled (`txHash`) with its explorer link, or `explorers` on every
+   network, the fields that passed their checks and the damaged fields. A record may keep
+   only its transaction hash (its signed transaction is missing or unreadable): that hash never gets a receipt if
+   the transaction never reached the network.
+2. Checks the recorded hash on the explorer before acting on it: it is not verified. Being mined proves nothing
+   by itself, since a reverted transaction is mined too. The transfer went out only if the explorer shows the
+   transaction succeeded (status success, not reverted) and a USDT `Transfer` event from the hot wallet to the
+   plan's deposit address for the plan's amount. Whether the exchange credited it is checked separately: the
+   owner reconciles it in the exchange's deposit history (its website, or its deposit list), looked up by the
+   hash, since `topup_status` answers a damaged plan with `PLAN_CORRUPT` at once, and keeps the hash. A reverted transaction moved no USDT for that nonce. If the explorer shows nothing, the payment may
+   still be mined later (a signed transaction that no node shows now can be passed on by any node or
+   relay that received it while its nonce is unused) or never. Nothing in a damaged record is verified, so the
+   owner never publishes anything from it (its signed bytes may not be the approved transfer).
+3. Moves the file out of `plans/` and keeps it, for example
+   `mkdir -p "$FUNDKIT_STATE_DIR/set-aside" && mv "$FUNDKIT_STATE_DIR/plans/<file>" "$FUNDKIT_STATE_DIR/set-aside/"`.
+   fundkit reads only `plans/`, so the warning ends. A moved plan is no longer known to `topup_status`; the owner
+   follows that transfer on the explorer and at the exchange.

@@ -265,7 +265,7 @@ test('decision 13 (spec v5): any damaged journal record blocks only its own plan
         problems.push('warning does not say only its own plan is blocked');
       }
       if (!/A damaged journal record/.test(warning?.unblock ?? '')) {
-        problems.push('no pointer to the README procedure');
+        problems.push('no pointer to the troubleshooting procedure');
       }
       if (problems.length > 0) {
         violations.push(`${name} / confirm ${label}: ${problems.join(', ')} ${JSON.stringify(answer)}`);

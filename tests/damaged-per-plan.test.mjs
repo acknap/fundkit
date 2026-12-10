@@ -44,7 +44,7 @@ function assertWarns(answer, planId, where) {
   assert.ok(entry, `${where}: the warning does not list ${planId}: ${JSON.stringify(warning)}`);
   assert.equal(entry.file, `${planId}.json`, where);
   assert.match(warning.message, new RegExp(planId), where);
-  assert.match(warning.unblock, /README\.md/, where);
+  assert.match(warning.unblock, /docs\/troubleshooting\.md/, where);
 }
 
 for (const [name, damage] of Object.entries(DAMAGES)) {

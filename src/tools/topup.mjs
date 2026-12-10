@@ -17,8 +17,15 @@
 import { parseTransaction, decodeFunctionData, erc20Abi, keccak256 } from 'viem';
 import { compareDecimal, formatUnits, parseAmount } from '../amount.mjs';
 import { askApproval } from '../card.mjs';
-import { errorText, isInsufficientFunds, nodeText } from '../chain.mjs';
-import { exchangeLabel, normalizeExchange } from '../credentials/exchanges.mjs';
+import {
+  errorText,
+  gasLimitFor,
+  isInsufficientFunds,
+  maxNetworkFee,
+  NATIVE_DECIMALS,
+  nodeText,
+} from '../chain.mjs';
+import { EXCHANGE_CHOICES, exchangeLabel, normalizeExchange } from '../credentials/exchanges.mjs';
 import { hold, isHold } from '../errors.mjs';
 import { redact } from '../log.mjs';
 import { NETWORKS, explorerLink } from '../networks.mjs';
@@ -31,15 +38,18 @@ const NOTHING_SENT = 'Nothing was sent.';
 /** topup_status `failed`: what the receipt says, never a claim about what moved (X1). */
 const REVERTED = 'the receipt for this hash reports the transaction reverted; verify on the explorer link';
 /** Where the owner's procedure for a wallet held by an unresolved transaction is documented. */
-const UNBLOCK = 'README.md, section "Unblocking a held wallet"';
+const UNBLOCK = 'docs/troubleshooting.md, section "Unblocking a held wallet"';
 /** Where the owner's procedure for a wallet lock that does not clear is documented (X2). */
-const STUCK_LOCK = 'README.md, section "A wallet lock that will not clear"';
+const STUCK_LOCK = 'docs/troubleshooting.md, section "A wallet lock that will not clear"';
 /** Where the owner's procedure for a damaged journal record is documented (decision 13). */
-const HALT = 'README.md, section "A damaged journal record"';
+const HALT = 'docs/troubleshooting.md, section "A damaged journal record"';
 /** Before acting on a damaged record's hash, the owner checks it on the explorer (decision 13). */
 const CHECK_EXPLORER =
   'Check the recorded hash on the explorer before acting on it: it is not verified, and a signed transaction that no ' +
   'node shows now may still be mined later.';
+
+/** D-C1 (spec v3): how the agent calls topup_confirm so that the client shows the card. */
+export const CONFIRM_ALONE = 'Call topup_confirm alone, never in the same batch as other tool calls';
 
 /** How long a confirm waits for another confirm on the same wallet and chain (signing, broadcast). */
 const WALLET_LOCK_WAIT_MS = 30_000;
@@ -135,7 +145,7 @@ export function createTopupTools({
       return {
         error: 'UNKNOWN_EXCHANGE',
         hold: true,
-        message: 'exchange must be binance or bybit',
+        message: `exchange must be one of: ${EXCHANGE_CHOICES}`,
         nothingSent: true,
       };
     }
@@ -161,6 +171,9 @@ export function createTopupTools({
       const deposit = await fromExchange(label, 'read the deposit address', () =>
         venue.depositAddress(network),
       );
+      // A minimum the address read publishes (Gate, WhiteBIT) applies as well: the higher one holds.
+      const minimum = higherMinimum(networkStatus.minimum, deposit.minimum);
+      depositRules(label, network, { ...networkStatus, minimum }, args.amount);
       if (deposit.address.toLowerCase() === signer.address.toLowerCase()) {
         throw hold(
           'ADDRESS_IS_HOT_WALLET',
@@ -178,6 +191,22 @@ export function createTopupTools({
             `${network.label}, less than ${args.amount} USDT`,
         );
       }
+      // Spec v3, D-G1/D-G2: the network fee and the native coin to pay it, or no plan.
+      const fee = await networkFee(chain, network, {
+        hotWallet: signer.address,
+        to: deposit.address,
+        amountUnits,
+      });
+      const native = await chain.nativeBalance(signer.address);
+      if (native < fee.maxFee) {
+        throw insufficientGas(
+          network,
+          signer.address,
+          native,
+          fee.maxFee,
+          'Top it up and prepare the plan again.',
+        );
+      }
       const plan = buildPlan({
         exchange,
         exchangeLabel: label,
@@ -187,8 +216,17 @@ export function createTopupTools({
         amount: args.amount,
         amountUnits,
         balance: formatUnits(balance, network.decimals),
-        minimum: networkStatus.minimum,
+        gas: {
+          symbol: network.nativeSymbol,
+          balance: formatUnits(native, NATIVE_DECIMALS),
+          estimatedFee: formatUnits(fee.maxFee, NATIVE_DECIMALS),
+          enough: true,
+        },
+        minimum,
         dust,
+        tokenContractNote: networkStatus.contractUnconfirmed
+          ? `Token contract not confirmed by ${label}.`
+          : null,
         now: now(),
       });
       journal.save({ version: 1, state: 'prepared', plan });
@@ -198,12 +236,54 @@ export function createTopupTools({
         plan,
         next:
           'Show the owner every plan field (amount, exchange, network, deposit address with its source and ' +
-          'read time, hot-wallet USDT balance on the plan network, minimum, dust threshold if any, expiry), then call topup_confirm with plan.planId. ' +
-          'fundkit opens one confirmation card; only the owner approves it.',
+          'read time, hot-wallet USDT balance on the plan network, hot-wallet native coin and network fee, ' +
+          'minimum, dust threshold if any, expiry), then call topup_confirm with plan.planId. ' +
+          'fundkit opens one confirmation card; only the owner approves it. ' +
+          `${CONFIRM_ALONE}; the card stays open until ${plan.expiresAt} (plan.expiresAt).`,
       };
     } catch (error) {
       return refusal(error);
     }
+  }
+
+  /**
+   * The fee strategy for the plan's transfer (spec v3 keeps it): {fees, gasLimit, maxFee} with the
+   * node's fees, gas limit = estimate x 1.2 and maxFee = gasLimit x maxFeePerGas (or x gasPrice), in
+   * wei. A failed estimate is GAS_ESTIMATE_FAILED.
+   */
+  async function networkFee(chain, network, { hotWallet, to, amountUnits }) {
+    const fees = await chain.fees();
+    let estimate;
+    try {
+      estimate = await chain.estimateTransferGas({ from: hotWallet, to, amountUnits });
+    } catch (estimateError) {
+      throw gasHold('GAS_ESTIMATE_FAILED', 'the network fee estimate failed', estimateError, network, {
+        hotWallet,
+      });
+    }
+    const gasLimit = gasLimitFor(estimate);
+    return { fees, gasLimit, maxFee: maxNetworkFee(gasLimit, fees) };
+  }
+
+  /** INSUFFICIENT_GAS (D-G2, D-G3): the balance, the required fee and the coin, in plain words. */
+  function insufficientGas(network, hotWallet, native, maxFee, then) {
+    const symbol = network.nativeSymbol;
+    return hold(
+      'INSUFFICIENT_GAS',
+      `the hot wallet ${hotWallet} holds ${formatUnits(native, NATIVE_DECIMALS)} ${symbol} on ` +
+        `${network.label}, less than the network fee of up to ${formatUnits(maxFee, NATIVE_DECIMALS)} ` +
+        `${symbol} this transfer needs (paid in ${symbol}). ${NOTHING_SENT} ${then}`,
+    );
+  }
+
+  /**
+   * The higher of two deposit minimums ({known, value, field}): a known one over an unknown one,
+   * and of two known ones the larger (exact decimals). `extra` (from the address read) is optional.
+   */
+  function higherMinimum(base, extra) {
+    if (!extra?.known) return base;
+    if (!base.known || compareDecimal(extra.value, base.value) > 0) return extra;
+    return base;
   }
 
   /**
@@ -527,7 +607,7 @@ export function createTopupTools({
     const chain = makeChain(network);
     await walletNonces(plan, network, chain);
 
-    const answer = await askApproval(server, plan, { now: now(), signal });
+    const answer = await askApproval(server, plan, { now: now(), signal, log, clock: now });
     // The card may have been open for minutes: on every answer, read the plan's record again (this
     // confirm still holds the plan's lock). Only the intact `prepared` record of this plan goes on.
     const after = await stillPrepared(plan);
@@ -792,17 +872,11 @@ export function createTopupTools({
     const { next, others, damagedHashes } = await walletNonces(plan, network, chain, { reclaim: true });
     const pending = await chain.nonce(plan.hotWallet);
     const nonce = next === null ? pending : Math.max(pending, next);
-    const fees = await chain.fees();
-    let gas;
-    try {
-      gas = await chain.estimateTransferGas({
-        from: plan.hotWallet,
-        to: plan.depositAddress.address,
-        amountUnits,
-      });
-    } catch (estimateError) {
-      throw gasHold('GAS_ESTIMATE_FAILED', 'the network fee estimate failed', estimateError, network, plan);
-    }
+    const fee = await networkFee(chain, network, {
+      hotWallet: plan.hotWallet,
+      to: plan.depositAddress.address,
+      amountUnits,
+    });
     // This plan's own record, after the last RPC wait: still its intact `prepared` record.
     const ready = await stillPrepared(plan);
     if (ready.answer) {
@@ -815,7 +889,7 @@ export function createTopupTools({
     const reservation = { planId, planHash: plan.hash, chainId: network.chainId, nonce };
     try {
       journal.save({ ...ready.record, nonceReservation: reservation });
-      return await signReserved({ ...context, reservation, others, damagedHashes, gas, fees });
+      return await signReserved({ ...context, reservation, others, damagedHashes, fee });
     } finally {
       // Repair round 12: no signed transaction journaled (the signer refused or failed, a check
       // held, the save failed): the reservation is cleared, under the plan and wallet locks.
@@ -826,16 +900,32 @@ export function createTopupTools({
   /** signAndBroadcast once this plan's nonce reservation is durable. */
   async function signReserved(context) {
     const { record, plan, network, chain, signer, amountUnits, progress } = context;
-    const { reservation, others, damagedHashes, gas, fees } = context;
+    const { reservation, others, damagedHashes, fee } = context;
     const { planId } = plan;
     const { nonce } = reservation;
     // G2/G3 (repair round 8), in this order once the reservation is durable: this plan's own record
     // read again (H1: damaged now, it is possibly sent and never signed, decision 13), then expiry,
-    // then the signer call, with nothing awaited between the expiry check and the call.
+    // then (spec v3, D-G3) the native balance read again against the fee this transaction is signed
+    // with, then expiry once more, then the signer call, with nothing awaited between that last
+    // expiry check and the call. A shortfall signs nothing; the reservation is cleared (finally of
+    // signAndBroadcast), and the plan stays confirmable until it expires.
     const reserved = await stillPrepared(plan);
     if (reserved.answer) {
       log(`plan ${planId}: the record changed after the nonce reservation; nothing was signed`);
       return reserved.answer;
+    }
+    if (isExpired(plan, now())) return expiredBeforeSigning(record, plan, 'before it was signed');
+    const native = await chain.nativeBalance(plan.hotWallet);
+    if (native < fee.maxFee) {
+      log(`plan ${planId}: too little ${network.nativeSymbol} for the network fee; nothing was signed`);
+      throw insufficientGas(
+        network,
+        plan.hotWallet,
+        native,
+        fee.maxFee,
+        `Plan ${planId} stays valid until ${plan.expiresAt}: top up the hot wallet with ` +
+          `${network.nativeSymbol} and call topup_confirm again, or prepare a new plan.`,
+      );
     }
     if (isExpired(plan, now())) return expiredBeforeSigning(record, plan, 'before it was signed');
     const signed = await signer.signTransfer({
@@ -844,8 +934,8 @@ export function createTopupTools({
       to: plan.depositAddress.address,
       amountUnits,
       nonce,
-      gas: (gas * 12n) / 10n,
-      ...fees,
+      gas: fee.gasLimit,
+      ...fee.fees,
     });
     checkSigned(signed, plan, network, nonce);
     // And once more before the signed transaction is journaled: if the plan expired while it was
@@ -1416,7 +1506,7 @@ export function createTopupTools({
   function chainWords(onChain) {
     if (!onChain) return 'On chain: the RPC node could not be read now';
     if (onChain.reverted) {
-      // One node's receipt alone is not proof that the transfer failed (README, topup_status);
+      // One node's receipt alone is not proof that the transfer failed (docs/reference.md, section "Exactly once");
       // what it means is decided only together with the exchange's record.
       return (
         `On chain: this RPC node's receipt says the transaction reverted (block ${onChain.blockNumber ?? 'not given'}); ` +

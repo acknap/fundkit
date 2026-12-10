@@ -299,13 +299,20 @@ test('hold: an amount at or below a readable Binance depositDust holds; the plan
 
 // The node refuses the broadcast for too little BNB (the gas estimate passes on anvil). Since
 // review finding 2 an error answer to the broadcast cannot prove the transaction never left, so
-// it is reported as unknown with the hash, in plain words, and never sent again.
-test('gas failure: USDT but no native coin -> reported in plain words with the hash; nothing moves', async (t) => {
-  const w = await world(t);
+// it is reported as unknown with the hash, in plain words, and never sent again. Spec v3: prepare
+// and the confirm gas recheck hold INSUFFICIENT_GAS without BNB (tests/gas.test.mjs), so here the
+// BNB is withdrawn after the recheck, just before the broadcast reaches the node.
+test('gas failure: the native coin gone at the broadcast -> reported in plain words with the hash; nothing moves', async (t) => {
+  const w = await world(t, { rpcProxy: true });
   const session = await w.open();
-  await w.chains.bsc.anvil.client.setBalance({ address: TEST_KEY_ADDRESS, value: 0n });
   const { answer } = await prepare(session, { exchange: 'binance', amount: '2' });
+  w.proxy.onRequest = async (data) => {
+    if (data.includes('eth_sendRawTransaction')) {
+      await w.chains.bsc.anvil.client.setBalance({ address: TEST_KEY_ADDRESS, value: 0n });
+    }
+  };
   const failed = await confirm(session, answer.plan.planId);
+  w.proxy.onRequest = null;
   assert.equal(failed.answer.status, 'unknown', JSON.stringify(failed.answer));
   assert.match(failed.answer.txHash, /^0x[0-9a-f]{64}$/);
   assert.match(failed.answer.message, /too little BNB/);

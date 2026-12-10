@@ -1,7 +1,10 @@
 # AGENTS.md
 
-fundkit: an MCP server (Node.js >= 22, ES modules) that tops up the owner's Binance and Bybit accounts with
-USDT from one EVM hot wallet. See README.md for behaviour, secrets and tools.
+fundkit: an MCP server (Node.js >= 22, ES modules) that tops up the owner's Binance, Bybit, OKX, Gate, Bitget,
+KuCoin, MEXC and WhiteBIT accounts with USDT from one EVM hot wallet. README.md is the short overview; behaviour,
+tools and codes are in [docs/reference.md](docs/reference.md), secrets in [docs/secrets.md](docs/secrets.md), the
+owner's procedures in [docs/troubleshooting.md](docs/troubleshooting.md), and tests and dependencies in
+[docs/development.md](docs/development.md).
 
 ## Commands
 
@@ -20,14 +23,21 @@ USDT from one EVM hot wallet. See README.md for behaviour, secrets and tools.
   `src/address.mjs`: recipient checks.
 - `src/credentials/`: Doppler client, private-card steps, the in-memory credential session, the three
   credential tools. The MCP process never downloads from Doppler itself: the exchange credentials
-  (`<EXCHANGE>_APIKEY`/`<EXCHANGE>_SECRET` only) are downloaded and checked in an intake process
+  (`<EXCHANGE>_APIKEY`/`<EXCHANGE>_SECRET`, and `<EXCHANGE>_PASSWORD` for OKX, Bitget and KuCoin, only;
+  `src/credentials/exchanges.mjs` is the registry) are downloaded and checked in an intake process
   (`intakeDoppler`, on connect and every later read), which returns only accepted values or a refusal code.
   `intake.mjs` (run by `intake-child.mjs`, started per card file by `intake-client.mjs`) is the only code that
   reads a card's file: it runs in its own short-lived process, refuses wallet secrets on the raw bytes, deletes
-  the file only when it holds the card's value, and answers with the value or a refusal code.
-- `src/venues/`: Binance and Bybit deposit-side reads over an injected ccxt-like client; `choose.mjs` picks the
+  the file only when it holds the card's value, and answers with the value or a refusal code. The intake gets
+  the hot wallet's public address (`hotWallet`, as the signer reported it; never the key) to check a value of
+  exactly 64 hex digits (a Gate secret): refused only when it is that wallet's key, and always without the
+  address. The signer is started before the Doppler download for that reason.
+- `src/venues/`: one module per exchange (deposit-side reads over an injected ccxt-like client; the slice-2
+  modules call the exchange's raw endpoints, each with its doc sources in a header comment); `choose.mjs` picks the
   network; `wire.mjs` records the JSON type each response field had on the wire (installed by `ccxtClient`).
-- `src/chain.mjs`: viem public client per network (reads, one broadcast, receipts), no retries.
+- `src/chain.mjs`: viem public client per network (reads, including the native-coin balance, one broadcast,
+  receipts), no retries; `gasLimitFor` and `maxNetworkFee` are the fee strategy (estimate × 1.2, × maxFeePerGas or
+  gasPrice).
 - `src/signer/child.mjs`: the only process that holds the hot-wallet key (`WALLET_PRIVATE_KEY` from Doppler,
   with the optional `WALLET_EVM_ADDRESS`); signs only ERC-20 `transfer` on a configured chain id and token, and
   nothing while `WALLET_EVM_ADDRESS` is set and differs from the key's address (`WALLET_ADDRESS_MISMATCH`). `src/signer/client.mjs` spawns and talks to it.
@@ -36,8 +46,10 @@ USDT from one EVM hot wallet. See README.md for behaviour, secrets and tools.
   same `possiblySent`, `verified`, damage and journaled hash as `topup_status`).
 - `src/plan.mjs` (plan, canonical hash, expiry), `src/record.mjs` (whether a journal record is intact; for a
   damaged one, every failed check, the fields that passed and the hash as journaled), `src/journal.mjs` (atomic, fsynced journal, a per-plan lock
-  and a per-wallet-and-chain lock, both exclusive between processes), `src/card.mjs` (the elicitation card; it waits until the plan expires),
-  `src/tools/topup.mjs` (the three top-up tools).
+  and a per-wallet-and-chain lock, both exclusive between processes), `src/card.mjs` (the elicitation card; it waits until the plan expires,
+  and logs one line when the card request is sent and one when the wait ends), `src/tools/topup.mjs` (the three
+  top-up tools; prepare reads the USDT balance, the network fee and the native-coin balance, and puts
+  `hotWalletGas` in the plan).
 - `tests/lock-worker.mjs` and `tests/confirm-worker.mjs` are child processes started by `tests/lock.test.mjs`
   and `tests/wallet-nonce.test.mjs`, not test files.
 
@@ -63,8 +75,10 @@ USDT from one EVM hot wallet. See README.md for behaviour, secrets and tools.
   only through `Journal#read`/`Journal#list` and `inspectRecord`. After the card, re-read the record under the
   plan lock on every branch and never overwrite a record that is no longer this plan's intact `prepared` one.
 - Before the signer call, in this order: the nonce reservation is saved (durable), then this plan's own record is
-  read again (damaged or changed: not signed), then the expiry check, then the signer call, with nothing awaited
-  between the expiry check and the call (`tests/sign-order.test.mjs`). Expiry is also checked after every read, wait and estimate.
+  read again (damaged or changed: not signed), then the expiry check, then the native-coin balance is read again
+  and compared with the fee of the transaction about to be signed (`INSUFFICIENT_GAS`: not signed, reservation
+  cleared), then the expiry check again, then the signer call, with nothing awaited between that last expiry check
+  and the call (`tests/sign-order.test.mjs`). Expiry is also checked after every read, wait and estimate.
 - Exchange amounts (minimum, dust, credited amount) come only from decimal strings that were JSON strings on the
   wire (`src/venues/wire.mjs`); never convert a number. An unreadable deposit-enable flag holds; only the
   documented disabled value skips a network.
@@ -83,5 +97,11 @@ USDT from one EVM hot wallet. See README.md for behaviour, secrets and tools.
   another plan's intact journaled transaction on that wallet and chain has an unused nonce. No two intact records
   hold the same `nonceReservation`: a confirm that ends without a journaled signed transaction clears its own, and
   nonce selection (under the wallet+chain lock and that plan's lock) clears another pre-signing record's first.
-- No test may contact a real exchange, Doppler or a public RPC; use the fakes in `tests/`.
+- No test may contact a real exchange, Doppler or a public RPC; use the fakes in `tests/`, or the real pinned
+  ccxt client on a local transport (`tests/wired.mjs`).
+- An API passphrase is a secret like the key and the secret: never in a result, log, error or message
+  (`tests/leak-passphrase.test.mjs`).
 - Pin dependencies exactly.
+- README.md stays at most 150 lines; reference material goes to `docs/`. Code points to a documentation section as
+  `docs/<file>.md, section "<heading>"`; `tests/docs-links.test.mjs` checks those pointers and every relative link
+  and anchor in README.md, AGENTS.md and `docs/`.

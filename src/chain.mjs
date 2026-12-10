@@ -44,6 +44,22 @@ export function isInsufficientFunds(error) {
   return /insufficient funds|insufficient balance for transfer|gas required exceeds allowance/i.test(text);
 }
 
+/** Both native coins (BNB on BSC, ETH on Arbitrum One) have 18 decimals. */
+export const NATIVE_DECIMALS = 18;
+
+/** The gas limit fundkit signs with for a transfer whose estimate is `estimate`: estimate x 1.2. */
+export function gasLimitFor(estimate) {
+  return (estimate * 12n) / 10n;
+}
+
+/**
+ * The most the network fee can be for `gasLimit` with `fees` (from `fees()`), in wei:
+ * gasLimit x maxFeePerGas, or gasLimit x gasPrice on a chain without a base fee.
+ */
+export function maxNetworkFee(gasLimit, fees) {
+  return gasLimit * (fees.maxFeePerGas ?? fees.gasPrice);
+}
+
 export function createChain(network, { env = process.env } = {}) {
   const url = rpcUrl(network, env);
   const client = createPublicClient({ transport: http(url, { retryCount: 0, timeout: RPC_TIMEOUT_MS }) });
@@ -86,6 +102,11 @@ export function createChain(network, { env = process.env } = {}) {
           args: [owner],
         }),
       );
+    },
+
+    /** The native coin balance of `owner` in wei (BNB on BSC, ETH on Arbitrum One). */
+    nativeBalance(owner) {
+      return read(`the ${network.nativeSymbol} balance`, () => client.getBalance({ address: owner }));
     },
 
     nonce(address) {

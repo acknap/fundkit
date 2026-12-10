@@ -1,5 +1,5 @@
 // Criterion 2: the hot-wallet key never leaks. With a known test key, every tool runs on success
-// and error paths; every tool result, every MCP message in either direction, every log line
+// and error paths (spec v3: INSUFFICIENT_GAS at prepare and confirm, and the card log lines); every tool result, every MCP message in either direction, every log line
 // (including the signer's stderr, relayed), everything this process writes to stdout/stderr and
 // every journal file is searched for the key, with and without 0x.
 
@@ -7,9 +7,23 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { keccak256 } from 'viem';
+import { CredentialSession } from '../src/credentials/session.mjs';
+import { runIntake } from '../src/credentials/intake-client.mjs';
+import { startSigner } from '../src/signer/client.mjs';
 import { binanceDeposit } from './fakes.mjs';
-import { body, deliverSecret, privateDir, TEST_KEY } from './helpers.mjs';
+import {
+  body,
+  connect,
+  deliverSecret,
+  FAKE_KEYS,
+  privateDir,
+  startFakeDoppler,
+  TEST_KEY,
+  TEST_KEY_ADDRESS,
+  testToken,
+} from './helpers.mjs';
 import { APPROVE, world } from './world.mjs';
 
 const BARE = TEST_KEY.slice(2).toLowerCase();
@@ -179,8 +193,10 @@ test('the hot-wallet key never appears in any tool result, MCP message, log line
     'CARD_NO_ANSWER',
   );
 
-  // A changed address, then a gas failure (no native coin: the node refuses the broadcast ->
-  // unknown with the hash) and its status; the next plan on that wallet and chain holds, naming it.
+  // A changed address; then spec v3's INSUFFICIENT_GAS at prepare and at confirm; then a gas
+  // failure at the broadcast (the native coin withdrawn as the broadcast reaches the node, which
+  // refuses it -> unknown with the hash) and its status; the next plan on that wallet and chain
+  // holds, naming it.
   w.answers.elicit = APPROVE;
   const movedPlan = await call(session, 'topup_prepare', { exchange: 'bybit', amount: '1' });
   w.clients.bybit.state.address = '0x00000000000000000000000000000000000000cc';
@@ -188,9 +204,29 @@ test('the hot-wallet key never appears in any tool result, MCP message, log line
     (await call(session, 'topup_confirm', { planId: movedPlan.plan.planId })).error,
     'ADDRESS_CHANGED',
   );
-  await w.chains.bsc.anvil.client.setBalance({ address: planned.plan.hotWallet, value: 0n });
+  const bscClient = w.chains.bsc.anvil.client;
+  const nativeBalance = await bscClient.getBalance({ address: planned.plan.hotWallet });
+  const drain = () => bscClient.setBalance({ address: planned.plan.hotWallet, value: 0n });
+  const refill = () => bscClient.setBalance({ address: planned.plan.hotWallet, value: nativeBalance });
+  await drain();
+  assert.equal(
+    (await call(session, 'topup_prepare', { exchange: 'binance', amount: '1' })).error,
+    'INSUFFICIENT_GAS',
+  );
+  await refill();
   const gasPlan = await call(session, 'topup_prepare', { exchange: 'binance', amount: '1' });
+  await drain();
+  assert.equal(
+    (await call(session, 'topup_confirm', { planId: gasPlan.plan.planId })).error,
+    'INSUFFICIENT_GAS',
+  );
+  await refill();
+  w.proxy.onRequest = async (data) => {
+    if (data.includes('eth_sendRawTransaction')) await drain();
+  };
   assert.equal((await call(session, 'topup_confirm', { planId: gasPlan.plan.planId })).status, 'unknown');
+  w.proxy.onRequest = null;
+  await refill();
   assert.equal((await call(session, 'topup_status', { planId: gasPlan.plan.planId })).status, 'unknown');
   const heldPlan = await call(session, 'topup_prepare', { exchange: 'binance', amount: '1' });
   assert.equal(
@@ -283,6 +319,21 @@ test('the hot-wallet key never appears in any tool result, MCP message, log line
     w.logs.some((line) => line.includes('signer')),
     'signer lines are relayed to the log',
   );
+  // Spec v3, D-C2: the card lines (sent, and every kind of end the run reached) are in the sweep.
+  for (const card of [
+    /card for plan tp-\w+ sent at /,
+    /: wait ended at .*: approved/,
+    /: wait ended at .*: declined/,
+  ]) {
+    assert.ok(
+      w.logs.some((line) => card.test(line)),
+      `a card log line ${card}`,
+    );
+  }
+  assert.ok(
+    w.logs.some((line) => /: wait ended at .*: no answer/.test(line)),
+    'a no-answer card line',
+  );
   assertClean(output, 'process output');
   const journalFiles = filesUnder(w.stateDir).filter((file) => fs.statSync(file).isFile());
   assert.ok(journalFiles.length > 0);
@@ -290,4 +341,166 @@ test('the hot-wallet key never appears in any tool result, MCP message, log line
     journalFiles.map((file) => fs.readFileSync(file, 'utf8')),
     'a journal file',
   );
+});
+
+/** No 8-character window of the key's hex (any case) and no 4 raw key bytes in `chunks`. */
+function assertNoKeyMaterial(chunks, where) {
+  const all = Buffer.concat(
+    chunks.map((chunk) => (Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)))),
+  );
+  const text = all.toString('latin1').toLowerCase();
+  for (let i = 0; i + 8 <= BARE.length; i += 1) {
+    assert.ok(!text.includes(BARE.slice(i, i + 8)), `a fragment of the wallet key in ${where}`);
+  }
+  const keyBytes = Buffer.from(BARE, 'hex');
+  for (let i = 0; i + 4 <= keyBytes.length; i += 1) {
+    assert.equal(all.indexOf(keyBytes.subarray(i, i + 4)), -1, `raw key bytes in ${where}`);
+  }
+}
+
+// Repair after the live check (round 1): a value of exactly 64 hex digits (Gate's API secret) is
+// accepted unless it is the hot-wallet key, which the intake tells from the signer's address. The
+// hot-wallet key itself, bare (either case) in a 64-hex exchange slot, from Doppler (on connect and
+// on a later read) and on a manual card, never reaches the MCP process, a result, a log line, an
+// error or an MCP message; the intake gets the signer's address and nothing else about the wallet.
+test('the hot-wallet key in a 64-hex exchange slot (Doppler and manual) never leaks; the intake gets only the address', async (t) => {
+  const output = captureProcessOutput(t);
+  const token = testToken();
+  const gateSecret = crypto.randomBytes(32).toString('hex');
+  const doppler = await startFakeDoppler({
+    token,
+    secrets: { ...FAKE_KEYS, WALLET_PRIVATE_KEY: TEST_KEY, GATE_SECRET: BARE },
+  });
+  t.after(() => doppler.close());
+  const env = { PATH: process.env.PATH, FUNDKIT_DOPPLER_API: doppler.url };
+
+  // Over MCP, with the real signer process.
+  const logs = [];
+  const session = await connect({ env, write: (line) => logs.push(line) });
+  t.after(() => session.close());
+  const results = [];
+  const call = async (name, args) => {
+    const result = await session.call(name, args);
+    results.push(JSON.stringify(result));
+    return body(result);
+  };
+  const connectDoppler = async (exchanges) => {
+    const card = await call('fundkit_credentials', { provider: 'doppler', exchanges });
+    return call('fundkit_secret_submit', {
+      stepId: card.secretStep.stepId,
+      file: deliverSecret(privateDir(), token),
+    });
+  };
+  assert.equal((await connectDoppler(['gate'])).error, 'DOPPLER_VALUE_REFUSED');
+  doppler.secrets.GATE_SECRET = BARE.toUpperCase();
+  assert.equal((await connectDoppler(['gate', 'okx'])).error, 'DOPPLER_VALUE_REFUSED');
+  doppler.secrets.GATE_SECRET = gateSecret;
+  doppler.secrets.OKX_PASSWORD = BARE;
+  const ready = await connectDoppler(['binance']);
+  assert.equal(ready.status, 'ready', JSON.stringify(ready));
+  assert.equal(ready.hotWallet, TEST_KEY_ADDRESS);
+  // A later read: OKX's passphrase is the key (refused), Gate's 64-hex secret is accepted.
+  assert.equal((await call('topup_prepare', { exchange: 'okx', amount: '1' })).error, 'CREDENTIALS_NEEDED');
+  assert.equal((await session.app.credentials.keysFor('gate')).secret, gateSecret);
+  // Manual cards: the key as a Bitget API key, secret and passphrase.
+  let reply = await call('fundkit_credentials', { provider: 'manual', exchanges: ['bitget'] });
+  for (const value of [BARE, FAKE_KEYS.BITGET_APIKEY, BARE.toUpperCase(), FAKE_KEYS.BITGET_SECRET, BARE]) {
+    const step = reply.secretStep ?? reply.retry;
+    const file = deliverSecret(privateDir(), value);
+    reply = await call('fundkit_secret_submit', { stepId: step.stepId, file });
+    if (value.length === 64) {
+      assert.equal(reply.error, 'VALUE_REFUSED', JSON.stringify(reply));
+      fs.rmSync(file);
+    }
+  }
+  await call('fundkit_secret_cancel', { stepId: reply.retry.stepId });
+  await session.close();
+  assertNoKeyMaterial(results, 'a tool result');
+  assertNoKeyMaterial(session.messages, 'an MCP message');
+  assertNoKeyMaterial(logs, 'a log line');
+  assertNoKeyMaterial(output, 'process output');
+  assertNoKeyMaterial(session.app.credentials.values(), 'the session');
+
+  // The intake boundary: what the MCP process sends to the intake and receives from it.
+  doppler.secrets.GATE_SECRET = BARE;
+  const requests = [];
+  const received = [];
+  const signerLogs = [];
+  const intake = (request) => {
+    requests.push(structuredClone(request));
+    return runIntake(request, { onData: (chunk) => received.push(Buffer.from(chunk)) });
+  };
+  const credentials = new CredentialSession({
+    env,
+    startSigner: (given) => startSigner(given, { env, log: (line) => signerLogs.push(line) }),
+    log: (line) => signerLogs.push(line),
+    intake,
+    dopplerIntake: intake,
+  });
+  t.after(() => credentials.close());
+  const viaCard = async (start, value) => {
+    const started = await start;
+    return credentials.submit({
+      stepId: (started.secretStep ?? started.retry).stepId,
+      file: deliverSecret(privateDir(), value),
+    });
+  };
+  const refusedConnect = await viaCard(
+    credentials.start({ provider: 'doppler', exchanges: ['gate'] }),
+    token,
+  );
+  assert.equal(refusedConnect.error, 'DOPPLER_VALUE_REFUSED');
+  doppler.secrets.GATE_SECRET = gateSecret;
+  const connected = await viaCard(credentials.start({ provider: 'doppler', exchanges: ['gate'] }), token);
+  assert.equal(connected.status, 'ready', JSON.stringify(connected));
+  assert.equal(await credentials.keysFor('okx'), null, 'OKX_PASSWORD (the key) refused on a later read');
+  let manual = await credentials.start({ provider: 'manual', exchanges: ['mexc'] });
+  manual = await viaCard(manual, FAKE_KEYS.MEXC_APIKEY);
+  const refusedCard = await viaCard(manual, BARE.toUpperCase());
+  assert.equal(refusedCard.error, 'VALUE_REFUSED');
+  credentials.cancel({ stepId: refusedCard.retry.stepId });
+  await credentials.close();
+
+  const tokenCards = requests.filter((request) => request.card === 'token');
+  const fieldCards = requests.filter((request) => request.card === 'field');
+  const dopplerReads = requests.filter((request) => request.kind === 'doppler');
+  assert.equal(tokenCards.length, 2);
+  assert.equal(fieldCards.length, 2);
+  assert.equal(dopplerReads.length, 3);
+  for (const request of tokenCards) {
+    assert.deepEqual(Object.keys(request).sort(), [
+      'card',
+      'discard',
+      'field',
+      'file',
+      'hotWallet',
+      'notBefore',
+    ]);
+    assert.equal(request.hotWallet, null, 'the token card is checked as before');
+  }
+  for (const request of fieldCards) {
+    assert.deepEqual(Object.keys(request).sort(), [
+      'card',
+      'discard',
+      'field',
+      'file',
+      'hotWallet',
+      'notBefore',
+    ]);
+    assert.equal(request.hotWallet, TEST_KEY_ADDRESS);
+  }
+  for (const request of dopplerReads) {
+    assert.deepEqual(Object.keys(request).sort(), ['api', 'hotWallet', 'kind', 'names', 'token']);
+    assert.equal(request.hotWallet, TEST_KEY_ADDRESS);
+    assert.ok(
+      request.names.every((name) => !name.startsWith('WALLET_')),
+      'the intake never reads a wallet secret',
+    );
+  }
+  assertNoKeyMaterial([JSON.stringify(requests)], 'a request to the intake');
+  assertNoKeyMaterial(received, 'what the intake sent back');
+  assertNoKeyMaterial([JSON.stringify([refusedConnect, connected, refusedCard])], 'an answer');
+  assertNoKeyMaterial([credentials.lastProblem ?? ''], 'an error');
+  assertNoKeyMaterial(signerLogs, 'a log line');
+  assertNoKeyMaterial(output, 'process output');
 });

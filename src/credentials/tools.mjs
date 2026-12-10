@@ -15,10 +15,11 @@ export function registerCredentialTools(server, credentials) {
       description:
         "Start connecting exchange API credentials after the operator's choice in choiceStep: provider " +
         '"doppler" (one private card for a Doppler Service Token; also unlocks the hot-wallet signer) or ' +
-        '"manual" (private cards for each API key and secret). Returns the next private card to open.',
+        '"manual" (private cards for each API key, secret and, for OKX, Bitget and KuCoin, passphrase). Returns the ' +
+        'next private card to open.',
       inputSchema: {
         provider: z.enum(['doppler', 'manual']),
-        exchanges: z.array(z.string()).min(1).max(2),
+        exchanges: z.array(z.string()).min(1).max(8),
         resume: RESUME,
       },
     },

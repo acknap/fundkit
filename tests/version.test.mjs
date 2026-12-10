@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
-const EXPECTED_VERSION = '0.0.1';
+const EXPECTED_VERSION = '0.0.2';
 
 const BIN = fileURLToPath(new URL('../bin/fundkit.mjs', import.meta.url));
 const readJson = (name) => JSON.parse(fs.readFileSync(new URL(`../${name}`, import.meta.url), 'utf8'));

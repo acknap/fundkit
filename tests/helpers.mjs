@@ -28,6 +28,21 @@ export const FAKE_KEYS = Object.freeze({
   BINANCE_SECRET: 'binanceTestSecret0123456789',
   BYBIT_APIKEY: 'bybitTestApiKey01234',
   BYBIT_SECRET: 'bybitTestSecret0123456789',
+  OKX_APIKEY: 'okxTestApiKey0123456789',
+  OKX_SECRET: 'okxTestSecret0123456789',
+  OKX_PASSWORD: 'okxTestPassphrase-1',
+  GATE_APIKEY: 'gateTestApiKey0123456789',
+  GATE_SECRET: 'gateTestSecret0123456789',
+  BITGET_APIKEY: 'bitgetTestApiKey0123456789',
+  BITGET_SECRET: 'bitgetTestSecret0123456789',
+  BITGET_PASSWORD: 'bitgetTestPassphrase2',
+  KUCOIN_APIKEY: 'kucoinTestApiKey0123456789',
+  KUCOIN_SECRET: 'kucoinTestSecret0123456789',
+  KUCOIN_PASSWORD: 'kucoinTestPassphrase3',
+  MEXC_APIKEY: 'mexcTestApiKey0123456789',
+  MEXC_SECRET: 'mexcTestSecret0123456789',
+  WHITEBIT_APIKEY: 'whitebitTestApiKey0123456789',
+  WHITEBIT_SECRET: 'whitebitTestSecret0123456789',
 });
 
 /**

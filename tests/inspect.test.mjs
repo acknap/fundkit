@@ -1,4 +1,4 @@
-// Repair round 7, F8: the README never tells the owner to publish bytes fundkit has not verified.
+// Repair round 7, F8: the owner's procedures (spec v3: docs/troubleshooting.md) never tell the owner to publish bytes fundkit has not verified.
 // - The damaged-record procedure ("A damaged journal record halts all signing") has no publish or
 //   submit instruction at all. On 670d068 its step 2 let the owner submit a damaged record's
 //   `tx.raw`.
@@ -17,13 +17,15 @@ import { NETWORKS } from '../src/networks.mjs';
 import { TEST_KEY_ADDRESS } from './helpers.mjs';
 import { confirm, prepare, world } from './world.mjs';
 
-const README = fileURLToPath(new URL('../README.md', import.meta.url));
+const GUIDE = fileURLToPath(new URL('../docs/troubleshooting.md', import.meta.url));
 const BIN = fileURLToPath(new URL('../bin/fundkit.mjs', import.meta.url));
 
-function section(readme, heading, next) {
-  const start = readme.indexOf(heading);
-  assert.ok(start >= 0, `README section ${heading}`);
-  return readme.slice(start, readme.indexOf(next, start + heading.length));
+/** The section under `heading`, through the next heading of its level (or the end). */
+function section(guide, heading) {
+  const start = guide.indexOf(`\n${heading}\n`);
+  assert.ok(start >= 0, `docs/troubleshooting.md section ${heading}`);
+  const end = guide.indexOf('\n## ', start + heading.length + 1);
+  return guide.slice(start, end < 0 ? undefined : end);
 }
 
 function inspect(stateDir, planId) {
@@ -40,9 +42,9 @@ function inspect(stateDir, planId) {
   };
 }
 
-test('F8: the damaged-record procedure in the README contains no publish or submit instruction', () => {
-  const readme = fs.readFileSync(README, 'utf8');
-  const damaged = section(readme, '**A damaged journal record.**', '**Exchange deposit status mapping.**');
+test('F8: the damaged-record procedure in docs/troubleshooting.md contains no publish or submit instruction', () => {
+  const readme = fs.readFileSync(GUIDE, 'utf8');
+  const damaged = section(readme, '## A damaged journal record');
   assert.match(damaged, /never publishes anything from it/i);
   // Apart from that prohibition, no word of publishing, submitting or sending signed bytes.
   const instructions = damaged.replace(/never publishes anything from it/gi, '');
@@ -56,7 +58,7 @@ test('F8: the damaged-record procedure in the README contains no publish or subm
   ]) {
     assert.doesNotMatch(instructions, words, `the damaged-record section says ${words}`);
   }
-  const unblock = section(readme, '**Unblocking a held wallet.**', '**A wallet lock that will not clear.**');
+  const unblock = section(readme, '## Unblocking a held wallet');
   assert.match(unblock, /fundkit inspect <planId>/);
   assert.match(unblock, /"intact": true/);
   assert.match(unblock, /only/i);

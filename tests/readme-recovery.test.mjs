@@ -1,4 +1,4 @@
-// The README's procedure for a damaged journal record (decision 13). Spec v5: a damaged record blocks
+// The owner's procedure for a damaged journal record (decision 13; spec v3: in docs/troubleshooting.md). Spec v5: a damaged record blocks
 // only its own plan, so the procedure no longer resumes signing; it resolves the owner's view of
 // that plan. Kept from repair round 9 (H2): the owner checks the recorded hash on the explorer
 // before acting on it (it is not verified, and a signed transaction no node shows now may still be
@@ -14,15 +14,15 @@ import { body } from './helpers.mjs';
 import { confirm, prepare, world } from './world.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
-const README = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+const GUIDE = fs.readFileSync(path.join(ROOT, 'docs', 'troubleshooting.md'), 'utf8');
 const DAMAGED_ID = `tp-${'d'.repeat(32)}`;
 
-/** The paragraph that starts with the bold heading `title`, through the next bold heading. */
+/** The section under the heading `## title`, through the next heading of that level. */
 function section(title) {
-  const start = README.indexOf(`**${title}.**`);
-  assert.ok(start >= 0, `the README has "${title}"`);
-  const rest = README.slice(start + title.length + 5);
-  const end = rest.search(/\n\*\*[A-Z]/);
+  const start = GUIDE.indexOf(`\n## ${title}\n`);
+  assert.ok(start >= 0, `docs/troubleshooting.md has "${title}"`);
+  const rest = GUIDE.slice(start + title.length + 5);
+  const end = rest.search(/\n## /);
   return rest.slice(0, end < 0 ? undefined : end);
 }
 
@@ -86,7 +86,7 @@ test('H2 (kept): "Cancel it" ends the approved transfer only once the cancellati
   assert.match(unblock, /Cancel it\.\*\*[^]*once (that|the) (transaction|cancellation) is mined/i);
 });
 
-test('v5: the PLAN_CORRUPT answer and the journal warning point to the explorer check and the README section', async (t) => {
+test('v5: the PLAN_CORRUPT answer and the journal warning point to the explorer check and the troubleshooting section', async (t) => {
   const w = await world(t);
   const session = await w.open();
   const { plan } = (await prepare(session, { exchange: 'binance', amount: '1' })).answer;
@@ -97,7 +97,7 @@ test('v5: the PLAN_CORRUPT answer and the journal warning point to the explorer 
   assert.equal(corrupt.error, 'PLAN_CORRUPT', JSON.stringify(corrupt));
   for (const message of [sent.journalWarning.message, corrupt.message]) {
     assert.match(message, /check the recorded hash on the explorer before acting on it/i, message);
-    assert.match(message, /README\.md, section "A damaged journal record"/, message);
+    assert.match(message, /docs\/troubleshooting\.md, section "A damaged journal record"/, message);
   }
   assert.match(corrupt.message, /Other plans are not affected/);
 });

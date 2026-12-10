@@ -127,7 +127,7 @@ function ownerText() {
  * written by this version: every owner file appears complete), or one whose recorded start time is
  * not the start time of the process now running under that pid (the pid was reused) is stale. A
  * text without a start time (fundkit up to 670d068) whose pid is alive cannot be told apart from a
- * live owner, so it is respected (README, "A wallet lock that will not clear").
+ * live owner, so it is respected (docs/troubleshooting.md, section "A wallet lock that will not clear").
  */
 function ownerLive(text) {
   const match = OWNER.exec(text);

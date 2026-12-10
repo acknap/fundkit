@@ -3,14 +3,15 @@
 // signer started with the Doppler token, and the pending private cards.
 //
 // A secret step is one private card the agent opens: a Doppler Service Token, or one field of a
-// manual entry (API key, then API secret, per exchange). Each step is single use and expires; a
+// manual entry (API key, then API secret, then the API passphrase where the exchange has one, per
+// exchange). Each step is single use and expires; a
 // manual entry that is cancelled, expires or fails part-way keeps none of its fields for that
 // exchange. No value is ever returned, logged or put into an error message.
 
 import crypto from 'node:crypto';
 import { DopplerClient, dopplerApiBase } from './doppler.mjs';
 import { codedError } from '../errors.mjs';
-import { dopplerNames, exchangeLabel, exchangeList } from './exchanges.mjs';
+import { dopplerNames, EXCHANGE_CHOICES, exchangeLabel, exchangeList } from './exchanges.mjs';
 import { fieldLabel, manualFields } from './fields.mjs';
 import { CONTENT_REFUSALS } from './intake.mjs';
 import { runIntake } from './intake-client.mjs';
@@ -43,7 +44,7 @@ export class CredentialSession {
   /** @type {DopplerClient|null} */
   #doppler = null;
   #signer = null;
-  /** exchange -> {apiKey, secret, source} */
+  /** exchange -> {apiKey, secret, password?, source} (`password`: OKX, Bitget, KuCoin passphrase) */
   #keys = new Map();
   /** exchange -> Map(field -> value), a manual entry in progress */
   #partial = new Map();
@@ -105,6 +106,15 @@ export class CredentialSession {
     return this.#signer;
   }
 
+  /**
+   * The hot wallet's address as the running signer reports it (started again first when it
+   * stopped), or null: no Doppler session, or no signer. The intake gets it, public data only, to
+   * tell a value of exactly 64 hex digits (Gate's API secret) from the hot-wallet key.
+   */
+  async #hotWalletAddress() {
+    return (await this.ensureSigner())?.address ?? null;
+  }
+
   #adoptSigner(signer) {
     if (!signer) return;
     this.#signer = signer;
@@ -115,15 +125,17 @@ export class CredentialSession {
 
   /**
    * The API credentials for one exchange: the manual entry, else the Doppler session's (read once
-   * from Doppler and kept). Returns {apiKey, secret, source} or null; a Doppler read that fails
+   * from Doppler and kept). Returns {apiKey, secret, password?, source} or null; a Doppler read that fails
    * returns null and records the reason for `missingReason`.
    */
   async keysFor(exchange) {
     const known = this.#keys.get(exchange);
     if (known) return { ...known };
     if (!this.#doppler) return null;
+    const hotWallet = await this.#hotWalletAddress();
+    if (!this.#doppler) return null;
     try {
-      await this.#loadFromDoppler(this.#doppler, [exchange]);
+      await this.#loadFromDoppler(this.#doppler, [exchange], hotWallet);
     } catch (error) {
       this.#log(`Doppler read for ${exchange} failed (${error.code ?? 'error'})`);
       this.lastProblem = `${exchangeLabel(exchange)}: ${error.message}`;
@@ -149,7 +161,7 @@ export class CredentialSession {
   values() {
     const values = [];
     if (this.#doppler?.token()) values.push(this.#doppler.token());
-    for (const keys of this.#keys.values()) values.push(keys.apiKey, keys.secret);
+    for (const keys of this.#keys.values()) values.push(keys.apiKey, keys.secret, keys.password);
     for (const fields of this.#partial.values()) values.push(...fields.values());
     return values.filter((value) => typeof value === 'string' && value.length > 0);
   }
@@ -174,7 +186,9 @@ export class CredentialSession {
   /** fundkit_credentials: the operator chose a provider; open its first card. */
   async start({ provider, exchanges, resume }) {
     const list = exchangeList(exchanges);
-    if (!list) return { error: 'UNKNOWN_EXCHANGE', message: 'name the exchanges: binance and/or bybit' };
+    if (!list) {
+      return { error: 'UNKNOWN_EXCHANGE', message: `name the exchanges, each one of: ${EXCHANGE_CHOICES}` };
+    }
     const kept = boundedResume(resume);
     if (provider === 'doppler') {
       if (this.#doppler) return this.#ready({ provider, already: true, resume: kept });
@@ -200,7 +214,8 @@ export class CredentialSession {
   async submit({ stepId, file }) {
     const step = this.#peek(stepId);
     if (!step) return this.#lateFile(stepId, file);
-    const answer = await this.#intake(this.#intakeRequest(step, file));
+    const hotWallet = step.kind === 'manual' ? await this.#hotWalletAddress() : null;
+    const answer = await this.#intake(this.#intakeRequest(step, file, { hotWallet }));
     if (this.#peek(stepId) !== step) {
       // The card was used, cancelled or expired while its file was being read.
       return this.#retiredAnswer(stepId, answer);
@@ -232,13 +247,14 @@ export class CredentialSession {
     return this.#acceptField(step, answer.value);
   }
 
-  #intakeRequest(step, file, discard = false) {
+  #intakeRequest(step, file, { discard = false, hotWallet = null } = {}) {
     return {
       file,
       card: step.kind === 'doppler-token' ? 'token' : 'field',
       field: step.kind === 'doppler-token' ? null : step.field,
       notBefore: step.issuedAt,
       discard,
+      hotWallet,
     };
   }
 
@@ -276,13 +292,18 @@ export class CredentialSession {
   async #acceptToken(step, value) {
     if (this.#doppler) return this.#ready({ provider: 'doppler', already: true, resume: step.resume });
     let doppler;
+    let signer = null;
     try {
       doppler = new DopplerClient(value, { env: this.#env });
+      // The signer first: the exchange credentials are checked against the address it reports.
+      signer = this.#startSigner ? await this.#startSigner(value) : null;
       const wanted = step.exchanges.filter((exchange) => this.#keys.get(exchange)?.source !== 'manual');
-      if (wanted.length > 0) await this.#loadFromDoppler(doppler, wanted);
-      this.#adoptSigner(this.#startSigner ? await this.#startSigner(value) : null);
+      if (wanted.length > 0) await this.#loadFromDoppler(doppler, wanted, signer?.address ?? null);
+      this.#adoptSigner(signer);
     } catch (error) {
       doppler?.drop();
+      // A signer started for this connect is not kept when its exchange keys are refused.
+      await signer?.close?.();
       for (const [exchange, keys] of this.#keys) if (keys.source === 'doppler') this.#keys.delete(exchange);
       this.#log(`Doppler Service Token from a card refused (${error.code ?? 'error'})`);
       return this.#retryChoice(step, error.code ?? 'DOPPLER_ERROR', `${error.message}. Nothing was kept.`);
@@ -300,15 +321,17 @@ export class CredentialSession {
    * Read `exchanges`' API credentials from Doppler. The download and the wallet-secret checks run
    * in the intake process (intakeDoppler): this process receives only accepted values, or a
    * refusal code (DOPPLER_VALUE_REFUSED for a wallet secret or a value that cannot be a key), never
-   * a refused value. Used on connect and on every later read.
+   * a refused value. Used on connect and on every later read. `hotWallet`: the signer's address,
+   * or null (a value of exactly 64 hex digits is then refused).
    */
-  async #loadFromDoppler(doppler, exchanges) {
+  async #loadFromDoppler(doppler, exchanges, hotWallet) {
     const names = exchanges.flatMap(dopplerNames);
     const answer = await this.#dopplerIntake({
       kind: 'doppler',
       token: doppler.token(),
       api: dopplerApiBase(this.#env),
       names,
+      hotWallet,
     });
     if (!answer.ok) {
       throw codedError(
@@ -322,11 +345,12 @@ export class CredentialSession {
       throw codedError('DOPPLER_BAD_RESPONSE', 'the Doppler read returned an incomplete answer');
     }
     for (const exchange of exchanges) {
-      const [keyName, secretName] = dopplerNames(exchange);
+      const [keyName, secretName, passwordName] = dopplerNames(exchange);
       if (this.#keys.get(exchange)?.source === 'manual') continue;
       this.#keys.set(exchange, {
         apiKey: values[keyName],
         secret: values[secretName],
+        ...(passwordName ? { password: values[passwordName] } : {}),
         source: 'doppler',
       });
     }
@@ -364,6 +388,7 @@ export class CredentialSession {
       this.#keys.set(exchange, {
         apiKey: fields.get('apiKey'),
         secret: fields.get('secret'),
+        ...(fields.has('password') ? { password: fields.get('password') } : {}),
         source: 'manual',
       });
       this.#partial.delete(exchange);
@@ -494,7 +519,11 @@ export class CredentialSession {
           'this process never issued that step (it may have restarted); the file was not read or removed',
       };
     }
-    return this.#retiredAnswer(stepId, await this.#intake(this.#intakeRequest(retired.step, file, true)));
+    const hotWallet = retired.step.kind === 'manual' ? await this.#hotWalletAddress() : null;
+    return this.#retiredAnswer(
+      stepId,
+      await this.#intake(this.#intakeRequest(retired.step, file, { discard: true, hotWallet })),
+    );
   }
 
   /** The answer for a retired step, given what the intake did with the file. */

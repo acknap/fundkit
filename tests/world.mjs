@@ -160,6 +160,9 @@ export async function world(
     elicit = APPROVE,
     binance = {},
     bybit = {},
+    // Slice 2: clients of the other exchanges (for example a real ccxt client on a local transport,
+    // tests/wired.mjs), by exchange id.
+    exchangeClients = {},
     dropBroadcast = false,
     broadcastFault = dropBroadcast ? 'drop' : null,
     rpcProxy = false,
@@ -185,7 +188,7 @@ export async function world(
   });
   t.after(() => doppler.close());
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fundkit-state-'));
-  const clients = { binance: fakeBinanceClient(binance), bybit: fakeBybitClient(bybit) };
+  const clients = { binance: fakeBinanceClient(binance), bybit: fakeBybitClient(bybit), ...exchangeClients };
   const clock = { offsetMs: 0 };
   /** How many exchange clients each session built, per exchange. */
   const builds = {};

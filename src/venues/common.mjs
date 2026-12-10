@@ -158,20 +158,33 @@ function absent(row, field) {
 }
 
 /**
- * The deposit minimum from one healthy network row: published (an exact nonnegative decimal
- * string, "0" included), unknown when the row has no such field, a hold when the field is
- * anything but a decimal string sent as a JSON string (a JSON number included).
+ * The deposit minimum from one healthy network row (`key`, default `depositMin`): published (an
+ * exact nonnegative decimal string, "0" included), unknown when the row has no such field, a hold
+ * when the field is anything but a decimal string sent as a JSON string (a JSON number included).
+ * `blankUnknown`: an empty string also means "not published" (an exchange that documents the
+ * field as a string and sends "" when it has no value).
  */
-export function minimumFrom(row, field, { venue, network, tracked = false }) {
-  if (absent(row, 'depositMin')) return { known: false, value: null, field };
-  const problem = amountProblem(row.depositMin, wireType(row, 'depositMin'), tracked);
+export function minimumFrom(
+  row,
+  field,
+  { venue, network, tracked = false, key = 'depositMin', blankUnknown = false },
+) {
+  if (absent(row, key) || (blankUnknown && row[key] === '')) return { known: false, value: null, field };
+  const problem = amountProblem(row[key], wireType(row, key), tracked);
   if (problem) {
+    // The field names usually start with the exchange ("Gate deposit_address ..."): name it once.
+    const named = field.startsWith(`${venue} `) ? field : `${venue} ${field}`;
     throw hold(
       'DEPOSIT_MINIMUM_UNREADABLE',
-      `${venue} ${field} for USDT on ${network.label} is ${problem}; fundkit does not guess a minimum, so it holds`,
+      `${named} for USDT on ${network.label} is ${problem}; fundkit does not guess a minimum, so it holds`,
     );
   }
-  return { known: true, value: row.depositMin, field };
+  return { known: true, value: row[key], field };
+}
+
+/** The minimum of an exchange that publishes none for the network: shown as unknown. */
+export function unknownMinimum(field) {
+  return { known: false, value: null, field };
 }
 
 /**
@@ -192,16 +205,17 @@ export function thresholdFrom(row, key, field, { venue, network, code, tracked =
 }
 
 /**
- * A deposit record's credited amount: {amount} (a decimal string as sent), or {amount: null,
- * amountUnavailable} with the reason when it is missing or not a decimal string sent as a string.
+ * A deposit record's credited amount (`key`, default `amount`): {amount} (a decimal string as
+ * sent), or {amount: null, amountUnavailable} with the reason when it is missing or not a decimal
+ * string sent as a string.
  */
-export function creditedAmount(row, field, { venue, tracked = false }) {
-  if (absent(row, 'amount')) {
+export function creditedAmount(row, field, { venue, tracked = false, key = 'amount' }) {
+  if (absent(row, key)) {
     return { amount: null, amountUnavailable: `${venue} ${field} is missing from the deposit record` };
   }
-  const problem = amountProblem(row.amount, wireType(row, 'amount'), tracked);
+  const problem = amountProblem(row[key], wireType(row, key), tracked);
   if (problem) return { amount: null, amountUnavailable: `${venue} ${field} is ${problem}` };
-  return { amount: row.amount };
+  return { amount: row[key] };
 }
 
 /** A tag/memo value read from an exchange: null when empty, a hold when one is required. */
@@ -227,6 +241,70 @@ export function sameHash(a, b) {
 }
 
 /**
+ * An exchange's transaction-hash text without a documented or observed suffix that names the
+ * transfer's output (`suffix`, a RegExp anchored at the end: MEXC `:<digits>`, KuCoin `@<...>`);
+ * any other text is returned unchanged.
+ */
+export function withoutSuffix(value, suffix) {
+  return typeof value === 'string' && suffix ? value.replace(suffix, '') : value;
+}
+
+/** ccxt error classes that mean the API key may not make the call (ccxt base/errors.js names). */
+const KEY_ERRORS = ['AuthenticationError', 'PermissionDenied', 'AccountNotEnabled', 'AccountSuspended'];
+
+/**
+ * keyCheck by one cheap read the top-up needs: an exchange answer that the key may not make it
+ * (ccxt AuthenticationError and its subclasses) is KEY_CANNOT_READ. Such an answer can mean a wrong
+ * API key, secret or passphrase (`passphrase`: the exchange has one), this server's IP missing from
+ * the key's whitelist, or a missing permission, so the hold names all three, the permission in plain
+ * words (`needs`) (repair round 1, item 7); any other failure is left to the caller
+ * (EXCHANGE_ERROR). The exchange's own message is not repeated (it may quote the request).
+ */
+export async function probeKey(venue, needs, read, { passphrase = false } = {}) {
+  try {
+    await read();
+  } catch (error) {
+    if (KEY_ERRORS.includes(error?.name)) {
+      const credentials = passphrase ? 'API key, secret or passphrase' : 'API key or secret';
+      throw hold(
+        'KEY_CANNOT_READ',
+        `${venue} refused the API key for the deposit-side read (${error.name}). This can mean: the ${credentials} ` +
+          `is wrong; this server's IP address is not on the key's IP whitelist; or the key lacks ${needs}. ` +
+          `Check each of these on ${venue}`,
+      );
+    }
+    throw error;
+  }
+}
+
+/**
+ * No deposit address exists yet for this network on the account: a hold with the owner's one-time
+ * action. fundkit never creates one through an API create endpoint.
+ */
+export function addressMissing(venue, network, where = 'deposit page') {
+  return hold(
+    'DEPOSIT_ADDRESS_MISSING',
+    `${venue} has no USDT deposit address on ${network.label} for this account yet. Open the ${venue} ${where} ` +
+      `for USDT on ${network.label} once (that creates the address), then prepare the top-up again`,
+  );
+}
+
+/**
+ * The deposit status `{status, text, raw}` of a record by a documented table (`table`: value ->
+ * [status, text]); an undocumented value is `pending` with its raw value when `inProgress` says it
+ * is clearly in progress, otherwise `unknown` (slice 2, decision 7).
+ */
+export function statusFrom(table, key, raw, venue, { inProgress = () => false } = {}) {
+  const known = key !== undefined && Object.hasOwn(table, key) ? table[key] : null;
+  if (known) return { status: known[0], text: known[1], raw };
+  return {
+    status: inProgress(raw) ? 'pending' : 'unknown',
+    text: `undocumented ${venue} status ${JSON.stringify(raw ?? null)}`,
+    raw,
+  };
+}
+
+/**
  * A deposit-history search that did not complete (HISTORY_INCOMPLETE): it is neither a match nor
  * "no deposit", so topup_status treats the exchange as unread (never a valid negative).
  */
@@ -241,8 +319,9 @@ export function historyIncomplete(venue, why) {
  * Track one deposit-history search: `look(rows)` returns the row whose `key` (the transaction-hash
  * field) matches `txHash`, or undefined, and notes every row whose `key` is not a readable string
  * (its JSON type on the wire included). `unreadable()` names the first such row's problem, or null.
+ * `suffix`: a documented or observed suffix of the exchange's hash text, stripped before matching.
  */
-export function historySearch(txHash, key, { tracked = false } = {}) {
+export function historySearch(txHash, key, { tracked = false, suffix = null } = {}) {
   let unreadable = null;
   return {
     look(rows) {
@@ -253,7 +332,7 @@ export function historySearch(txHash, key, { tracked = false } = {}) {
           unreadable ??= `a deposit record's ${key} is ${problem}`;
           continue;
         }
-        if (found === undefined && sameHash(row[key], txHash)) found = row;
+        if (found === undefined && sameHash(withoutSuffix(row[key], suffix), txHash)) found = row;
       }
       return found;
     },

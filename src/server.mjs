@@ -12,7 +12,7 @@ import { registerTopupTools } from './tools/register.mjs';
 import { createTopupTools } from './tools/topup.mjs';
 import { ccxtClient, createVenue } from './venues/index.mjs';
 
-export const SERVER_INFO = Object.freeze({ name: 'fundkit', version: '0.0.1' });
+export const SERVER_INFO = Object.freeze({ name: 'fundkit', version: '0.0.2' });
 
 export const TOOL_NAMES = Object.freeze([
   'topup_prepare',
@@ -27,7 +27,7 @@ export const TOOL_NAMES = Object.freeze([
  * A new MCP server with every fundkit tool registered. Options (all injectable for tests):
  * - env: environment (FUNDKIT_* variables); default process.env
  * - startSigner: (dopplerToken) => Promise<signer>; default: the signer child process
- * - makeExchangeClient: (exchange, {apiKey, secret}) => ccxt-like client; default: ccxt. Called
+ * - makeExchangeClient: (exchange, {apiKey, secret, password?}) => ccxt-like client; default: ccxt. Called
  *   once per exchange per session (again only when that exchange's credentials change).
  * - now: () => milliseconds, for plan expiry; default Date.now
  * - write: where log lines go; default stderr
@@ -47,7 +47,10 @@ export function createFundkitServer(options = {}) {
   // One exchange client per exchange for the session, rebuilt only when its credentials change.
   const exchangeClients = new Map();
   const clientFor = async (exchange, keys) => {
-    const id = crypto.createHash('sha256').update(`${keys.apiKey}\0${keys.secret}`).digest('hex');
+    const id = crypto
+      .createHash('sha256')
+      .update(`${keys.apiKey}\0${keys.secret}\0${keys.password ?? ''}`)
+      .digest('hex');
     const known = exchangeClients.get(exchange);
     if (known?.id === id) return known.client;
     const client = await makeExchangeClient(exchange, keys);
