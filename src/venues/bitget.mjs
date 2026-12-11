@@ -106,7 +106,7 @@ export function createBitgetVenue(client, { mode = 'classic' } = {}) {
       const now = Date.now();
       await probeKey(
         VENUE,
-        'the read-only permission for the wallet (no withdrawal, no trading)',
+        'the wallet read permission (and "Transfer", or "UTA mgt." read & write in a unified account, for transfers between accounts)',
         () => records({ coin: COIN, startTime: now - 60 * 60_000, endTime: now, limit: 1 }),
         { passphrase: true },
       );

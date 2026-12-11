@@ -140,8 +140,10 @@ export function createGateVenue(client) {
 
     /** One read the top-up needs (deposit records); Gate's key permission for it is Wallet (read). */
     async keyCheck() {
-      await probeKey(VENUE, 'the "Wallet" read permission (read-only is enough)', () =>
-        client.privateWalletGetDeposits({ currency: COIN, limit: 1 }),
+      await probeKey(
+        VENUE,
+        'the "Wallet" read permission ("Wallet" read-write for transfers between accounts)',
+        () => client.privateWalletGetDeposits({ currency: COIN, limit: 1 }),
       );
     },
 

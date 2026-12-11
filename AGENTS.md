@@ -1,7 +1,8 @@
 # AGENTS.md
 
 fundkit: an MCP server (Node.js >= 22, ES modules) that tops up the owner's Binance, Bybit, OKX, Gate, Bitget,
-KuCoin, MEXC and WhiteBIT accounts with USDT from one EVM hot wallet. README.md is the short overview; behaviour,
+KuCoin, MEXC and WhiteBIT accounts with USDT from one EVM hot wallet, and moves USDT between each exchange's
+deposit and trading accounts (Phase B). README.md is the short overview; behaviour,
 tools and codes are in [docs/reference.md](docs/reference.md), secrets in [docs/secrets.md](docs/secrets.md), the
 owner's procedures in [docs/troubleshooting.md](docs/troubleshooting.md), and tests and dependencies in
 [docs/development.md](docs/development.md).
@@ -12,13 +13,21 @@ owner's procedures in [docs/troubleshooting.md](docs/troubleshooting.md), and te
 - Test: `npm test` (`node --test`; integration tests need `anvil` from Foundry 1.10.1 on `PATH` or `ANVIL_BIN`;
   they fail, never skip, without it)
 - Lint: `npx eslint .`; format: `npx prettier --check .` (Markdown is hand-wrapped, not formatted)
-- Run: `node bin/fundkit.mjs mcp` (MCP over stdio); `node bin/fundkit.mjs inspect <planId>` (read-only record report)
+- Run: `node bin/fundkit.mjs mcp` (MCP over stdio); `node bin/fundkit.mjs inspect <planId | transferId>` (read-only record report)
 
 ## Module boundaries
 
 - `bin/fundkit.mjs`: CLI entry; `inspect <planId>` prints `src/inspect.mjs`'s report; `mcp` starts the stdio server and, on stdin end-of-file, closes the server
   (stopping the signer) and exits.
-- `src/server.mjs`: creates the McpServer and registers the six tools; every dependency is injectable for tests.
+- `src/server.mjs`: creates the McpServer and registers the nine tools; every dependency is injectable for tests.
+- `src/transfers/`: Phase B. One adapter per exchange (`<exchange>.mjs`: mode detection, the deposit account's
+  available USDT, the trading account's transferable USDT, send, resolve) over the same signed ccxt client as the
+  venue, calling the exchange's raw endpoints (never ccxt `transfer()`), each with its doc sources in a header
+  comment; `run.mjs` the shared order (lock, mode, limit, amount, journal, one call) and the outcome answers;
+  `common.mjs` the amount and outcome rules; `record.mjs` transfer ids and record checks; `kucoin-ua.mjs` fundkit's
+  own signing of KuCoin `/api/ua/v2`; `http.mjs` puts the HTTP status on a failed call's error.
+- `src/tools/transfer.mjs`: `exchange_balances`, `exchange_transfer`, `exchange_transfer_status`, and the hooks
+  `topup_prepare` (`planThen`, for `thenToTrading`) and `topup_status` (`afterCredit`, the automatic transfer) call.
 - `src/networks.mjs`: the network table (bsc, arbitrum) and RPC defaults. `src/amount.mjs`: exact decimals.
   `src/address.mjs`: recipient checks.
 - `src/credentials/`: Doppler client, private-card steps, the in-memory credential session, the three
@@ -35,7 +44,9 @@ owner's procedures in [docs/troubleshooting.md](docs/troubleshooting.md), and te
   session first opens the Doppler Service Token card. Keys and the Doppler session live only as long as the MCP
   process.
 - `src/venues/`: one module per exchange (deposit-side reads over an injected ccxt-like client; the slice-2
-  modules call the exchange's raw endpoints, each with its doc sources in a header comment); `choose.mjs` picks the
+  modules call the exchange's raw endpoints, each with its doc sources in a header comment; the server's Bitget and
+  KuCoin venues read the account mode first and use the unified-account endpoints in a UTA, `createVenue(..., {
+  detectMode: true })`); `choose.mjs` picks the
   network; `wire.mjs` records the JSON type each response field had on the wire (installed by `ccxtClient`).
 - `src/chain.mjs`: viem public client per network (reads, including the native-coin balance, one broadcast,
   receipts), no retries; `gasLimitFor` and `maxNetworkFee` are the fee strategy (estimate × 1.2, × maxFeePerGas or
@@ -103,6 +114,16 @@ owner's procedures in [docs/troubleshooting.md](docs/troubleshooting.md), and te
   ccxt client on a local transport (`tests/wired.mjs`).
 - An API passphrase is a secret like the key and the secret: never in a result, log, error or message
   (`tests/leak-passphrase.test.mjs`).
+- Transfers (Phase B): every transfer is journaled in `transfers/` (`Journal#saveTransfer`, the same atomic,
+  fsynced write) before its one exchange call, under the exchange's transfer lock, and is never sent again;
+  `exchange_transfer_status` only reads. Transfer and plan records never appear in each other's `journalWarning`.
+  The amount never exceeds the figure read just before the call (`TRANSFER_EXCEEDS_AVAILABLE`); amounts only from
+  decimal JSON strings, except KuCoin's futures `maxWithdrawAmount`, read exactly from its JSON-number text on the
+  wire (`exactWireDecimal`, `wireNumberText`). An unreadable or unlisted account mode is `ACCOUNT_MODE_UNKNOWN`.
+  Outcomes: `done` only on documented evidence, `pending` only on a documented pending status, `refused` only on a
+  documented refusal code (and only then "nothing was moved"); anything else is `unknown` and never says that
+  nothing moved. A plan with `thenToTrading` gets at most one transfer, `tr-` + the plan id's hex, created under the
+  plan lock on the final credit only. Every new tool or path is added to `tests/leak.test.mjs`.
 - Pin dependencies exactly.
 - README.md stays at most 150 lines; reference material goes to `docs/`. Code points to a documentation section as
   `docs/<file>.md, section "<heading>"`; `tests/docs-links.test.mjs` checks those pointers and every relative link

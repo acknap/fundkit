@@ -155,7 +155,7 @@ export function createKucoinVenue(client, { mode = 'classic' } = {}) {
     async keyCheck() {
       await probeKey(
         VENUE,
-        'the "General" permission (read only; no withdrawal)',
+        'the "General" permission (and "Universal/Flex Transfer" and "Futures" for transfers between accounts)',
         () => depositsPage({ currency: COIN, currentPage: 1, pageSize: 10 }),
         { passphrase: true },
       );

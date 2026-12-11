@@ -113,8 +113,10 @@ export function createMexcVenue(client) {
     label: VENUE,
 
     async keyCheck() {
-      await probeKey(VENUE, 'the SPOT_WITHDRAW_READ permission (a read permission; no withdrawal)', () =>
-        client.spotPrivateGetCapitalDepositHisrec({ coin: COIN, limit: 1 }),
+      await probeKey(
+        VENUE,
+        'the SPOT_WITHDRAW_READ permission (a read permission; SPOT_TRANSFER_WRITE/READ for transfers between accounts)',
+        () => client.spotPrivateGetCapitalDepositHisrec({ coin: COIN, limit: 1 }),
       );
     },
 

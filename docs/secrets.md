@@ -7,18 +7,20 @@ One Doppler config holds:
 
 | Name | What | Read by |
 | --- | --- | --- |
-| `BINANCE_APIKEY`, `BINANCE_SECRET` | Binance API key with reading enabled (deposit address, deposit history) | the intake process, which hands accepted values to the MCP process |
-| `BYBIT_APIKEY`, `BYBIT_SECRET` | Bybit **main-account** API key (Bybit gives deposit addresses only to main-account keys) | the intake process, which hands accepted values to the MCP process |
-| `OKX_APIKEY`, `OKX_SECRET`, `OKX_PASSWORD` | OKX API key with the **Read** permission, and its API passphrase | the intake process, which hands accepted values to the MCP process |
-| `GATE_APIKEY`, `GATE_SECRET` | Gate API v4 key with **Wallet** read permission (its secret is 64 hex characters) | the intake process, which hands accepted values to the MCP process |
-| `BITGET_APIKEY`, `BITGET_SECRET`, `BITGET_PASSWORD` | Bitget (Classic account) API key with read-only permission, and its API passphrase | the intake process, which hands accepted values to the MCP process |
-| `KUCOIN_APIKEY`, `KUCOIN_SECRET`, `KUCOIN_PASSWORD` | KuCoin (Classic account) API key with the **General** permission, and its API passphrase | the intake process, which hands accepted values to the MCP process |
-| `MEXC_APIKEY`, `MEXC_SECRET` | MEXC API key with **SPOT_WITHDRAW_READ** (MEXC requires this read permission for the deposit address and deposit history reads; it does not allow withdrawals) | the intake process, which hands accepted values to the MCP process |
-| `WHITEBIT_APIKEY`, `WHITEBIT_SECRET` | WhiteBIT API key with `/api/v4/main-account/address` and `/api/v4/main-account/history` enabled | the intake process, which hands accepted values to the MCP process |
+| `BINANCE_APIKEY`, `BINANCE_SECRET` | Binance API key with reading enabled (deposit address, deposit history) and **Permits Universal Transfer** | the intake process, which hands accepted values to the MCP process |
+| `BYBIT_APIKEY`, `BYBIT_SECRET` | Bybit **main-account** API key (Bybit gives deposit addresses only to main-account keys) with **AccountTransfer** | the intake process, which hands accepted values to the MCP process |
+| `OKX_APIKEY`, `OKX_SECRET`, `OKX_PASSWORD` | OKX API key with the **Read** and **Trade** permissions, and its API passphrase | the intake process, which hands accepted values to the MCP process |
+| `GATE_APIKEY`, `GATE_SECRET` | Gate API v4 key with **Wallet** read-write permission (its secret is 64 hex characters) | the intake process, which hands accepted values to the MCP process |
+| `BITGET_APIKEY`, `BITGET_SECRET`, `BITGET_PASSWORD` | Bitget API key with the wallet read permission and **Transfer** (Classic account), or **UTA mgt.** read & write (unified account), and its API passphrase | the intake process, which hands accepted values to the MCP process |
+| `KUCOIN_APIKEY`, `KUCOIN_SECRET`, `KUCOIN_PASSWORD` | KuCoin API key with the **General**, **Universal/Flex Transfer** and **Futures** permissions, and its API passphrase | the intake process, which hands accepted values to the MCP process |
+| `MEXC_APIKEY`, `MEXC_SECRET` | MEXC API key with **SPOT_WITHDRAW_READ** (MEXC requires this read permission for the deposit address and deposit history reads; it does not allow withdrawals) and **SPOT_TRANSFER_WRITE**/**SPOT_TRANSFER_READ** | the intake process, which hands accepted values to the MCP process |
+| `WHITEBIT_APIKEY`, `WHITEBIT_SECRET` | WhiteBIT API key with `/api/v4/main-account/address` and `/api/v4/main-account/history` enabled, and **Balance transfer** | the intake process, which hands accepted values to the MCP process |
 | `WALLET_PRIVATE_KEY` | the hot wallet's EVM private key (64 hex characters, with or without `0x`) | only the signer process |
 | `WALLET_EVM_ADDRESS` | optional: the hot wallet's `0x` address. When the config holds the name (even with an empty or whitespace-only value, or one that is not a string), the signer checks it against the address derived from `WALLET_PRIVATE_KEY` (letter case ignored) and signs nothing while they differ (`WALLET_ADDRESS_MISMATCH`) | only the signer process |
 
-The exchange keys need read access only and are IP-bound to the server. The API passphrase of OKX, Bitget and
+The exchange keys need the reads of a top-up and the transfer permission of [Transfer
+permissions](#transfer-permissions) (Phase B moves USDT between each exchange's own accounts); no withdrawal
+permission is needed, and they are IP-bound to the server. The API passphrase of OKX, Bitget and
 KuCoin (`<EXCHANGE>_PASSWORD`, ccxt's `password`) is handled exactly like the key and the secret: from the same
 Doppler config, or one more private card in a manual entry; kept in memory for the session only, checked by the
 same format check, redacted from every log line and error, and never part of a result or message. When
@@ -68,3 +70,21 @@ result, a log line or an error. A file whose content is not the card's kind of v
 card, anything that is not an API key, secret or passphrase on a manual card, an empty file) is **left in
 place**, unchanged, and the reply says so: fundkit never deletes a file it was pointed to by mistake. If such a
 file was delivered for the card, delete it without opening it.
+
+## Transfer permissions
+
+`exchange_transfer` and the automatic transfer after a top-up (Phase B) move USDT between an exchange's deposit and
+trading accounts, so each key needs that exchange's transfer permission. When the exchange answers its documented
+missing-permission code, the transfer is `refused` with `TRANSFER_PERMISSION_MISSING` and `permission` naming it;
+nothing is moved.
+
+| Exchange | Permission |
+| --- | --- |
+| Binance | Permits Universal Transfer |
+| Bybit | AccountTransfer (Wallet) |
+| OKX | Trade |
+| Gate | Wallet read-write |
+| Bitget | Transfer (Classic account), or UTA mgt. read & write (unified account) |
+| KuCoin | Universal/Flex Transfer, and Futures (the futures balance) |
+| MEXC | SPOT_TRANSFER_WRITE and SPOT_TRANSFER_READ |
+| WhiteBIT | Balance transfer |

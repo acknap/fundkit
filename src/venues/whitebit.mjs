@@ -92,7 +92,7 @@ export function createWhitebitVenue(client) {
     async keyCheck() {
       await probeKey(
         VENUE,
-        'access to /api/v4/main-account/address and /api/v4/main-account/history (read only; no withdrawal)',
+        'access to /api/v4/main-account/address and /api/v4/main-account/history (and "Balance transfer" for transfers between accounts)',
         () =>
           client.v4PrivatePostMainAccountHistory({ transactionMethod: 1, ticker: COIN, limit: 1, offset: 0 }),
       );
