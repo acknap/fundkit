@@ -22,7 +22,14 @@
 import { hold } from '../errors.mjs';
 import { COIN, rowsOf, typeProblem } from '../venues/common.mjs';
 import { tracksWireTypes } from '../venues/wire.mjs';
-import { codeOf, DEFAULT_PRECISION, decimalField, errorBody, failedOutcome } from './common.mjs';
+import {
+  codeOf,
+  DEFAULT_PRECISION,
+  decimalField,
+  errorBody,
+  failedOutcome,
+  modeReadFailure,
+} from './common.mjs';
 
 const LABEL = 'OKX';
 const REFUSALS = {
@@ -112,7 +119,7 @@ export function createOkxTransfers(client) {
       } catch (error) {
         throw hold(
           'ACCOUNT_MODE_UNKNOWN',
-          `fundkit cannot read the OKX account mode (${error?.code === 'BAD_RESPONSE' ? error.message : (errorBody(error)?.msg ?? error?.name ?? 'error')}). Nothing was moved.`,
+          `fundkit cannot read the OKX account mode (${modeReadFailure(error)}). Nothing was moved.`,
         );
       }
       const row = rows.length === 1 ? rows[0] : null;

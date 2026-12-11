@@ -116,6 +116,21 @@ export function codeOf(body, key) {
 }
 
 /**
+ * What a failed account-mode read answered, for its ACCOUNT_MODE_UNKNOWN hold: the exchange's own error code
+ * next to its text ("code 40014: Incorrect permissions"), so that a live answer can be diagnosed. `codeKey` and
+ * `textKey` name the body's fields (Bybit retCode/retMsg, Gate label/message). A BAD_RESPONSE hold gives its
+ * own message; a call without an error body gives the error's name.
+ */
+export function modeReadFailure(error, { codeKey = 'code', textKey = 'msg' } = {}) {
+  if (error?.code === 'BAD_RESPONSE') return error.message;
+  const body = errorBody(error);
+  const code = codeOf(body, codeKey);
+  const text = typeof body?.[textKey] === 'string' ? body[textKey] : null;
+  if (code === null && text === null) return error?.name ?? 'error';
+  return `${code === null ? 'no code' : `code ${code}`}: ${text ?? '(no text)'}`;
+}
+
+/**
  * The outcome of a failed exchange call by the exchange's documented codes (decision 6): `codes` maps
  * a code to {state: 'refused' | 'pending', text, permission?}. A documented permission refusal is
  * `refused` with TRANSFER_PERMISSION_MISSING; another documented refusal is `refused`; a documented

@@ -30,6 +30,7 @@ import {
   decimalField,
   errorBody,
   failedOutcome,
+  modeReadFailure,
   ownRow,
   rivalsOf,
 } from './common.mjs';
@@ -159,7 +160,7 @@ export function createGateTransfers(client) {
       } catch (error) {
         throw hold(
           'ACCOUNT_MODE_UNKNOWN',
-          `fundkit cannot read the Gate account mode (${errorBody(error)?.label ?? error?.name ?? 'error'}). Nothing was moved.`,
+          `fundkit cannot read the Gate account mode (${modeReadFailure(error, { codeKey: 'label', textKey: 'message' })}). Nothing was moved.`,
         );
       }
       const problem = typeProblem(answer, 'mode', 'string', { tracked });

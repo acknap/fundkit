@@ -23,7 +23,14 @@
 import { hold } from '../errors.mjs';
 import { COIN, integerOf, requireType, rowsOf, typeProblem } from '../venues/common.mjs';
 import { tracksWireTypes } from '../venues/wire.mjs';
-import { codeOf, DEFAULT_PRECISION, decimalField, errorBody, failedOutcome } from './common.mjs';
+import {
+  codeOf,
+  DEFAULT_PRECISION,
+  decimalField,
+  errorBody,
+  failedOutcome,
+  modeReadFailure,
+} from './common.mjs';
 
 const LABEL = 'Bybit';
 const REFUSALS = {
@@ -106,7 +113,7 @@ export function createBybitTransfers(client) {
       } catch (error) {
         throw hold(
           'ACCOUNT_MODE_UNKNOWN',
-          `fundkit cannot read the Bybit account mode (${error?.code === 'BAD_RESPONSE' ? error.message : (errorBody(error)?.retMsg ?? error?.name ?? 'error')}), so it moves nothing. Nothing was moved.`,
+          `fundkit cannot read the Bybit account mode (${modeReadFailure(error, { codeKey: 'retCode', textKey: 'retMsg' })}), so it moves nothing. Nothing was moved.`,
         );
       }
       const problem = typeProblem(result, 'unifiedMarginStatus', 'integer', { tracked });

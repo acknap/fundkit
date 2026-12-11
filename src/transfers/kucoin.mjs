@@ -34,6 +34,7 @@ import {
   errorBody,
   exactWireDecimal,
   failedOutcome,
+  modeReadFailure,
   ownRow,
   rivalsOf,
 } from './common.mjs';
@@ -54,7 +55,7 @@ export async function kucoinMode(client) {
   } catch (error) {
     throw hold(
       'ACCOUNT_MODE_UNKNOWN',
-      `fundkit cannot read the KuCoin account mode (${errorBody(error)?.msg ?? error?.name ?? 'error'}). Nothing was moved.`,
+      `fundkit cannot read the KuCoin account mode (${modeReadFailure(error)}). Nothing was moved.`,
       { readError: error },
     );
   }

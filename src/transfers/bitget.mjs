@@ -6,7 +6,9 @@
 // - https://www.bitget.com/docs/catalog/account/account-settings: GET /api/v3/account/settings `accountMode`
 //   "unified", "hybrid", "upgrading", "switching" (UTA mgt. (read)).
 // - https://www.bitget.com/docs/uta/error-code/restapi: 25245 "The account is not the unified account mode" (a
-//   Classic account), 25202 "Insufficient balance", 25011, 43117 "Exceeded Max. transferable quantity",
+//   Classic account; neither this page nor the Classic one lists a code for the msg "You are in Classic
+//   Account mode, and the Unified Account API is not supported at this time", which a real Classic account
+//   sent in the owner's live check, so that msg is recognised verbatim), 25202 "Insufficient balance", 25011, 43117 "Exceeded Max. transferable quantity",
 //   25620 "permission denied", 49311 "The current account has no permission to call this API", 25212
 //   "Duplicate clientOid".
 // - https://www.bitget.com/docs/catalog/account/deposit-withdrawal: POST /api/v3/account/transfer {fromType,
@@ -26,7 +28,14 @@
 import { hold } from '../errors.mjs';
 import { COIN, rowsOf, typeProblem } from '../venues/common.mjs';
 import { tracksWireTypes } from '../venues/wire.mjs';
-import { codeOf, DEFAULT_PRECISION, decimalField, errorBody, failedOutcome } from './common.mjs';
+import {
+  codeOf,
+  DEFAULT_PRECISION,
+  decimalField,
+  errorBody,
+  failedOutcome,
+  modeReadFailure,
+} from './common.mjs';
 
 const LABEL = 'Bitget';
 const CLASSIC_PERMISSION = 'Transfer';
@@ -51,6 +60,20 @@ const UTA_CODES = Object.freeze({
   25011: refused('Transfer failed, account is in forced liquidation status'),
   43117: refused('Exceeded Max. transferable quantity'),
 });
+/**
+ * The answer a Classic account gives GET /api/v3/account/settings: the documented 25245, or the msg a real
+ * Classic account sent in the owner's live check (repair round 2, F1). Bitget's error-code pages list no code
+ * for that msg, so it counts only verbatim, with a code other than the success code "00000".
+ */
+const CLASSIC_MSG =
+  'You are in Classic Account mode, and the Unified Account API is not supported at this time';
+
+function isClassicAnswer(body) {
+  const code = codeOf(body, 'code');
+  if (code === '25245') return true;
+  return code !== null && code !== '00000' && body.msg === CLASSIC_MSG;
+}
+
 const STATUS = Object.freeze({
   Successful: { state: 'done', text: 'Successful' },
   Processing: { state: 'pending', text: 'Processing' },
@@ -131,7 +154,7 @@ export function createBitgetTransfers(client) {
       try {
         data = dataOf(await client.privateUtaGetV3AccountSettings(), 'account settings');
       } catch (error) {
-        if (codeOf(errorBody(error), 'code') === '25245') {
+        if (isClassicAnswer(errorBody(error))) {
           return {
             mode: 'classic',
             modeText: 'Classic',
@@ -142,7 +165,7 @@ export function createBitgetTransfers(client) {
         }
         throw hold(
           'ACCOUNT_MODE_UNKNOWN',
-          `fundkit cannot read the Bitget account mode (${error?.code === 'BAD_RESPONSE' ? error.message : (errorBody(error)?.msg ?? error?.name ?? 'error')}). Nothing was moved.`,
+          `fundkit cannot read the Bitget account mode (${modeReadFailure(error)}). Nothing was moved.`,
           { readError: error },
         );
       }
