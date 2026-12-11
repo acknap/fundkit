@@ -146,12 +146,15 @@ export function transferAnswer(record, adapter) {
 
 /**
  * What the other intact transfer records of this exchange hold: their exchange ids and the ids of the
- * history rows their outcome rests on (`claimed`: never a candidate twice), and those that are done (`done`:
- * an adapter whose done may rest on no stored row id keeps that transfer's row from other transfers).
+ * history rows their outcome rests on (`claimed`: never a candidate twice); those that are done (`done`:
+ * an adapter whose done may rest on no stored row id keeps that transfer's row from other transfers); and
+ * those not resolved yet (`open`: journaled, unknown or pending, so possibly moved: they may own a history row
+ * that carries no transfer's id).
  */
 function otherTransfers(journal, record) {
   const claimed = new Set();
   const done = [];
+  const open = [];
   for (const entry of journal.listTransfers()) {
     if (entry.id === record.transferId) continue;
     const info = inspectTransfer(entry);
@@ -160,8 +163,9 @@ function otherTransfers(journal, record) {
       if (typeof id === 'string' && id !== '') claimed.add(id);
     }
     if (info.record.state === 'done') done.push(info.record);
+    if (['journaled', 'unknown', 'pending'].includes(info.record.state)) open.push(info.record);
   }
-  return { claimed, done };
+  return { claimed, done, open };
 }
 
 /** The adapter's answer for a sent (or possibly sent) transfer; never throws: a failure is unknown. */
@@ -311,9 +315,11 @@ export async function executeTransfer({
       origin,
       state: 'journaled',
     };
+    // The other transfers, read before this one is journaled (a failed read: nothing is sent).
+    const others = otherTransfers(journal, record);
     journal.saveTransfer(record);
     journaled = record;
-    const outcome = await safely(adapter.label, () => adapter.send(record, context), scrub);
+    const outcome = await safely(adapter.label, () => adapter.send(record, context, others), scrub);
     const sent = {
       ...record,
       state: outcome.state,

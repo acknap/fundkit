@@ -33,7 +33,8 @@ import {
   errorBody,
   exactWireDecimal,
   failedOutcome,
-  oneCandidate,
+  ownRow,
+  rivalsOf,
 } from './common.mjs';
 
 const LABEL = 'MEXC';
@@ -74,7 +75,12 @@ export function createMexcTransfers(client) {
     return rowOutcome(row);
   }
 
-  async function matchHistory(record, claimed) {
+  /**
+   * A transfer without a tranId: the history row of its accounts and amount after its journaled time (decision
+   * 6); a row another transfer holds (`claimed`) is no candidate, and an open transfer without a tranId may own
+   * one.
+   */
+  async function matchHistory(record, { claimed = new Set(), open = [] } = {}) {
     const since = Date.parse(record.createdAt);
     let answer = await client.spotPrivateGetCapitalTransfer({
       fromAccountType: record.from,
@@ -96,7 +102,13 @@ export function createMexcTransfers(client) {
         DECIMAL.test(row.amount) &&
         compareDecimal(row.amount, record.amount) === 0,
     );
-    const { row, reason } = oneCandidate(matches, (entry) => entry.tranId, claimed);
+    const { row, reason } = ownRow(matches, {
+      idOf: (entry) => entry.tranId,
+      timeOf: (entry) => integerOf(entry.timestamp),
+      record,
+      claimed,
+      rivals: rivalsOf(record, open, (other) => Boolean(other.outcome?.exchangeId)),
+    });
     if (row) return rowOutcome(row);
     return { state: 'unknown', exchangeText: `the MEXC transfer history shows ${reason}` };
   }
@@ -177,9 +189,9 @@ export function createMexcTransfers(client) {
       }
     },
 
-    resolve(record, { claimed }) {
+    resolve(record, others) {
       const tranId = record.outcome?.exchangeId;
-      return tranId ? byTranId(tranId) : matchHistory(record, claimed);
+      return tranId ? byTranId(tranId) : matchHistory(record, others);
     },
   };
 }

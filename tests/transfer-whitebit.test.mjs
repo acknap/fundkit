@@ -148,3 +148,53 @@ test('a lost response is matched in the history; two identical records stay unkn
   assert.equal((await rig.status(unknown.transferId)).status, 'done');
   assert.equal(rig.sent('POST', '/api/v4/main-account/transfer').length, 1);
 });
+
+// Repair round 1 (decision 6): a history row is a transfer's evidence only when it cannot belong to another
+// journaled transfer of that direction and amount that may have moved and is not resolved yet.
+const row = (id, seconds) => ({
+  id,
+  currency: 'USDT',
+  amount: '2',
+  from_balance: 'main',
+  to_balance: 'collateral',
+  created_at: Math.floor(seconds),
+});
+const acceptedUnlisted = { status: 201, text: '[]' };
+
+test('reverse order: a lost transfer, then an identical one accepted (201) but not listed, then one history row: the lost one is not done, never both', async () => {
+  const { table, history } = routes();
+  const rig = await transferRig('whitebit', table);
+  rig.routes['POST /api/v4/main-account/transfer'] = lost;
+  const first = await rig.transfer('to_trading', '2');
+  rig.routes['POST /api/v4/main-account/transfer'] = acceptedUnlisted;
+  const second = await rig.transfer('to_trading', '2');
+  assert.equal(second.status, 'pending', JSON.stringify(second));
+  history.unshift(row('late', Date.now() / 1000));
+  const status = await rig.status(first.transferId);
+  assert.equal(status.status, 'unknown', JSON.stringify(status));
+  assert.doesNotMatch(status.message, /[Nn]othing (was )?moved/);
+  assert.match(status.message, /may own/);
+  const later = await rig.status(second.transferId);
+  assert.notEqual(later.status, 'done', JSON.stringify(later));
+  assert.equal(rig.sent('POST', '/api/v4/main-account/transfer').length, 2);
+});
+
+test('two moves, the later one accepted (201) before the rows appear: both are done, on distinct rows', async () => {
+  const { table, history } = routes();
+  const rig = await transferRig('whitebit', table);
+  rig.routes['POST /api/v4/main-account/transfer'] = () => {
+    history.unshift(row('early', Date.now() / 1000 - 300));
+    throw new TypeError('fetch failed: socket hang up');
+  };
+  const first = await rig.transfer('to_trading', '2', { now: () => Date.now() - 600_000 });
+  rig.routes['POST /api/v4/main-account/transfer'] = acceptedUnlisted;
+  const second = await rig.transfer('to_trading', '2');
+  assert.equal(second.status, 'pending', JSON.stringify(second));
+  history.unshift(row('late', Date.now() / 1000));
+  const status = await rig.status(first.transferId);
+  assert.equal(status.status, 'done', JSON.stringify(status));
+  assert.equal(status.exchangeId, 'early');
+  const later = await rig.status(second.transferId);
+  assert.equal(later.status, 'done', JSON.stringify(later));
+  assert.equal(later.exchangeId, 'late');
+});

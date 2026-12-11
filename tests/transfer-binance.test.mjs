@@ -271,3 +271,67 @@ test('an unlisted or unreadable mode is ACCOUNT_MODE_UNKNOWN and nothing is sent
     assert.equal(rig.sent('POST', '/sapi/v1/asset/transfer').length, 0);
   }
 });
+
+// Repair round 1 (decision 6): a history row is a transfer's evidence only when it cannot belong to another
+// journaled transfer. A row carrying another transfer's tranId is that transfer's; a transfer without a tranId
+// of that direction and amount that may have moved and is not resolved yet may own any matching row.
+const moved = (history, tranId, ms) =>
+  history.push({
+    asset: 'USDT',
+    amount: '2',
+    type: 'MAIN_UMFUTURE',
+    status: 'CONFIRMED',
+    tranId,
+    timestamp: ms,
+  });
+
+test('reverse order: a lost transfer, then an identical one accepted (tranId) but not listed, then its row: the lost one is not done', async () => {
+  const { table, history } = routes();
+  const rig = await transferRig('binance', table);
+  rig.routes['POST /sapi/v1/asset/transfer'] = lost;
+  const first = await rig.transfer('to_trading', '2');
+  rig.routes['POST /sapi/v1/asset/transfer'] = () => ({ tranId: 555 });
+  const second = await rig.transfer('to_trading', '2');
+  assert.equal(second.status, 'unknown', JSON.stringify(second));
+  moved(history, 555, Date.now());
+  const status = await rig.status(first.transferId);
+  assert.equal(status.status, 'unknown', JSON.stringify(status));
+  assert.doesNotMatch(status.message, /[Nn]othing (was )?moved/);
+  assert.equal((await rig.status(second.transferId)).status, 'done');
+  assert.equal((await rig.status(first.transferId)).status, 'unknown');
+});
+
+test('reverse order, both answers lost, one row: neither is done (the row may be either one)', async () => {
+  const { table, history } = routes();
+  const rig = await transferRig('binance', table);
+  rig.routes['POST /sapi/v1/asset/transfer'] = lost;
+  const first = await rig.transfer('to_trading', '2');
+  const second = await rig.transfer('to_trading', '2');
+  moved(history, 556, Date.now());
+  const status = await rig.status(first.transferId);
+  assert.equal(status.status, 'unknown', JSON.stringify(status));
+  assert.match(status.message, /may own/);
+  assert.equal((await rig.status(second.transferId)).status, 'unknown');
+});
+
+test('two moves, two transfers: both are done, on distinct rows (the later one accepted, or its answer lost too)', async () => {
+  for (const laterLost of [false, true]) {
+    const { table, history } = routes();
+    const rig = await transferRig('binance', table);
+    rig.routes['POST /sapi/v1/asset/transfer'] = () => {
+      moved(history, 700, Date.now() - 300_000);
+      throw new TypeError('fetch failed: socket hang up');
+    };
+    const first = await rig.transfer('to_trading', '2', { now: () => Date.now() - 600_000 });
+    rig.routes['POST /sapi/v1/asset/transfer'] = laterLost ? lost : () => ({ tranId: 701 });
+    const second = await rig.transfer('to_trading', '2');
+    assert.equal(second.status, 'unknown', JSON.stringify(second));
+    moved(history, 701, Date.now());
+    const status = await rig.status(first.transferId);
+    assert.equal(status.status, 'done', `${laterLost}: ${JSON.stringify(status)}`);
+    assert.equal(status.exchangeId, '700');
+    const later = await rig.status(second.transferId);
+    assert.equal(later.status, 'done', `${laterLost}: ${JSON.stringify(later)}`);
+    assert.equal(later.exchangeId, '701');
+  }
+});

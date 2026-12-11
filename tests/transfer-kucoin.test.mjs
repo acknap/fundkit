@@ -228,57 +228,116 @@ test('a lost response is matched in the ledger (direction, amount, after the jou
   assert.equal(uaLedger.length, 0);
 });
 
-// Repair round 1: a ledger row that is already the evidence of another journaled transfer's done is never a
-// candidate for a different transfer (decision 6).
-const lostAfter = (handler) => (request) => {
-  handler(request);
-  throw new TypeError('fetch failed: socket hang up');
-};
+// Repair round 1 (decision 6): a ledger row is a transfer's evidence only when it cannot belong to another
+// journaled transfer: one already done on it, or one of the same direction and amount that may have moved and
+// is not resolved yet. Two transfers are never both done on one row.
+const MODES = [
+  [{}, 'POST /api/v3/accounts/universal-transfer'],
+  [UNIFIED, 'POST /api/ua/v2/account/transfer'],
+];
 
-test('a lost transfer never resolves done on the ledger row of a later identical transfer (Classic and UTA)', async () => {
-  for (const [extra, post] of [
-    [{}, 'POST /api/v3/accounts/universal-transfer'],
-    [UNIFIED, 'POST /api/ua/v2/account/transfer'],
-  ]) {
-    const { table } = routes(extra);
-    const rig = await transferRig('kucoin', table);
+/** A ledger row of `amount` out of the deposit account at `ms`, in the ledger of the mode. */
+function ledgerRow(extra, { ledger, uaLedger }, amount, ms) {
+  if (extra === UNIFIED) {
+    const row = {
+      id: `u${uaLedger.length}`,
+      currency: 'USDT',
+      amount,
+      fee: '0',
+      accountType: 'FUNDING',
+      businessType: 'Transfer',
+      direction: 'OUT',
+      ts: ms * 1_000_000,
+      remark: '',
+    };
+    uaLedger.push(row);
+    return row;
+  }
+  const row = {
+    id: `l${ledger.length}`,
+    currency: 'USDT',
+    amount,
+    fee: '0',
+    accountType: 'MAIN',
+    bizType: 'Transfer',
+    direction: 'out',
+    createdAt: ms,
+    context: '',
+  };
+  ledger.push(row);
+  return row;
+}
+
+/** KuCoin accepts the transfer (an orderId) but its ledger does not list it yet. */
+const acceptedUnlisted = (request) =>
+  ok({ orderId: `late-${request.body.clientOid}`, clientOid: request.body.clientOid });
+
+const historyIdOf = (rig, transferId) => rig.journal.readTransfer(transferId).record.outcome?.historyId;
+
+test('one move, two transfers: a lost transfer is never done on the ledger row of a later identical one, and the two are never both done (Classic and UTA)', async () => {
+  for (const [extra, post] of MODES) {
+    const fake = routes(extra);
+    const rig = await transferRig('kucoin', fake.table);
     rig.routes[post] = lost;
     const first = await rig.transfer('to_trading', '2');
     assert.equal(first.status, 'unknown', JSON.stringify(first));
-    rig.routes[post] = table[post];
+    rig.routes[post] = fake.table[post];
+    // The later transfer moves and its ledger row is listed at once; the lost one may own that row too.
     const second = await rig.transfer('to_trading', '2');
-    assert.equal(second.status, 'done', JSON.stringify(second));
+    assert.notEqual(second.status, 'done', `${post}: ${JSON.stringify(second)}`);
     const status = await rig.status(first.transferId);
     assert.equal(status.status, 'unknown', `${post}: ${JSON.stringify(status)}`);
     assert.doesNotMatch(status.message, /[Nn]othing (was )?moved/);
-    assert.equal((await rig.status(second.transferId)).status, 'done');
+    assert.equal((await rig.status(second.transferId)).status, 'unknown');
     assert.equal(rig.sent('POST', post.slice(5)).length, 2);
   }
 });
 
-test("a lost transfer that did move resolves done on the ledger row that is not another transfer's (Classic and UTA)", async () => {
-  for (const [extra, post] of [
-    [{}, 'POST /api/v3/accounts/universal-transfer'],
-    [UNIFIED, 'POST /api/ua/v2/account/transfer'],
-  ]) {
-    const { table, ledger, uaLedger } = routes(extra);
-    const rig = await transferRig('kucoin', table);
-    // The first transfer arrives and moves, a second before the later one is journaled; its answer is lost.
-    rig.routes[post] = lostAfter((request) => {
-      table[post](request);
-      const row = (extra === UNIFIED ? uaLedger : ledger).at(-1);
-      if (extra === UNIFIED) row.ts = (Date.now() - 1000) * 1_000_000;
-      else row.createdAt = Date.now() - 1000;
-    });
-    const first = await rig.transfer('to_trading', '2', { now: () => Date.now() - 600_000 });
-    assert.equal(first.status, 'unknown', JSON.stringify(first));
-    rig.routes[post] = table[post];
+test('reverse order: a lost transfer, then an identical one accepted but not listed yet, then one ledger row: the lost one is not done, never both (Classic and UTA)', async () => {
+  for (const [extra, post] of MODES) {
+    const fake = routes(extra);
+    const rig = await transferRig('kucoin', fake.table);
+    rig.routes[post] = lost;
+    const first = await rig.transfer('to_trading', '2');
+    rig.routes[post] = acceptedUnlisted;
     const second = await rig.transfer('to_trading', '2');
-    assert.equal(second.status, 'done', JSON.stringify(second));
-    assert.equal((extra === UNIFIED ? uaLedger : ledger).length, 2);
+    assert.equal(second.status, 'unknown', JSON.stringify(second));
+    ledgerRow(extra, fake, '2', Date.now());
     const status = await rig.status(first.transferId);
-    assert.equal(status.status, 'done', `${post}: ${JSON.stringify(status)}`);
-    assert.match(status.message, /moved 2 USDT/);
-    assert.equal((await rig.status(second.transferId)).status, 'done');
+    assert.equal(status.status, 'unknown', `${post}: ${JSON.stringify(status)}`);
+    assert.doesNotMatch(status.message, /[Nn]othing (was )?moved/);
+    assert.match(status.message, /may own/);
+    assert.match(status.message, /Check the KuCoin/);
+    const later = await rig.status(second.transferId);
+    assert.equal(later.status, 'unknown', `${post}: ${JSON.stringify(later)}`);
+    assert.doesNotMatch(later.message, /[Nn]othing (was )?moved/);
+    assert.equal(rig.sent('POST', post.slice(5)).length, 2);
+  }
+});
+
+test('two moves, two transfers: both are done, on distinct ledger rows, whether the later row is listed at its send or after (Classic and UTA)', async () => {
+  for (const [extra, post] of MODES) {
+    for (const listedAtSend of [true, false]) {
+      const fake = routes(extra);
+      const rig = await transferRig('kucoin', fake.table);
+      // The first transfer arrives and moves five minutes before the later one; its answer is lost.
+      rig.routes[post] = (request) => {
+        ledgerRow(extra, fake, request.body.amount, Date.now() - 300_000);
+        throw new TypeError('fetch failed: socket hang up');
+      };
+      const first = await rig.transfer('to_trading', '2', { now: () => Date.now() - 600_000 });
+      assert.equal(first.status, 'unknown', JSON.stringify(first));
+      rig.routes[post] = listedAtSend ? fake.table[post] : acceptedUnlisted;
+      const second = await rig.transfer('to_trading', '2');
+      assert.notEqual(second.status, 'done', JSON.stringify(second));
+      if (!listedAtSend) ledgerRow(extra, fake, '2', Date.now());
+      const status = await rig.status(first.transferId);
+      assert.equal(status.status, 'done', `${post} ${listedAtSend}: ${JSON.stringify(status)}`);
+      assert.match(status.message, /moved 2 USDT/);
+      const later = await rig.status(second.transferId);
+      assert.equal(later.status, 'done', `${post} ${listedAtSend}: ${JSON.stringify(later)}`);
+      const ids = [historyIdOf(rig, first.transferId), historyIdOf(rig, second.transferId)];
+      assert.ok(ids[0] && ids[1] && ids[0] !== ids[1], JSON.stringify(ids));
+    }
   }
 });

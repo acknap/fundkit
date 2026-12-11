@@ -431,7 +431,13 @@ exchange's history (Binance transfer history, Gate futures account book `dnw`, K
 history, WhiteBIT transfer history), where a record another journaled transfer holds is no candidate: its
 exchange id or the record its `done` rests on, and for a Gate transfer done by its `tx_id` the one matching record
 between its journaled time and its done check (± 60 s; with none or several there, every matching record from that
-window's start on).
+window's start on). A record that does not carry the transfer's own id is evidence only when it cannot be another
+transfer's: every other journaled transfer of the same accounts and amount that is not resolved yet (journaled,
+`unknown` or `pending`) and has no id of its own in the record (Binance and MEXC: no `tranId`) may own a matching
+record from 60 s before its journaled time on. With fewer matching records than transfers that may own them, each
+stays `unknown` and the answer names the others; with as many, they pair up in journaled order and each is `done`
+on its own record, never two on one. So after a lost answer, a later identical transfer on KuCoin or WhiteBIT (and
+one without a `tranId` on Binance or MEXC) may stay `unknown` until the history settles which transfer moved.
 
 **After a top-up.** `topup_prepare` with `thenToTrading: true` reads the account mode (no plan when it is unknown),
 records `thenToTrading` `{account, mode, depositAccount, depositCreditsTrading}` in the plan (part of its hash) and

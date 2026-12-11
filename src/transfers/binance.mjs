@@ -31,7 +31,8 @@ import {
   errorBody,
   failedOutcome,
   isZero,
-  oneCandidate,
+  ownRow,
+  rivalsOf,
 } from './common.mjs';
 
 const LABEL = 'Binance';
@@ -128,8 +129,11 @@ export function createBinanceTransfers(client) {
     return { state: known.state, exchangeId, exchangeText: known.text, exchangeCode: row.status };
   }
 
-  /** The record's row in the history: by tranId when known, else by amount and time (decision 6). */
-  async function lookUp(record, claimed) {
+  /**
+   * The record's row in the history: by tranId when known, else by amount and time (decision 6), where a row
+   * another transfer holds (`claimed`) is no candidate and an open transfer without a tranId may own one.
+   */
+  async function lookUp(record, { claimed = new Set(), open = [] } = {}) {
     const since = Date.parse(record.createdAt);
     const { rows, complete } = await historyRows(record);
     const usable = rows.filter(
@@ -155,7 +159,13 @@ export function createBinanceTransfers(client) {
         /^\d+(?:\.\d+)?$/.test(row.amount) &&
         compareDecimal(row.amount, record.amount) === 0,
     );
-    const { row, reason } = oneCandidate(matches, (entry) => entry.tranId, claimed);
+    const { row, reason } = ownRow(matches, {
+      idOf: (entry) => entry.tranId,
+      timeOf: (entry) => integerOf(entry.timestamp),
+      record,
+      claimed,
+      rivals: rivalsOf(record, open, (other) => Boolean(other.outcome?.exchangeId)),
+    });
     if (row) return rowOutcome(row);
     return {
       state: 'unknown',
@@ -295,7 +305,7 @@ export function createBinanceTransfers(client) {
       if (problem) return { state: 'unknown', exchangeText: `the Binance answer's tranId is ${problem}` };
       const exchangeId = String(answer.tranId);
       try {
-        return await lookUp({ ...record, outcome: { exchangeId } }, new Set());
+        return await lookUp({ ...record, outcome: { exchangeId } });
       } catch {
         return {
           state: 'unknown',
@@ -305,8 +315,8 @@ export function createBinanceTransfers(client) {
       }
     },
 
-    resolve(record, { claimed }) {
-      return lookUp(record, claimed);
+    resolve(record, others) {
+      return lookUp(record, others);
     },
   };
 }

@@ -158,46 +158,59 @@ test('one automatic transfer per plan: OKX credited -> one transfer of the credi
   assert.equal(state.kucoinTransfers[0].amount, '1');
 });
 
-test('repair round 1: an automatic KuCoin transfer that never moved stays unknown after a manual identical transfer is done', async (t) => {
-  const state = {};
-  const routes = kucoinRoutes(state);
-  const transferRoute = routes['POST /api/v3/accounts/universal-transfer'];
-  const kucoin = await wiredVenue('kucoin', routes, { password: FAKE_KEYS.KUCOIN_PASSWORD });
-  kucoin.client.enableRateLimit = false;
-  const w = await world(t, { balance: '20', exchangeClients: { kucoin: kucoin.client } });
-  const session = await w.open();
-  const call = async (name, args) => body(await session.call(name, args));
+for (const listedAtSend of [true, false]) {
+  test(`repair round 1: an automatic KuCoin transfer that never moved is not done after a manual identical one moved (its ledger row listed ${listedAtSend ? 'at its send' : 'after its send'}); never both done`, async (t) => {
+    const state = {};
+    const routes = kucoinRoutes(state);
+    const transferRoute = routes['POST /api/v3/accounts/universal-transfer'];
+    const ledgerRoute = routes['GET /api/v1/accounts/ledgers'];
+    const kucoin = await wiredVenue('kucoin', routes, { password: FAKE_KEYS.KUCOIN_PASSWORD });
+    kucoin.client.enableRateLimit = false;
+    const w = await world(t, { balance: '20', exchangeClients: { kucoin: kucoin.client } });
+    const session = await w.open();
+    const call = async (name, args) => body(await session.call(name, args));
 
-  const planned = await call('topup_prepare', { exchange: 'kucoin', amount: '2', thenToTrading: true });
-  assert.equal(planned.status, 'planned', JSON.stringify(planned));
-  const sent = await call('topup_confirm', { planId: planned.plan.planId });
-  assert.equal(sent.status, 'sent', JSON.stringify(sent));
-  state.kucoinDeposits.push(kucoinDeposit(sent.txHash, { amount: '2.00000000' }));
-  // The automatic transfer's request never arrives: nothing moved, the outcome is unknown.
-  routes['POST /api/v3/accounts/universal-transfer'] = () => {
-    throw new TypeError('fetch failed: socket hang up');
-  };
-  const credited = await call('topup_status', { planId: planned.plan.planId });
-  assert.equal(credited.status, 'credited', JSON.stringify(credited));
-  assert.equal(credited.then.status, 'unknown', JSON.stringify(credited.then));
-  assert.equal(state.kucoinTransfers.length, 0);
-  // The owner moves the same amount by hand; KuCoin accepts it and lists it in the ledger.
-  routes['POST /api/v3/accounts/universal-transfer'] = transferRoute;
-  const manual = await call('exchange_transfer', {
-    exchange: 'kucoin',
-    direction: 'to_trading',
-    amount: '2',
+    const planned = await call('topup_prepare', { exchange: 'kucoin', amount: '2', thenToTrading: true });
+    assert.equal(planned.status, 'planned', JSON.stringify(planned));
+    const sent = await call('topup_confirm', { planId: planned.plan.planId });
+    assert.equal(sent.status, 'sent', JSON.stringify(sent));
+    state.kucoinDeposits.push(kucoinDeposit(sent.txHash, { amount: '2.00000000' }));
+    // The automatic transfer's request never arrives: nothing moved, the outcome is unknown.
+    routes['POST /api/v3/accounts/universal-transfer'] = () => {
+      throw new TypeError('fetch failed: socket hang up');
+    };
+    const credited = await call('topup_status', { planId: planned.plan.planId });
+    assert.equal(credited.status, 'credited', JSON.stringify(credited));
+    assert.equal(credited.then.status, 'unknown', JSON.stringify(credited.then));
+    assert.equal(state.kucoinTransfers.length, 0);
+    // The owner moves the same amount by hand; KuCoin accepts it. Its ledger row is listed at once, or only
+    // after the send (reverse order: the automatic transfer is resolved first).
+    routes['POST /api/v3/accounts/universal-transfer'] = transferRoute;
+    if (!listedAtSend) {
+      routes['GET /api/v1/accounts/ledgers'] = (request) =>
+        ledgerRoute({ ...request, query: { ...request.query, direction: 'none' } });
+    }
+    const manual = await call('exchange_transfer', {
+      exchange: 'kucoin',
+      direction: 'to_trading',
+      amount: '2',
+    });
+    assert.notEqual(manual.status, 'done', JSON.stringify(manual));
+    assert.equal(state.kucoinTransfers.length, 1);
+    routes['GET /api/v1/accounts/ledgers'] = ledgerRoute;
+    // The one ledger row may be either transfer's: the automatic one is not done, and neither is the manual one.
+    const again = await call('topup_status', { planId: planned.plan.planId });
+    assert.equal(again.then.transferId, credited.then.transferId);
+    assert.equal(again.then.status, 'unknown', JSON.stringify(again.then));
+    assert.doesNotMatch(again.then.message, /[Nn]othing (was )?moved/);
+    const manualStatus = body(
+      await session.call('exchange_transfer_status', { transferId: manual.transferId }),
+    );
+    assert.equal(manualStatus.status, 'unknown', JSON.stringify(manualStatus));
+    const auto = body(
+      await session.call('exchange_transfer_status', { transferId: credited.then.transferId }),
+    );
+    assert.equal(auto.status, 'unknown', JSON.stringify(auto));
+    assert.equal(state.kucoinTransfers.length, 1);
   });
-  assert.equal(manual.status, 'done', JSON.stringify(manual));
-  assert.equal(state.kucoinTransfers.length, 1);
-  // The automatic transfer stays unknown: the one ledger row is the manual transfer's.
-  const again = await call('topup_status', { planId: planned.plan.planId });
-  assert.equal(again.then.transferId, credited.then.transferId);
-  assert.equal(again.then.status, 'unknown', JSON.stringify(again.then));
-  assert.doesNotMatch(again.then.message, /[Nn]othing (was )?moved/);
-  assert.equal(
-    body(await session.call('exchange_transfer_status', { transferId: manual.transferId })).status,
-    'done',
-  );
-  assert.equal(state.kucoinTransfers.length, 1);
-});
+}

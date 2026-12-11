@@ -192,3 +192,59 @@ test("a lost transfer that did move resolves done on the account book row that i
   const third = await rig.transfer('to_trading', '3', { now: () => Date.now() - 900_000 });
   assert.equal((await rig.status(third.transferId)).status, 'unknown');
 });
+
+// Repair round 1, reverse order: a later identical transfer that Gate accepted (tx_id) but has not finished yet
+// may own the account book row too, so the lost one is not done on it; never two done on one row.
+function pendingThenListed(table, orders) {
+  return () => {
+    const txId = 77700000000 + orders.length;
+    orders.push({ tx_id: String(txId), status: 'PENDING' });
+    return { tx_id: txId };
+  };
+}
+
+test('reverse order: a lost transfer, then an identical one accepted and pending, then one book row: the lost one is not done', async () => {
+  const { table, book, orders } = routes();
+  const rig = await transferRig('gate', table);
+  rig.routes['POST /api/v4/wallet/transfers'] = lost;
+  const first = await rig.transfer('to_trading', '3');
+  rig.routes['POST /api/v4/wallet/transfers'] = pendingThenListed(table, orders);
+  const second = await rig.transfer('to_trading', '3');
+  assert.equal(second.status, 'pending', JSON.stringify(second));
+  book.push({ time: Date.now() / 1000, change: '3', balance: '3', type: 'dnw', text: '', id: 'late' });
+  const status = await rig.status(first.transferId);
+  assert.equal(status.status, 'unknown', JSON.stringify(status));
+  assert.doesNotMatch(status.message, /[Nn]othing (was )?moved/);
+  assert.match(status.message, /may own/);
+  // Gate finishes the later one: done by its own tx_id; the lost one still is not.
+  orders.at(-1).status = 'SUCCESS';
+  assert.equal((await rig.status(second.transferId)).status, 'done');
+  assert.equal((await rig.status(first.transferId)).status, 'unknown');
+  assert.equal(rig.sent('POST', '/api/v4/wallet/transfers').length, 2);
+});
+
+test('two moves, the later one pending when the rows appear: the lost one is done on its own book row', async () => {
+  const { table, book, orders } = routes();
+  const rig = await transferRig('gate', table);
+  rig.routes['POST /api/v4/wallet/transfers'] = () => {
+    book.push({
+      time: Date.now() / 1000 - 300,
+      change: '3',
+      balance: '3',
+      type: 'dnw',
+      text: '',
+      id: 'early',
+    });
+    throw new TypeError('fetch failed: socket hang up');
+  };
+  const first = await rig.transfer('to_trading', '3', { now: () => Date.now() - 600_000 });
+  rig.routes['POST /api/v4/wallet/transfers'] = pendingThenListed(table, orders);
+  const second = await rig.transfer('to_trading', '3');
+  assert.equal(second.status, 'pending', JSON.stringify(second));
+  book.push({ time: Date.now() / 1000, change: '3', balance: '6', type: 'dnw', text: '', id: 'late' });
+  const status = await rig.status(first.transferId);
+  assert.equal(status.status, 'done', JSON.stringify(status));
+  assert.equal(rig.journal.readTransfer(first.transferId).record.outcome.historyId, 'early');
+  orders.at(-1).status = 'SUCCESS';
+  assert.equal((await rig.status(second.transferId)).status, 'done');
+});

@@ -23,7 +23,7 @@ import { compareDecimal, subtractDecimal } from '../amount.mjs';
 import { hold } from '../errors.mjs';
 import { COIN, DECIMAL, integerOf, rowsOf, typeProblem } from '../venues/common.mjs';
 import { tracksWireTypes } from '../venues/wire.mjs';
-import { decimalField, errorBody, minDecimal, oneCandidate } from './common.mjs';
+import { decimalField, errorBody, minDecimal, ownRow, rivalsOf } from './common.mjs';
 
 const LABEL = 'WhiteBIT';
 const PERMISSION = 'Balance transfer';
@@ -63,7 +63,12 @@ function failure(error) {
 export function createWhitebitTransfers(client) {
   const tracked = tracksWireTypes(client);
 
-  async function matchHistory(record, claimed, accepted) {
+  /**
+   * The history row of the record's balances and amount after its journaled time (decision 6); a row another
+   * transfer holds (`claimed`) is no candidate, and a row carries no transfer's id, so every open transfer of
+   * these balances and amount may own one (ownRow).
+   */
+  async function matchHistory(record, { claimed = new Set(), open = [] } = {}, accepted = false) {
     const since = Math.floor(Date.parse(record.createdAt) / 1000);
     const answer = await client.fetch2('main-account/transfer/history', ['v4', 'private'], 'POST', {
       from_balance: record.from,
@@ -83,7 +88,13 @@ export function createWhitebitTransfers(client) {
         DECIMAL.test(row.amount) &&
         compareDecimal(row.amount, record.amount) === 0,
     );
-    const { row, reason } = oneCandidate(matches, (entry) => entry.id, claimed);
+    const { row, reason } = ownRow(matches, {
+      idOf: (entry) => entry.id,
+      timeOf: (entry) => integerOf(entry.created_at) * 1000,
+      record,
+      claimed,
+      rivals: rivalsOf(record, open),
+    });
     if (row) {
       return {
         state: 'done',
@@ -148,7 +159,7 @@ export function createWhitebitTransfers(client) {
       return { amount: minDecimal(own, free), field: 'the smaller of availableWithoutBorrow and freeMargin' };
     },
 
-    async send(record) {
+    async send(record, context, others) {
       try {
         await client.v4PrivatePostMainAccountTransfer({
           from: record.from,
@@ -160,7 +171,7 @@ export function createWhitebitTransfers(client) {
         return failure(error);
       }
       try {
-        return await matchHistory(record, new Set(), true);
+        return await matchHistory(record, others, true);
       } catch {
         return {
           state: 'pending',
@@ -170,8 +181,8 @@ export function createWhitebitTransfers(client) {
       }
     },
 
-    resolve(record, { claimed }) {
-      return matchHistory(record, claimed, record.outcome?.exchangeCode === 'HTTP 201');
+    resolve(record, others) {
+      return matchHistory(record, others, record.outcome?.exchangeCode === 'HTTP 201');
     },
   };
 }

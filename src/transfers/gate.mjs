@@ -25,11 +25,13 @@ import { COIN, DECIMAL, rowsOf, typeProblem } from '../venues/common.mjs';
 import { tracksWireTypes } from '../venues/wire.mjs';
 import {
   codeOf,
+  CLOCK_SLACK_MS,
   DEFAULT_PRECISION,
   decimalField,
   errorBody,
   failedOutcome,
-  oneCandidate,
+  ownRow,
+  rivalsOf,
 } from './common.mjs';
 
 const LABEL = 'Gate';
@@ -52,9 +54,6 @@ const STATUS = Object.freeze({
   PENDING: { state: 'pending', text: 'PENDING: Processing' },
   FAIL: { state: 'refused', text: 'FAIL: Transfer failed' },
 });
-// A transfer done by its tx_id (order_status SUCCESS) keeps no account book row id: its row is looked for
-// between its journaled time and its done check, widened by this much for the clocks of fundkit and Gate.
-const CLOCK_SLACK_MS = 60_000;
 const UNIFIED = Object.freeze({
   single_currency: 'single-currency margin',
   multi_currency: 'cross-currency margin',
@@ -81,7 +80,9 @@ export function createGateTransfers(client) {
   /**
    * The ids of `rows` (dnw rows of the record's direction and amount, none claimed) that other transfers of
    * that direction and amount rest on, done by their tx_id with no row id kept (`done`): the one row in such a
-   * transfer's window; when its window holds none or several, every row from its window's start on.
+   * transfer's window; when its window holds none or several, every row from its window's start on. A transfer
+   * done by its tx_id keeps no account book row id: its window runs from its journaled time to its done check,
+   * widened by CLOCK_SLACK_MS for the clocks of fundkit and Gate.
    */
   function rowsOfDoneByTxId(rows, record, done) {
     const since = Date.parse(record.createdAt);
@@ -103,9 +104,10 @@ export function createGateTransfers(client) {
   /**
    * A transfer without a tx_id: the futures account book's dnw rows of this amount after the journaled time.
    * A row another journaled transfer rests on (`claimed`, or the row of a transfer done by its tx_id) is not a
-   * candidate; a done keeps the row's id (`historyId`).
+   * candidate; a book row carries no tx_id, so every open transfer of these accounts and amount (pending ones
+   * too) may own one (ownRow). A done keeps the row's id (`historyId`).
    */
-  async function matchBook(record, claimed = new Set(), done = []) {
+  async function matchBook(record, { claimed = new Set(), done = [], open = [] } = {}) {
     const since = Date.parse(record.createdAt);
     const rows = rowsOf(
       await client.privateFuturesGetSettleAccountBook({
@@ -126,7 +128,13 @@ export function createGateTransfers(client) {
     });
     const free = matches.filter((entry) => !claimed.has(String(entry.id)));
     const taken = rowsOfDoneByTxId(free, record, done);
-    const { row, reason } = oneCandidate(matches, (entry) => entry.id, new Set([...claimed, ...taken]));
+    const { row, reason } = ownRow(matches, {
+      idOf: (entry) => entry.id,
+      timeOf: (entry) => entry.time * 1000,
+      record,
+      claimed: new Set([...claimed, ...taken]),
+      rivals: rivalsOf(record, open),
+    });
     if (row) {
       return {
         state: 'done',
@@ -229,9 +237,9 @@ export function createGateTransfers(client) {
       }
     },
 
-    resolve(record, { claimed, done }) {
+    resolve(record, others) {
       const txId = record.outcome?.exchangeId;
-      return txId ? orderStatus(txId) : matchBook(record, claimed, done);
+      return txId ? orderStatus(txId) : matchBook(record, others);
     },
   };
 }

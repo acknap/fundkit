@@ -34,7 +34,8 @@ import {
   errorBody,
   exactWireDecimal,
   failedOutcome,
-  oneCandidate,
+  ownRow,
+  rivalsOf,
 } from './common.mjs';
 import { uaRequest } from './kucoin-ua.mjs';
 
@@ -87,10 +88,11 @@ export function createKucoinTransfers(client) {
 
   /**
    * The record's ledger entry on the deposit account: direction, amount and time after the journaled time;
-   * a row another journaled transfer rests on (`claimed`) is not a candidate. A done keeps the row's id
-   * (`historyId`), so that row is never a candidate for another transfer.
+   * a row another journaled transfer rests on (`claimed`) is not a candidate, and a ledger row carries no
+   * transfer's id, so every open transfer of these accounts and amount may own one (ownRow). A done keeps the
+   * row's id (`historyId`), so that row is never a candidate for another transfer.
    */
-  async function matchLedger(record, exchangeId, claimed = new Set()) {
+  async function matchLedger(record, exchangeId, { claimed = new Set(), open = [] } = {}) {
     const since = Date.parse(record.createdAt);
     const out = record.direction === 'to_trading';
     let items;
@@ -128,19 +130,24 @@ export function createKucoinTransfers(client) {
         .map((row) => ({ row, time: millis(row.createdAt) }));
     }
     // Each entry keeps the row as ccxt parsed it, so its recorded wire types still apply.
-    const matches = items
-      .filter(
-        ({ row, time }) =>
-          row.currency === COIN &&
-          String(row.direction).toLowerCase() === (out ? 'out' : 'in') &&
-          time !== undefined &&
-          time >= since &&
-          !typeProblem(row, 'amount', 'string', { tracked }) &&
-          DECIMAL.test(row.amount) &&
-          compareDecimal(row.amount, record.amount) === 0,
-      )
-      .map(({ row }) => row);
-    const { row, reason } = oneCandidate(matches, (entry) => entry.id, claimed);
+    const matches = items.filter(
+      ({ row, time }) =>
+        row.currency === COIN &&
+        String(row.direction).toLowerCase() === (out ? 'out' : 'in') &&
+        time !== undefined &&
+        time >= since &&
+        !typeProblem(row, 'amount', 'string', { tracked }) &&
+        DECIMAL.test(row.amount) &&
+        compareDecimal(row.amount, record.amount) === 0,
+    );
+    const { row: entry, reason } = ownRow(matches, {
+      idOf: (item) => item.row.id,
+      timeOf: (item) => item.time,
+      record,
+      claimed,
+      rivals: rivalsOf(record, open),
+    });
+    const row = entry?.row;
     const id = exchangeId ? { exchangeId } : {};
     if (row) {
       return {
@@ -239,7 +246,7 @@ export function createKucoinTransfers(client) {
       };
     },
 
-    async send(record) {
+    async send(record, context, others) {
       let data;
       try {
         const answer =
@@ -267,7 +274,7 @@ export function createKucoinTransfers(client) {
       }
       const orderId = typeof data?.orderId === 'string' ? data.orderId : undefined;
       try {
-        return await matchLedger(record, orderId);
+        return await matchLedger(record, orderId, others);
       } catch {
         return {
           state: 'unknown',
@@ -277,8 +284,8 @@ export function createKucoinTransfers(client) {
       }
     },
 
-    resolve(record, { claimed }) {
-      return matchLedger(record, record.outcome?.exchangeId, claimed);
+    resolve(record, others) {
+      return matchLedger(record, record.outcome?.exchangeId, others);
     },
   };
 }

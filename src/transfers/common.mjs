@@ -143,20 +143,62 @@ export function failedOutcome(label, code, codes, error) {
   };
 }
 
+/** The slack for the clocks of fundkit and an exchange when another transfer's journaled time is compared. */
+export const CLOCK_SLACK_MS = 60_000;
+
 /**
- * Pick the one history row of a transfer without a client id (decision 6): `rows` already filtered to
- * the transfer's direction, amount and time after the journaled time; rows whose exchange id another
- * journaled transfer holds (`claimed`) are not candidates. One candidate: that row; none or several:
- * null with `reason`.
+ * The other journaled transfers that may own a history row of `record` (decision 6): `open` (journaled,
+ * unknown or pending: not resolved, so possibly moved) with the same accounts and amount; `identified` drops
+ * those whose row the exchange marks with their own id (that row is theirs through `claimed`).
  */
-export function oneCandidate(rows, idOf, claimed = new Set()) {
-  const candidates = rows.filter((row) => !claimed.has(String(idOf(row))));
-  if (candidates.length === 1) return { row: candidates[0] };
+export function rivalsOf(record, open = [], identified = () => false) {
+  return open.filter(
+    (other) =>
+      other.from === record.from &&
+      other.to === record.to &&
+      compareDecimal(other.amount, record.amount) === 0 &&
+      !identified(other),
+  );
+}
+
+const byJournaledTime = (a, b) =>
+  Date.parse(a.createdAt) - Date.parse(b.createdAt) || (a.transferId < b.transferId ? -1 : 1);
+
+/**
+ * Pick the history row of a transfer whose rows do not carry its own id (decision 6). `rows` are already
+ * filtered to the transfer's direction, amount and time after its journaled time; a row another journaled
+ * transfer holds (`claimed`) is no candidate. `rivals` (rivalsOf) may own a candidate journaled up to
+ * CLOCK_SLACK_MS after it. The candidates are evidence only when there are exactly as many as their possible
+ * owners (this transfer and those rivals) and they pair up in journaled order (each rival's row not before its
+ * journaled time less the slack); this transfer's row is then its place in that pairing, so two transfers never
+ * take one row. Otherwise null with `reason`.
+ */
+export function ownRow(rows, { idOf, timeOf, record, claimed = new Set(), rivals = [] }) {
+  const candidates = rows
+    .filter((row) => !claimed.has(String(idOf(row))))
+    .sort((a, b) => timeOf(a) - timeOf(b) || (String(idOf(a)) < String(idOf(b)) ? -1 : 1));
+  if (candidates.length === 0) return { row: null, reason: 'no matching record yet' };
+  const latest = timeOf(candidates.at(-1));
+  const others = rivals.filter((other) => Date.parse(other.createdAt) - CLOCK_SLACK_MS <= latest);
+  const owners = [record, ...others].sort(byJournaledTime);
+  const fits = owners.every(
+    (owner, i) =>
+      owner === record ||
+      (i < candidates.length && timeOf(candidates[i]) >= Date.parse(owner.createdAt) - CLOCK_SLACK_MS),
+  );
+  if (candidates.length === owners.length && fits) return { row: candidates[owners.indexOf(record)] };
+  if (others.length === 0) {
+    return {
+      row: null,
+      reason: `${candidates.length} matching records, so fundkit cannot tell which one is this transfer`,
+    };
+  }
+  const records = candidates.length === 1 ? '1 matching record' : `${candidates.length} matching records`;
   return {
     row: null,
     reason:
-      candidates.length === 0
-        ? 'no matching record yet'
-        : `${candidates.length} matching records, so fundkit cannot tell which one is this transfer`,
+      `${records} that ${owners.length} journaled transfers of this amount may own (also ` +
+      `${others.map((other) => other.transferId).join(', ')}, not resolved yet), so fundkit cannot tell ` +
+      'whether one is this transfer',
   };
 }

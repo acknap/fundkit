@@ -232,3 +232,68 @@ test('a lost response is matched by direction, amount and time; none or two cand
   assert.equal(resolved.exchangeId, 'h4');
   assert.equal(rig.sent('POST', '/api/v3/capital/transfer').length, 3);
 });
+
+// Repair round 1 (decision 6): a history row is a transfer's evidence only when it cannot belong to another
+// journaled transfer. A row carrying another transfer's tranId is that transfer's; a transfer without a tranId
+// of that direction and amount that may have moved and is not resolved yet may own any matching row.
+const moved = (history, tranId, ms) =>
+  history.push({
+    tranId,
+    asset: 'USDT',
+    amount: '2',
+    fromAccountType: 'SPOT',
+    toAccountType: 'FUTURES',
+    status: 'SUCCESS',
+    timestamp: ms,
+  });
+
+test('reverse order: a lost transfer, then an identical one accepted (tranId) but not listed, then its row: the lost one is not done', async () => {
+  const { table, history } = routes();
+  const rig = await transferRig('mexc', table);
+  rig.routes['POST /api/v3/capital/transfer'] = lost;
+  const first = await rig.transfer('to_trading', '2');
+  rig.routes['POST /api/v3/capital/transfer'] = () => [{ tranId: 'm-late' }];
+  const second = await rig.transfer('to_trading', '2');
+  assert.equal(second.status, 'unknown', JSON.stringify(second));
+  moved(history, 'm-late', Date.now());
+  const status = await rig.status(first.transferId);
+  assert.equal(status.status, 'unknown', JSON.stringify(status));
+  assert.doesNotMatch(status.message, /[Nn]othing (was )?moved/);
+  assert.equal((await rig.status(second.transferId)).status, 'done');
+  assert.equal((await rig.status(first.transferId)).status, 'unknown');
+});
+
+test('reverse order, both answers lost, one row: neither is done (the row may be either one)', async () => {
+  const { table, history } = routes();
+  const rig = await transferRig('mexc', table);
+  rig.routes['POST /api/v3/capital/transfer'] = lost;
+  const first = await rig.transfer('to_trading', '2');
+  const second = await rig.transfer('to_trading', '2');
+  moved(history, 'm-one', Date.now());
+  const status = await rig.status(first.transferId);
+  assert.equal(status.status, 'unknown', JSON.stringify(status));
+  assert.match(status.message, /may own/);
+  assert.equal((await rig.status(second.transferId)).status, 'unknown');
+});
+
+test('two moves, two transfers: both are done, on distinct rows (the later one accepted, or its answer lost too)', async () => {
+  for (const laterLost of [false, true]) {
+    const { table, history } = routes();
+    const rig = await transferRig('mexc', table);
+    rig.routes['POST /api/v3/capital/transfer'] = () => {
+      moved(history, 'm-early', Date.now() - 300_000);
+      throw new TypeError('fetch failed: socket hang up');
+    };
+    const first = await rig.transfer('to_trading', '2', { now: () => Date.now() - 600_000 });
+    rig.routes['POST /api/v3/capital/transfer'] = laterLost ? lost : () => [{ tranId: 'm-late' }];
+    const second = await rig.transfer('to_trading', '2');
+    assert.equal(second.status, 'unknown', JSON.stringify(second));
+    moved(history, 'm-late', Date.now());
+    const status = await rig.status(first.transferId);
+    assert.equal(status.status, 'done', `${laterLost}: ${JSON.stringify(status)}`);
+    assert.equal(status.exchangeId, 'm-early');
+    const later = await rig.status(second.transferId);
+    assert.equal(later.status, 'done', `${laterLost}: ${JSON.stringify(later)}`);
+    assert.equal(later.exchangeId, 'm-late');
+  }
+});
