@@ -37,12 +37,39 @@ export function decimalField(row, key, field, { tracked = false, blankZero = fal
   return row[key];
 }
 
+/** A JSON number token without a sign: digits, an optional fraction, an optional exponent. */
+const UNSIGNED_NUMBER = /^(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/;
+/** The largest exponent read; an exchange amount never needs more, and the digits stay bounded. */
+const MAX_EXPONENT = 1000;
+
 /**
- * Decision 4: an amount documented as a JSON number (KuCoin futures `maxWithdrawAmount`, MEXC futures
- * `availableBalance` and `cashBalance`), read exactly from its source text on the wire, only in plain decimal
- * syntax (digits, optionally one fraction); it never passes through a JS number. A decimal JSON string is
- * exact as well, unless `numberOnly` (MEXC: a JSON string where a number is documented holds). Anything else
- * (an exponent, a sign, another type, a missing field, a row whose wire text was not recorded) is a hold.
+ * Spec v3, decision 4: the exact decimal string of a JSON number's source text, in plain decimal syntax
+ * ("12.5", returned as sent) or exponent syntax ("4.6E-9" -> "0.0000000046", "1.5E+3" -> "1500"), by string
+ * arithmetic only (never a JS number); null for a negative value or any other syntax ("1e", "-1e-9").
+ */
+export function numberTextDecimal(text) {
+  if (typeof text !== 'string') return null;
+  if (DECIMAL.test(text)) return text;
+  const match = UNSIGNED_NUMBER.exec(text);
+  if (!match || match[3] === undefined) return null;
+  const [, whole, fraction = '', exponentText] = match;
+  const exponent = Number(exponentText);
+  if (!Number.isSafeInteger(exponent) || Math.abs(exponent) > MAX_EXPONENT) return null;
+  const digits = whole + fraction;
+  const point = whole.length + exponent;
+  let plain;
+  if (point <= 0) plain = `0.${'0'.repeat(-point)}${digits}`;
+  else if (point >= digits.length) plain = digits + '0'.repeat(point - digits.length);
+  else plain = `${digits.slice(0, point)}.${digits.slice(point)}`;
+  return canonicalDecimal(plain);
+}
+
+/**
+ * Decision 4 (spec v3): an amount documented as a JSON number (KuCoin futures `maxWithdrawAmount`, MEXC futures
+ * `availableBalance` and `cashBalance`), read exactly from its source text on the wire, in plain decimal or
+ * exponent syntax (`numberTextDecimal`); it never passes through a JS number. A decimal JSON string is exact as
+ * well, unless `numberOnly` (MEXC: a JSON string where a number is documented holds). Anything else (a sign,
+ * another type, a missing field, a row whose wire text was not recorded) is a hold.
  */
 export function exactWireDecimal(holder, key, field, { numberOnly = false } = {}) {
   const sent = wireType(holder, key);
@@ -52,8 +79,12 @@ export function exactWireDecimal(holder, key, field, { numberOnly = false } = {}
   if (sent === 'string' && typeof holder[key] === 'string' && DECIMAL.test(holder[key])) return holder[key];
   if (sent === 'number') {
     const text = wireNumberText(holder, key);
-    if (typeof text === 'string' && DECIMAL.test(text)) return text;
-    throw unreadable(field, `the JSON number ${text ?? '(text not recorded)'}, not in plain decimal syntax`);
+    const amount = numberTextDecimal(text);
+    if (amount !== null) return amount;
+    throw unreadable(
+      field,
+      `the JSON number ${text ?? '(text not recorded)'}, not a non-negative number in decimal or exponent syntax`,
+    );
   }
   if (sent === undefined) throw unreadable(field, 'of unknown wire text (the response was not recorded)');
   throw unreadable(field, sent === 'absent' ? 'missing' : `a JSON ${sent}, not a decimal number`);

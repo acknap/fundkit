@@ -98,32 +98,55 @@ export function createTransferTools({ credentials, journal, adapterFor, log, now
     });
     if (needed) return needed;
     const label = exchangeLabel(exchange);
+    let context;
     try {
-      const context = await adapter.detect();
-      const deposit = await adapter.depositAvailable(context, context.deposit);
-      if (!context.needed) {
-        return {
-          exchange,
-          mode: context.mode,
-          modeText: context.modeText,
-          deposit: { account: context.deposit, availableUSDT: deposit.amount, field: deposit.field },
-          trading: { account: context.trading, transferableUSDT: null, field: null },
-          transferNeeded: false,
-          message: `${label} in ${context.modeText} mode trades from the account deposits go to; no transfer is needed.`,
-        };
-      }
-      const trading = await adapter.tradingTransferable(context);
-      return {
-        exchange,
-        mode: context.mode,
-        modeText: context.modeText,
-        deposit: { account: context.deposit, availableUSDT: deposit.amount, field: deposit.field },
-        trading: { account: context.trading, transferableUSDT: trading.amount, field: trading.field },
-        transferNeeded: true,
-      };
+      context = await adapter.detect();
     } catch (error) {
       return readFailure(label, error);
     }
+    // Spec v3, decision 1: each figure on its own; one that cannot be read is named with its code, and the
+    // mode, the accounts and every other figure are still returned.
+    const unreadable = [];
+    async function figure(side, read) {
+      try {
+        const { amount, field } = await read();
+        return { amount, field, problem: {} };
+      } catch (error) {
+        const failed = readFailure(label, error);
+        unreadable.push(`${side}: ${failed.message}`);
+        return { amount: null, field: null, problem: { error: failed.error, message: failed.message } };
+      }
+    }
+    const deposit = await figure('deposit', () => adapter.depositAvailable(context, context.deposit));
+    const trading = context.needed
+      ? await figure('trading', () => adapter.tradingTransferable(context))
+      : { amount: null, field: null, problem: {} };
+    return {
+      exchange,
+      mode: context.mode,
+      modeText: context.modeText,
+      deposit: {
+        account: context.deposit,
+        availableUSDT: deposit.amount,
+        field: deposit.field,
+        ...deposit.problem,
+      },
+      trading: {
+        account: context.trading,
+        transferableUSDT: trading.amount,
+        field: trading.field,
+        ...trading.problem,
+      },
+      transferNeeded: context.needed,
+      ...(context.needed
+        ? {}
+        : {
+            message: `${label} in ${context.modeText} mode trades from the account deposits go to; no transfer is needed.`,
+          }),
+      ...(unreadable.length > 0
+        ? { unreadable: `fundkit could not read every figure (${unreadable.join(' ')})` }
+        : {}),
+    };
   }
 
   async function transfer(args) {

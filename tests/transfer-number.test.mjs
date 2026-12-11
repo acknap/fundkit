@@ -1,5 +1,6 @@
 // Decision 4 (Phase B): KuCoin's futures `maxWithdrawAmount` is a JSON number on the wire. fundkit reads it
-// exactly from its wire text, in plain decimal syntax only, never through a JS number; anything else holds.
+// exactly from its wire text, in plain decimal or (spec v3) exponent syntax, never through a JS number; anything
+// else holds.
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -26,10 +27,10 @@ test('a JSON number in plain decimal syntax is read exactly from its wire text',
   assert.equal(exactWireDecimal(whole, 'maxWithdrawAmount', FIELD), '7');
 });
 
-test('an exponent, a negative, a non-number or a missing field holds; nothing is guessed', async () => {
+test('a negative (also in exponent syntax), a non-number or a missing field holds; nothing is guessed', async () => {
   for (const text of [
-    '{"currency":"USDT","maxWithdrawAmount":1e-7}',
-    '{"currency":"USDT","maxWithdrawAmount":1.5E2}',
+    '{"currency":"USDT","maxWithdrawAmount":-1e-7}',
+    '{"currency":"USDT","maxWithdrawAmount":-1.5E2}',
     '{"currency":"USDT","maxWithdrawAmount":-3}',
     '{"currency":"USDT","maxWithdrawAmount":null}',
     '{"currency":"USDT","maxWithdrawAmount":true}',

@@ -105,8 +105,8 @@ test('Classic: MAIN -> CONTRACT universal transfer with clientOid; maxWithdrawAm
   assert.equal(rig.sent('POST', '/api/v3/accounts/universal-transfer')[1].fromAccountType, 'CONTRACT');
 });
 
-test('Classic: a maxWithdrawAmount that is not plain decimal syntax holds; nothing is sent', async () => {
-  for (const text of ['1e-7', '-1', 'null', '"x"']) {
+test('Classic: a maxWithdrawAmount that is not a non-negative number holds; nothing is sent (spec v3: exponent syntax is read)', async () => {
+  for (const text of ['-1e-7', '-1', 'null', '"x"']) {
     const rig = await transferRig(
       'kucoin',
       routes({

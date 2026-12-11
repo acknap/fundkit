@@ -124,8 +124,8 @@ test('spec v2: an unreadable availableBalance or cashBalance, or availableCash a
   for (const data of [
     { cashBalance: 10.25 }, // availableBalance missing
     { availableBalance: 12.5 }, // cashBalance missing
-    { availableBalance: 1e-7, cashBalance: 10.25 }, // exponent syntax on the wire ("1e-7")
-    { availableBalance: 12.5, cashBalance: 1e-7 },
+    { availableBalance: -1e-7, cashBalance: 10.25 }, // a negative in exponent syntax ("-1e-7"; spec v3 reads 1e-7)
+    { availableBalance: 12.5, cashBalance: -1e-7 },
     { availableBalance: -1, cashBalance: 10.25 }, // negative
     { availableBalance: 12.5, cashBalance: -0.5 },
     { availableBalance: '12.5', cashBalance: 10.25 }, // a JSON string where a number is documented

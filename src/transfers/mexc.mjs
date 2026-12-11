@@ -18,8 +18,8 @@
 //   parameters "availableBalance decimal available balance" and "cashBalance decimal drawable balance", both
 //   JSON numbers in the example ("availableBalance" : 0.03176562, "cashBalance" : 0.03176562). The figure
 //   transferable out of FUTURES is the smaller of the two (spec v2, decision 2); each is read exactly from its
-//   JSON-number text on the wire (spec v2, decision 4: `exactWireDecimal`, `numberOnly`); a missing field,
-//   exponent syntax, a sign or a JSON string holds TRANSFER_AVAILABLE_UNREADABLE. `availableCash` is not
+//   JSON-number text on the wire, in plain decimal or exponent syntax (spec v3, decision 4: `exactWireDecimal`,
+//   `numberOnly`); a missing field, a sign or a JSON string holds TRANSFER_AVAILABLE_UNREADABLE. `availableCash` is not
 //   documented there and is not read. No documented precision: 8.
 
 import { compareDecimal } from '../amount.mjs';
