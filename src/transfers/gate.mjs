@@ -52,6 +52,9 @@ const STATUS = Object.freeze({
   PENDING: { state: 'pending', text: 'PENDING: Processing' },
   FAIL: { state: 'refused', text: 'FAIL: Transfer failed' },
 });
+// A transfer done by its tx_id (order_status SUCCESS) keeps no account book row id: its row is looked for
+// between its journaled time and its done check, widened by this much for the clocks of fundkit and Gate.
+const CLOCK_SLACK_MS = 60_000;
 const UNIFIED = Object.freeze({
   single_currency: 'single-currency margin',
   multi_currency: 'cross-currency margin',
@@ -75,8 +78,34 @@ export function createGateTransfers(client) {
     return { state: known.state, exchangeId: txId, exchangeCode: row.status, exchangeText: known.text };
   }
 
-  /** A transfer without a tx_id: the futures account book's dnw rows of this amount after the journaled time. */
-  async function matchBook(record) {
+  /**
+   * The ids of `rows` (dnw rows of the record's direction and amount, none claimed) that other transfers of
+   * that direction and amount rest on, done by their tx_id with no row id kept (`done`): the one row in such a
+   * transfer's window; when its window holds none or several, every row from its window's start on.
+   */
+  function rowsOfDoneByTxId(rows, record, done) {
+    const since = Date.parse(record.createdAt);
+    const taken = new Set();
+    for (const other of done) {
+      if (other.outcome?.historyId || other.direction !== record.direction) continue;
+      if (compareDecimal(other.amount, record.amount) !== 0) continue;
+      const from = Date.parse(other.createdAt) - CLOCK_SLACK_MS;
+      const checked = Date.parse(other.outcome?.checkedAt);
+      const to = Number.isNaN(checked) ? Infinity : checked + CLOCK_SLACK_MS;
+      if (to < since) continue; // its row lies before this transfer was journaled
+      const inWindow = rows.filter((row) => row.time * 1000 >= from && row.time * 1000 <= to);
+      const its = inWindow.length === 1 ? inWindow : rows.filter((row) => row.time * 1000 >= from);
+      for (const row of its) taken.add(String(row.id));
+    }
+    return taken;
+  }
+
+  /**
+   * A transfer without a tx_id: the futures account book's dnw rows of this amount after the journaled time.
+   * A row another journaled transfer rests on (`claimed`, or the row of a transfer done by its tx_id) is not a
+   * candidate; a done keeps the row's id (`historyId`).
+   */
+  async function matchBook(record, claimed = new Set(), done = []) {
     const since = Date.parse(record.createdAt);
     const rows = rowsOf(
       await client.privateFuturesGetSettleAccountBook({
@@ -95,9 +124,15 @@ export function createGateTransfers(client) {
       const size = row.change.replace(/^[-+]/, '');
       return sign === want && DECIMAL.test(size) && compareDecimal(size, record.amount) === 0;
     });
-    const { row, reason } = oneCandidate(matches, (entry) => entry.id);
+    const free = matches.filter((entry) => !claimed.has(String(entry.id)));
+    const taken = rowsOfDoneByTxId(free, record, done);
+    const { row, reason } = oneCandidate(matches, (entry) => entry.id, new Set([...claimed, ...taken]));
     if (row) {
-      return { state: 'done', exchangeText: `the Gate futures account book lists it (record ${row.id})` };
+      return {
+        state: 'done',
+        ...(row.id === undefined || row.id === null ? {} : { historyId: String(row.id) }),
+        exchangeText: `the Gate futures account book lists it (record ${row.id})`,
+      };
     }
     return { state: 'unknown', exchangeText: `the Gate futures account book shows ${reason}` };
   }
@@ -194,9 +229,9 @@ export function createGateTransfers(client) {
       }
     },
 
-    resolve(record) {
+    resolve(record, { claimed, done }) {
       const txId = record.outcome?.exchangeId;
-      return txId ? orderStatus(txId) : matchBook(record);
+      return txId ? orderStatus(txId) : matchBook(record, claimed, done);
     },
   };
 }

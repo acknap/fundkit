@@ -144,17 +144,24 @@ export function transferAnswer(record, adapter) {
   };
 }
 
-/** Exchange ids that other intact transfer records of this exchange hold (never a candidate twice). */
-function claimedIds(journal, record) {
+/**
+ * What the other intact transfer records of this exchange hold: their exchange ids and the ids of the
+ * history rows their outcome rests on (`claimed`: never a candidate twice), and those that are done (`done`:
+ * an adapter whose done may rest on no stored row id keeps that transfer's row from other transfers).
+ */
+function otherTransfers(journal, record) {
   const claimed = new Set();
+  const done = [];
   for (const entry of journal.listTransfers()) {
     if (entry.id === record.transferId) continue;
     const info = inspectTransfer(entry);
-    const id =
-      info.trusted && info.record.exchange === record.exchange ? info.record.outcome?.exchangeId : null;
-    if (typeof id === 'string' && id !== '') claimed.add(id);
+    if (!info.trusted || info.record.exchange !== record.exchange) continue;
+    for (const id of [info.record.outcome?.exchangeId, info.record.outcome?.historyId]) {
+      if (typeof id === 'string' && id !== '') claimed.add(id);
+    }
+    if (info.record.state === 'done') done.push(info.record);
   }
-  return claimed;
+  return { claimed, done };
 }
 
 /** The adapter's answer for a sent (or possibly sent) transfer; never throws: a failure is unknown. */
@@ -210,7 +217,7 @@ export async function transferStatus({ journal, transferId, adapterFor, scrub = 
   const { adapter } = resolved;
   const outcome = await safely(
     adapter.label,
-    () => adapter.resolve(record, { claimed: claimedIds(journal, record) }),
+    () => adapter.resolve(record, otherTransfers(journal, record)),
     scrub,
   );
   const updated = {

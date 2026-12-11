@@ -85,8 +85,12 @@ export function createKucoinTransfers(client) {
     return answer.data;
   }
 
-  /** The record's ledger entry on the deposit account: direction, amount and time after the journaled time. */
-  async function matchLedger(record, exchangeId) {
+  /**
+   * The record's ledger entry on the deposit account: direction, amount and time after the journaled time;
+   * a row another journaled transfer rests on (`claimed`) is not a candidate. A done keeps the row's id
+   * (`historyId`), so that row is never a candidate for another transfer.
+   */
+  async function matchLedger(record, exchangeId, claimed = new Set()) {
     const since = Date.parse(record.createdAt);
     const out = record.direction === 'to_trading';
     let items;
@@ -136,10 +140,15 @@ export function createKucoinTransfers(client) {
           compareDecimal(row.amount, record.amount) === 0,
       )
       .map(({ row }) => row);
-    const { row, reason } = oneCandidate(matches, (entry) => entry.id);
+    const { row, reason } = oneCandidate(matches, (entry) => entry.id, claimed);
     const id = exchangeId ? { exchangeId } : {};
     if (row) {
-      return { state: 'done', ...id, exchangeText: `the KuCoin ${record.from} ledger lists it (${row.id})` };
+      return {
+        state: 'done',
+        ...id,
+        ...(row.id === undefined || row.id === null ? {} : { historyId: String(row.id) }),
+        exchangeText: `the KuCoin ${record.from} ledger lists it (${row.id})`,
+      };
     }
     return {
       state: 'unknown',
@@ -269,8 +278,7 @@ export function createKucoinTransfers(client) {
     },
 
     resolve(record, { claimed }) {
-      void claimed;
-      return matchLedger(record, record.outcome?.exchangeId);
+      return matchLedger(record, record.outcome?.exchangeId, claimed);
     },
   };
 }

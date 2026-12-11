@@ -149,3 +149,46 @@ test('a lost response is matched in the futures account book (dnw, amount, after
   assert.equal((await rig.status(out.transferId)).status, 'unknown');
   assert.equal(rig.sent('POST', '/api/v4/wallet/transfers').length, 2);
 });
+
+// Repair round 1: a futures account book row that is already the evidence of another journaled transfer's
+// done (by its own row, or as the one row in the window of a transfer done by its tx_id) is never a
+// candidate for a different transfer (decision 6).
+test('a lost transfer never resolves done on the account book row of a later identical transfer', async () => {
+  const { table } = routes();
+  const rig = await transferRig('gate', table);
+  rig.routes['POST /api/v4/wallet/transfers'] = lost;
+  const first = await rig.transfer('to_trading', '3');
+  assert.equal(first.status, 'unknown', JSON.stringify(first));
+  rig.routes['POST /api/v4/wallet/transfers'] = table['POST /api/v4/wallet/transfers'];
+  const second = await rig.transfer('to_trading', '3');
+  assert.equal(second.status, 'done', JSON.stringify(second));
+  const status = await rig.status(first.transferId);
+  assert.equal(status.status, 'unknown', JSON.stringify(status));
+  assert.doesNotMatch(status.message, /[Nn]othing (was )?moved/);
+  assert.equal((await rig.status(second.transferId)).status, 'done');
+  assert.equal(rig.sent('POST', '/api/v4/wallet/transfers').length, 2);
+});
+
+test("a lost transfer that did move resolves done on the account book row that is not another transfer's", async () => {
+  const { table, book } = routes();
+  const rig = await transferRig('gate', table);
+  const post = table['POST /api/v4/wallet/transfers'];
+  // The first transfer arrives and moves five minutes before the later one; its answer is lost.
+  rig.routes['POST /api/v4/wallet/transfers'] = (request) => {
+    post(request);
+    book.at(-1).time = Date.now() / 1000 - 300;
+    throw new TypeError('fetch failed: socket hang up');
+  };
+  const first = await rig.transfer('to_trading', '3', { now: () => Date.now() - 600_000 });
+  assert.equal(first.status, 'unknown', JSON.stringify(first));
+  rig.routes['POST /api/v4/wallet/transfers'] = post;
+  const second = await rig.transfer('to_trading', '3');
+  assert.equal(second.status, 'done', JSON.stringify(second));
+  assert.equal(book.length, 2);
+  const status = await rig.status(first.transferId);
+  assert.equal(status.status, 'done', JSON.stringify(status));
+  // A third identical transfer, lost with nothing moved: both rows are already other transfers' evidence.
+  rig.routes['POST /api/v4/wallet/transfers'] = lost;
+  const third = await rig.transfer('to_trading', '3', { now: () => Date.now() - 900_000 });
+  assert.equal((await rig.status(third.transferId)).status, 'unknown');
+});

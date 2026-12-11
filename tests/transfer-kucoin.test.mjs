@@ -227,3 +227,58 @@ test('a lost response is matched in the ledger (direction, amount, after the jou
   assert.equal((await uta.status(lostUta.transferId)).status, 'unknown');
   assert.equal(uaLedger.length, 0);
 });
+
+// Repair round 1: a ledger row that is already the evidence of another journaled transfer's done is never a
+// candidate for a different transfer (decision 6).
+const lostAfter = (handler) => (request) => {
+  handler(request);
+  throw new TypeError('fetch failed: socket hang up');
+};
+
+test('a lost transfer never resolves done on the ledger row of a later identical transfer (Classic and UTA)', async () => {
+  for (const [extra, post] of [
+    [{}, 'POST /api/v3/accounts/universal-transfer'],
+    [UNIFIED, 'POST /api/ua/v2/account/transfer'],
+  ]) {
+    const { table } = routes(extra);
+    const rig = await transferRig('kucoin', table);
+    rig.routes[post] = lost;
+    const first = await rig.transfer('to_trading', '2');
+    assert.equal(first.status, 'unknown', JSON.stringify(first));
+    rig.routes[post] = table[post];
+    const second = await rig.transfer('to_trading', '2');
+    assert.equal(second.status, 'done', JSON.stringify(second));
+    const status = await rig.status(first.transferId);
+    assert.equal(status.status, 'unknown', `${post}: ${JSON.stringify(status)}`);
+    assert.doesNotMatch(status.message, /[Nn]othing (was )?moved/);
+    assert.equal((await rig.status(second.transferId)).status, 'done');
+    assert.equal(rig.sent('POST', post.slice(5)).length, 2);
+  }
+});
+
+test("a lost transfer that did move resolves done on the ledger row that is not another transfer's (Classic and UTA)", async () => {
+  for (const [extra, post] of [
+    [{}, 'POST /api/v3/accounts/universal-transfer'],
+    [UNIFIED, 'POST /api/ua/v2/account/transfer'],
+  ]) {
+    const { table, ledger, uaLedger } = routes(extra);
+    const rig = await transferRig('kucoin', table);
+    // The first transfer arrives and moves, a second before the later one is journaled; its answer is lost.
+    rig.routes[post] = lostAfter((request) => {
+      table[post](request);
+      const row = (extra === UNIFIED ? uaLedger : ledger).at(-1);
+      if (extra === UNIFIED) row.ts = (Date.now() - 1000) * 1_000_000;
+      else row.createdAt = Date.now() - 1000;
+    });
+    const first = await rig.transfer('to_trading', '2', { now: () => Date.now() - 600_000 });
+    assert.equal(first.status, 'unknown', JSON.stringify(first));
+    rig.routes[post] = table[post];
+    const second = await rig.transfer('to_trading', '2');
+    assert.equal(second.status, 'done', JSON.stringify(second));
+    assert.equal((extra === UNIFIED ? uaLedger : ledger).length, 2);
+    const status = await rig.status(first.transferId);
+    assert.equal(status.status, 'done', `${post}: ${JSON.stringify(status)}`);
+    assert.match(status.message, /moved 2 USDT/);
+    assert.equal((await rig.status(second.transferId)).status, 'done');
+  }
+});

@@ -428,7 +428,10 @@ with no candidate or with more than one; an `unknown` answer says where to check
 `exchange_transfer_status` resolves by client id where the exchange has one and a lookup for it (Bybit `transferId`,
 OKX `clientId`, Bitget `clientOid`); otherwise by direction, amount and time after the journaled time in the
 exchange's history (Binance transfer history, Gate futures account book `dnw`, KuCoin ledger, MEXC transfer
-history, WhiteBIT transfer history), where a record another journaled transfer holds is no candidate.
+history, WhiteBIT transfer history), where a record another journaled transfer holds is no candidate: its
+exchange id or the record its `done` rests on, and for a Gate transfer done by its `tx_id` the one matching record
+between its journaled time and its done check (± 60 s; with none or several there, every matching record from that
+window's start on).
 
 **After a top-up.** `topup_prepare` with `thenToTrading: true` reads the account mode (no plan when it is unknown),
 records `thenToTrading` `{account, mode, depositAccount, depositCreditsTrading}` in the plan (part of its hash) and
