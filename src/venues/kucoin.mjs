@@ -36,6 +36,7 @@ import {
   statusFrom,
   typeProblem,
 } from './common.mjs';
+import { uaRequest } from '../transfers/kucoin-ua.mjs';
 import { tracksWireTypes } from './wire.mjs';
 
 const VENUE = 'KuCoin';
@@ -81,8 +82,22 @@ const DEPOSIT_STATUS = Object.freeze({
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
-export function createKucoinVenue(client) {
+/**
+ * `mode` (Phase B, decision 9): 'classic' (default), or 'uta' for a unified account, which reads
+ * https://www.kucoin.com/docs-new/v2/rest/ua/deposit-address (GET /api/ua/v2/asset/deposit/address?currency=USDT:
+ * rows {address, memo, chain (lowercase id), currency, contractAddress, toAccountType}; fundkit sends no chain,
+ * since with one "the address for that network may be created") and
+ * https://www.kucoin.com/docs-new/v2/rest/ua/deposit-history (GET /api/ua/v2/asset/deposit/history: data
+ * {currentPage, pageSize, totalPage, items[] {currency, chain, status, amount, walletTxId}}), both signed by
+ * fundkit (src/transfers/kucoin-ua.mjs). The UA history documents the status SUCCESS; the other statuses are
+ * read with the Classic table. Not live-verified.
+ */
+export function createKucoinVenue(client, { mode = 'classic' } = {}) {
   const tracked = tracksWireTypes(client);
+  const uta = mode === 'uta';
+  /** One page of the deposit list: Classic GET /api/v1/deposits, or the UA v2 history. */
+  const depositsPage = (params) =>
+    uta ? uaRequest(client, 'GET', 'asset/deposit/history', params) : client.privateGetDeposits(params);
 
   /** The `data` of a KuCoin answer with code "200000", or a BAD_RESPONSE hold. */
   function dataOf(response, what) {
@@ -107,6 +122,32 @@ export function createKucoinVenue(client) {
     return published;
   }
 
+  /** The UA v2 deposit address of the chain: exactly one row, its contract checked; `toAccountType` kept. */
+  async function utaAddress(network, id) {
+    const data = dataOf(
+      await uaRequest(client, 'GET', 'asset/deposit/address', { currency: COIN }),
+      'deposit addresses',
+    );
+    if (data === null || data === undefined) throw addressMissing(VENUE, network);
+    const rows = rowsOf(data, 'the KuCoin deposit address list').filter(
+      (row) => typeof row.chain === 'string' && row.chain.toLowerCase() === id && row.currency === COIN,
+    );
+    if (rows.length === 0) throw addressMissing(VENUE, network);
+    const row = only(rows, `KuCoin USDT deposit address on ${id}`);
+    contractOk(network, row);
+    noMemo(row.memo, { venue: VENUE, field: 'memo', network });
+    requireType(row, 'address', 'string', { tracked, what: 'the KuCoin deposit address row' });
+    const creditsTo = typeProblem(row, 'toAccountType', 'string', { tracked }) ? null : row.toAccountType;
+    const found = {
+      address: checkRecipient(row.address, network),
+      memo: null,
+      source: `KuCoin GET /api/ua/v2/asset/deposit/address (chain ${id}, account ${row.toAccountType})`,
+      readAt: nowIso(),
+    };
+    Object.defineProperty(found, 'creditsTo', { value: creditsTo, enumerable: false });
+    return found;
+  }
+
   return {
     exchange: 'kucoin',
     label: VENUE,
@@ -115,7 +156,7 @@ export function createKucoinVenue(client) {
       await probeKey(
         VENUE,
         'the "General" permission (read only; no withdrawal)',
-        () => client.privateGetDeposits({ currency: COIN, currentPage: 1, pageSize: 10 }),
+        () => depositsPage({ currency: COIN, currentPage: 1, pageSize: 10 }),
         { passphrase: true },
       );
     },
@@ -162,6 +203,7 @@ export function createKucoinVenue(client) {
     /** GET /api/v3/deposit-addresses?currency=USDT&chain=<chainId>: exactly one row of the chain. */
     async depositAddress(network) {
       const id = network.ids.kucoin;
+      if (uta) return utaAddress(network, id);
       const data = dataOf(
         await client.privateGetDepositAddresses({ currency: COIN, chain: id, version: 'v3' }),
         'deposit addresses',
@@ -212,7 +254,7 @@ export function createKucoinVenue(client) {
           }
           budget.take(`page ${page} of ${of(i)}`);
           const data = dataOf(
-            await client.privateGetDeposits({
+            await depositsPage({
               currency: COIN,
               ...range,
               currentPage: page,

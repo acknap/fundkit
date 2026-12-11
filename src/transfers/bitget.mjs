@@ -143,6 +143,7 @@ export function createBitgetTransfers(client) {
         throw hold(
           'ACCOUNT_MODE_UNKNOWN',
           `fundkit cannot read the Bitget account mode (${error?.code === 'BAD_RESPONSE' ? error.message : (errorBody(error)?.msg ?? error?.name ?? 'error')}). Nothing was moved.`,
+          { readError: error },
         );
       }
       const problem = typeProblem(data, 'accountMode', 'string', { tracked });

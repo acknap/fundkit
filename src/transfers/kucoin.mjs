@@ -54,6 +54,7 @@ export async function kucoinMode(client) {
     throw hold(
       'ACCOUNT_MODE_UNKNOWN',
       `fundkit cannot read the KuCoin account mode (${errorBody(error)?.msg ?? error?.name ?? 'error'}). Nothing was moved.`,
+      { readError: error },
     );
   }
   const tracked = tracksWireTypes(client);

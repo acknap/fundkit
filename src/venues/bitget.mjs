@@ -58,8 +58,25 @@ const DEPOSIT_STATUS = Object.freeze({
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
-export function createBitgetVenue(client) {
+/**
+ * `mode` (Phase B, decision 9): 'classic' (default) reads the v2 wallet endpoints; 'uta' (a unified trading
+ * account) the v3 ones, https://www.bitget.com/docs/catalog/account/deposit-withdrawal (read 2026-12-11):
+ * GET /api/v3/account/deposit-address (coin, chain): {address, chain, coin, tag}; GET
+ * /api/v3/account/deposit-records (startTime and endTime required, coin, limit up to 100, cursor "the smallest
+ * orderId" of the previous page): {orderId, recordId ("For on_chain deposits it holds the on-chain hash"),
+ * coin, dest, size, status pending / success / fail, chain}. UTA mgt. (read). Not live-verified.
+ */
+export function createBitgetVenue(client, { mode = 'classic' } = {}) {
   const tracked = tracksWireTypes(client);
+  const uta = mode === 'uta';
+  /** The deposit records page: v2 pages with `idLessThan`, v3 with `cursor` (the same last orderId). */
+  const records = ({ idLessThan, ...params }) =>
+    uta
+      ? client.privateUtaGetV3AccountDepositRecords({
+          ...params,
+          ...(idLessThan ? { cursor: idLessThan } : {}),
+        })
+      : client.privateSpotGetV2SpotWalletDepositRecords({ ...params, ...(idLessThan ? { idLessThan } : {}) });
 
   /** The `data` of a Bitget answer with code "00000", or a BAD_RESPONSE hold. */
   function dataOf(response, what) {
@@ -90,13 +107,7 @@ export function createBitgetVenue(client) {
       await probeKey(
         VENUE,
         'the read-only permission for the wallet (no withdrawal, no trading)',
-        () =>
-          client.privateSpotGetV2SpotWalletDepositRecords({
-            coin: COIN,
-            startTime: now - 60 * 60_000,
-            endTime: now,
-            limit: 1,
-          }),
+        () => records({ coin: COIN, startTime: now - 60 * 60_000, endTime: now, limit: 1 }),
         { passphrase: true },
       );
     },
@@ -163,7 +174,9 @@ export function createBitgetVenue(client) {
     async depositAddress(network) {
       const id = network.ids.bitget;
       const data = dataOf(
-        await client.privateSpotGetV2SpotWalletDepositAddress({ coin: COIN, chain: id }),
+        uta
+          ? await client.privateUtaGetV3AccountDepositAddress({ coin: COIN, chain: id })
+          : await client.privateSpotGetV2SpotWalletDepositAddress({ coin: COIN, chain: id }),
         'deposit address',
       );
       if (!isObject(data)) throw addressMissing(VENUE, network);
@@ -189,7 +202,7 @@ export function createBitgetVenue(client) {
       return {
         address: checkRecipient(data.address, network),
         memo: null,
-        source: `Bitget GET /api/v2/spot/wallet/deposit-address (chain ${id})`,
+        source: `Bitget GET ${uta ? '/api/v3/account/deposit-address' : '/api/v2/spot/wallet/deposit-address'} (chain ${id})`,
         readAt: nowIso(),
       };
     },
@@ -204,7 +217,7 @@ export function createBitgetVenue(client) {
       const start = Number.isFinite(since) ? since : until - RECORDS_MAX_DAYS * 24 * 60 * 60_000 + 60_000;
       const windows = lookupWindows(start, RECORDS_MAX_DAYS, until);
       const budget = requestBudget(VENUE, RECORDS_MAX_REQUESTS);
-      const search = historySearch(txHash, 'tradeId', { tracked });
+      const search = historySearch(txHash, uta ? 'recordId' : 'tradeId', { tracked });
       const of = (i) => `search interval ${i + 1} of ${windows.length}`;
       let row;
       let incomplete = null;
@@ -218,7 +231,7 @@ export function createBitgetVenue(client) {
           budget.take(`page ${page} of ${of(i)}`);
           const rows = rowsOf(
             dataOf(
-              await client.privateSpotGetV2SpotWalletDepositRecords({
+              await records({
                 coin: COIN,
                 ...windows[i],
                 limit: RECORDS_PAGE,

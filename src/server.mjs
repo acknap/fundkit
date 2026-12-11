@@ -73,7 +73,8 @@ export function createFundkitServer(options = {}) {
     server,
     credentials,
     journal,
-    makeVenue: async (exchange, keys) => createVenue(exchange, await clientFor(exchange, keys)),
+    makeVenue: async (exchange, keys) =>
+      createVenue(exchange, await clientFor(exchange, keys), { detectMode: true }),
     makeChain: (network) => createChain(network, { env }),
     now: options.now ?? Date.now,
     log,
