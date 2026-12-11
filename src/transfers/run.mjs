@@ -18,8 +18,9 @@ const NOTHING_MOVED = 'Nothing was moved.';
 const NEVER_AGAIN = 'fundkit never sends this transfer again';
 
 /** A hold answer: nothing was journaled or sent. */
-export function holdAnswer(error) {
-  return { error: error.code, hold: true, message: error.message, nothingMoved: true };
+export function holdAnswer(error, scrub = String) {
+  // `scrub` redacts the session's secret values: a hold may quote an exchange's answer.
+  return { error: error.code, hold: true, message: scrub(error.message), nothingMoved: true };
 }
 
 /**
@@ -322,7 +323,7 @@ export async function executeTransfer({
         adapter,
       );
     }
-    if (isHold(error)) return holdAnswer(error);
+    if (isHold(error)) return holdAnswer(error, scrub);
     return holdAnswer(
       hold(
         'EXCHANGE_ERROR',

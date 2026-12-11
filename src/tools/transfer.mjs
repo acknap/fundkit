@@ -78,7 +78,7 @@ export function createTransferTools({ credentials, journal, adapterFor, log, now
 
   /** An exchange read that failed: a hold (nothing moved), the secret values redacted. */
   function readFailure(label, error) {
-    if (isHold(error)) return holdAnswer(error);
+    if (isHold(error)) return holdAnswer(error, scrub);
     const message = scrub(error?.message ?? String(error));
     log(`transfer read failed: ${message}`);
     return {
@@ -185,7 +185,14 @@ export function createTransferTools({ credentials, journal, adapterFor, log, now
   async function planThen(exchange, deposit) {
     const { adapter, needed } = await adapterOf(exchange, null);
     if (needed) throw hold('CREDENTIALS_NEEDED', needed.message);
-    const context = await adapter.detect();
+    let context;
+    try {
+      context = await adapter.detect();
+    } catch (error) {
+      // The hold may quote the exchange's answer: redacted before it reaches the top-up result.
+      if (isHold(error)) throw hold(error.code, scrub(error.message));
+      throw error;
+    }
     const creditsTo = typeof deposit?.creditsTo === 'string' ? deposit.creditsTo : null;
     return {
       account: context.trading,
