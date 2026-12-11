@@ -6,6 +6,7 @@ import test from 'node:test';
 import { answer, lost, transferRig } from './transfer-rig.mjs';
 
 const NOW = Date.now();
+const DAY = 24 * 60 * 60_000;
 const CLASSIC = answer(400, { code: -21001, msg: 'Request ID is not a Portfolio Margin Account.' });
 
 function routes(extra = {}) {
@@ -334,4 +335,166 @@ test('two moves, two transfers: both are done, on distinct rows (the later one a
     assert.equal(later.status, 'done', `${laterLost}: ${JSON.stringify(later)}`);
     assert.equal(later.exchangeId, '701');
   }
+});
+
+// Repair round 3, H2 (owner's live check on 652e2fa): transfers Binance accepted with tranId 441967402081
+// (MAIN_UMFUTURE) and 442005469111 (UMFUTURE_MAIN) moved and were listed in Binance's transfer history, but
+// fundkit never found them. Binance records the time of a universal transfer in whole seconds (its documented
+// response example: "timestamp": 1544433328000; ccxt's recorded answer: "timestamp": 1614640878000) and filters
+// GET /sapi/v1/asset/transfer by startTime itself: with startTime = the journaled time in milliseconds, a transfer
+// made within the same second as it was journaled is never listed.
+
+/**
+ * GET /sapi/v1/asset/transfer as Binance documents it (developers.binance.com, "Query User Universal Transfer
+ * History"): type mandatory; startTime/endTime filter on the record's timestamp (the last 7 days when neither is
+ * sent); current (default 1) and size (default 10, max 100) page the rows. The body is written by hand so that
+ * tranId is the exact JSON integer token Binance sends; total 0 comes without rows.
+ */
+function documentedHistory(history, queries) {
+  return (request) => {
+    const query = request.query;
+    queries.push(query);
+    assert.ok(query.type, 'type is mandatory');
+    const size = query.size === undefined ? 10 : Number(query.size);
+    const current = query.current === undefined ? 1 : Number(query.current);
+    assert.ok(size >= 1 && size <= 100 && current >= 1, JSON.stringify(query));
+    const now = Date.now();
+    const start = query.startTime === undefined ? now - 7 * DAY : Number(query.startTime);
+    const end = query.endTime === undefined ? now : Number(query.endTime);
+    const rows = history
+      .filter((row) => row.type === query.type && row.timestamp >= start && row.timestamp <= end)
+      .sort((a, b) => b.timestamp - a.timestamp);
+    if (rows.length === 0) return '{"total":0}';
+    const page = rows
+      .slice((current - 1) * size, current * size)
+      .map(
+        (row) =>
+          `{"asset":"USDT","amount":${JSON.stringify(row.amount)},"type":"${row.type}",` +
+          `"status":"${row.status}","tranId":${row.tranId},"timestamp":${row.timestamp}}`,
+      );
+    return `{"total":${rows.length},"rows":[${page.join(',')}]}`;
+  };
+}
+
+/**
+ * A rig whose POST /sapi/v1/asset/transfer moves the money at Binance's clock `at` (ms), lists the record at
+ * its whole second, and answers `tranIds` in turn (each a JSON integer token, as text).
+ */
+async function liveLikeRig(tranIds, { at }) {
+  const history = [];
+  const queries = [];
+  const { table } = routes();
+  const rig = await transferRig('binance', {
+    ...table,
+    'POST /sapi/v1/asset/transfer': (request) => {
+      const params = { ...request.query, ...(request.body ?? {}) };
+      const tranId = tranIds.shift();
+      history.push({
+        amount: params.amount,
+        type: params.type,
+        status: 'CONFIRMED',
+        tranId,
+        timestamp: Math.floor(at / 1000) * 1000,
+      });
+      return `{"tranId":${tranId}}`;
+    },
+    'GET /sapi/v1/asset/transfer': documentedHistory(history, queries),
+  });
+  return { rig, history, queries };
+}
+
+test('H2: a transfer Binance lists by its tranId (441967402081, 442005469111) at the whole second it was journaled in: done', async () => {
+  // Journaled half a second into a second; Binance takes it 200 ms later, in the same second.
+  const journaled = (Math.floor(Date.now() / 1000) - 30) * 1000 + 500;
+  const { rig, queries } = await liveLikeRig(['441967402081', '442005469111'], { at: journaled + 200 });
+  const inward = await rig.transfer('to_trading', '1', { now: () => journaled });
+  assert.equal(inward.status, 'done', JSON.stringify(inward));
+  assert.equal(inward.exchangeId, '441967402081');
+  assert.equal(inward.exchangeCode, 'CONFIRMED');
+  const outward = await rig.transfer('to_deposit', '1', { now: () => journaled });
+  assert.equal(outward.status, 'done', JSON.stringify(outward));
+  assert.equal(outward.exchangeId, '442005469111');
+  assert.deepEqual(
+    queries.map((query) => query.type),
+    ['MAIN_UMFUTURE', 'UMFUTURE_MAIN'],
+  );
+  for (const query of queries) {
+    assert.ok(Number(query.startTime) <= Math.floor(journaled / 1000) * 1000, JSON.stringify(query));
+    assert.ok(Number(query.endTime) >= journaled, JSON.stringify(query));
+    assert.equal(query.current, '1');
+    assert.equal(query.size, '100');
+  }
+});
+
+test('H2: a tranId listed only later resolves done on exchange_transfer_status (the records of 652e2fa)', async () => {
+  const journaled = (Math.floor(Date.now() / 1000) - 600) * 1000 + 900;
+  const { rig, history } = await liveLikeRig(['441967402081'], { at: journaled + 50 });
+  const listed = [];
+  const post = rig.routes['POST /sapi/v1/asset/transfer'];
+  rig.routes['POST /sapi/v1/asset/transfer'] = (request) => {
+    const reply = post(request);
+    listed.push(history.pop()); // Binance lists it a little later
+    return reply;
+  };
+  const sent = await rig.transfer('to_trading', '1', { now: () => journaled });
+  assert.equal(sent.status, 'unknown', JSON.stringify(sent));
+  assert.match(sent.exchangeText, /tranId 441967402081/);
+  history.push(...listed);
+  const status = await rig.status(sent.transferId);
+  assert.equal(status.status, 'done', JSON.stringify(status));
+  assert.equal(status.exchangeId, '441967402081');
+});
+
+test('H2: tranId is compared exactly: 9007199254740993 is not 9007199254740992 (above 2^53)', async () => {
+  const journaled = (Math.floor(Date.now() / 1000) - 30) * 1000 + 100;
+  const { rig, history } = await liveLikeRig(['9007199254740993'], { at: journaled + 100 });
+  // Another transfer whose tranId is the same JS number, failed, in the same second.
+  history.push({
+    amount: '1',
+    type: 'MAIN_UMFUTURE',
+    status: 'FAILED',
+    tranId: '9007199254740992',
+    timestamp: Math.floor(journaled / 1000) * 1000,
+  });
+  const done = await rig.transfer('to_trading', '1', { now: () => journaled });
+  assert.equal(done.status, 'done', JSON.stringify(done));
+  assert.equal(done.exchangeId, '9007199254740993');
+  assert.equal(done.exchangeCode, 'CONFIRMED');
+});
+
+test('H2: a lost answer that moved in the second it was journaled is found by amount (same cause)', async () => {
+  const journaled = (Math.floor(Date.now() / 1000) - 30) * 1000 + 700;
+  const { rig } = await liveLikeRig(['441967402099'], { at: journaled + 100 });
+  const post = rig.routes['POST /sapi/v1/asset/transfer'];
+  rig.routes['POST /sapi/v1/asset/transfer'] = (request) => {
+    post(request);
+    throw new TypeError('fetch failed: socket hang up');
+  };
+  const sent = await rig.transfer('to_trading', '2', { now: () => journaled });
+  assert.equal(sent.status, 'unknown', JSON.stringify(sent));
+  const status = await rig.status(sent.transferId);
+  assert.equal(status.status, 'done', JSON.stringify(status));
+  assert.equal(status.exchangeId, '441967402099');
+});
+
+test('H2: more than one page of history: the tranId on page 2 is found (current/size paging)', async () => {
+  const journaled = (Math.floor(Date.now() / 1000) - 30) * 1000 + 500;
+  const { rig, history, queries } = await liveLikeRig(['442005469111'], { at: journaled + 100 });
+  for (let i = 0; i < 150; i += 1) {
+    history.push({
+      amount: '5',
+      type: 'MAIN_UMFUTURE',
+      status: 'CONFIRMED',
+      tranId: String(442005469200 + i),
+      // Later transfers, ten per whole second, all before now: newest first, so this one is on page 2.
+      timestamp: Math.floor(journaled / 1000) * 1000 + 1000 + Math.floor(i / 10) * 1000,
+    });
+  }
+  const done = await rig.transfer('to_trading', '1', { now: () => journaled });
+  assert.equal(done.status, 'done', JSON.stringify(done));
+  assert.equal(done.exchangeId, '442005469111');
+  assert.deepEqual(
+    queries.map((query) => query.current),
+    ['1', '2'],
+  );
 });

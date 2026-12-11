@@ -7,7 +7,8 @@
 //   to enable `Permits Universal Transfer`", the type enum: MAIN_UMFUTURE, UMFUTURE_MAIN, FUNDING_UMFUTURE,
 //   UMFUTURE_FUNDING, MAIN_MARGIN, MARGIN_MAIN, FUNDING_MARGIN, MARGIN_FUNDING; answer {tranId} int64),
 //   GET /sapi/v1/asset/transfer (rows asset, amount (string), type, status "CONFIRMED / FAILED / PENDING",
-//   tranId (int64), timestamp (ms); last 7 days without times; size max 100), POST /sapi/v3/asset/getUserAsset
+//   tranId (int64), timestamp (ms); last 7 days without times; size max 100; Binance filters by startTime and
+//   endTime itself), POST /sapi/v3/asset/getUserAsset
 //   ("just for positive data": `free`), POST /sapi/v1/asset/get-funding-asset (`free`), GET
 //   /sapi/v1/portfolio/account.
 // - https://developers.binance.com/docs/derivatives/portfolio-margin-pro/account/Get-Portfolio-Margin-Pro-Account-Info:
@@ -19,12 +20,18 @@
 //   `amount` and GET /papi/v1/balance `crossMarginBorrowed`; PM Pro GET /fapi/v1/pmAccountInfo
 //   `maxWithdrawAmount` and GET /sapi/v1/portfolio/balance `crossMarginBorrowed` (developers.binance.com,
 //   derivatives docs). Binance documents no transfer precision: 8 decimals.
+// - A transfer's history `timestamp` is a whole second (the documented example "timestamp": 1544433328000; ccxt's
+//   recorded answer "timestamp": 1614640878000), so it can be earlier than the journaled time in milliseconds:
+//   the history is read from the journaled time less CLOCK_SLACK_MS, and a row without the transfer's tranId is a
+//   candidate from the journaled time's whole second on (H2, owner's live check on 652e2fa). tranId is read from
+//   its JSON integer token on the wire and compared as that text, never as a JS number.
 
 import { compareDecimal } from '../amount.mjs';
 import { hold } from '../errors.mjs';
 import { COIN, integerOf, requireType, rowsOf, typeProblem } from '../venues/common.mjs';
-import { tracksWireTypes } from '../venues/wire.mjs';
+import { tracksWireTypes, wireNumberText, wireType } from '../venues/wire.mjs';
 import {
+  CLOCK_SLACK_MS,
   codeOf,
   DEFAULT_PRECISION,
   decimalField,
@@ -70,6 +77,24 @@ const MODES = Object.freeze({
   PM_3: { mode: 'pmpro', modeText: 'Portfolio Margin Pro SPAN (PM_3)' },
 });
 
+/** The start of the whole second of `ms`: Binance's resolution for a transfer's history timestamp. */
+const wholeSecond = (ms) => Math.floor(ms / 1000) * 1000;
+
+/**
+ * The exact decimal text of an int64-documented tranId: the JSON integer token as sent (wire.mjs), or the digit
+ * string ccxt re-quoted it to; for an untracked row, a safe JS integer. Null for anything else.
+ */
+function exactTranId(holder) {
+  const value = holder?.tranId;
+  const sent = wireType(holder, 'tranId');
+  if (sent === 'number') {
+    const text = wireNumberText(holder, 'tranId');
+    return typeof text === 'string' && /^\d+$/.test(text) ? text : null;
+  }
+  if (sent !== undefined) return null;
+  return Number.isSafeInteger(value) && value >= 0 ? String(value) : null;
+}
+
 function modeUnknown(why) {
   return hold(
     'ACCOUNT_MODE_UNKNOWN',
@@ -99,7 +124,7 @@ export function createBinanceTransfers(client) {
     for (let current = 1; current <= HISTORY_PAGES; current += 1) {
       const answer = await client.sapiGetAssetTransfer({
         type: typeOf(record),
-        startTime: since,
+        startTime: since - CLOCK_SLACK_MS,
         endTime: Date.now(),
         current,
         size: 100,
@@ -118,7 +143,7 @@ export function createBinanceTransfers(client) {
   function rowOutcome(row) {
     requireType(row, 'status', 'string', { tracked, what: 'the Binance transfer record' });
     const known = Object.hasOwn(HISTORY, row.status) ? HISTORY[row.status] : null;
-    const exchangeId = String(row.tranId);
+    const exchangeId = exactTranId(row);
     if (!known) {
       return {
         state: 'unknown',
@@ -138,13 +163,13 @@ export function createBinanceTransfers(client) {
     const { rows, complete } = await historyRows(record);
     const usable = rows.filter(
       (row) =>
-        !typeProblem(row, 'tranId', 'integer', { tracked }) &&
+        exactTranId(row) !== null &&
         !typeProblem(row, 'timestamp', 'integer', { tracked }) &&
         !typeProblem(row, 'amount', 'string', { tracked }),
     );
     const id = record.outcome?.exchangeId;
     if (id) {
-      const own = usable.filter((row) => String(row.tranId) === id);
+      const own = usable.filter((row) => exactTranId(row) === id);
       if (own.length === 1) return rowOutcome(own[0]);
       return {
         state: 'unknown',
@@ -155,12 +180,12 @@ export function createBinanceTransfers(client) {
     const matches = usable.filter(
       (row) =>
         row.asset === COIN &&
-        integerOf(row.timestamp) >= since &&
+        integerOf(row.timestamp) >= wholeSecond(since) &&
         /^\d+(?:\.\d+)?$/.test(row.amount) &&
         compareDecimal(row.amount, record.amount) === 0,
     );
     const { row, reason } = ownRow(matches, {
-      idOf: (entry) => entry.tranId,
+      idOf: (entry) => exactTranId(entry),
       timeOf: (entry) => integerOf(entry.timestamp),
       record,
       claimed,
@@ -301,9 +326,11 @@ export function createBinanceTransfers(client) {
         const body = errorBody(error);
         return failedOutcome(LABEL, codeOf(body, 'code'), CODES, error);
       }
-      const problem = typeProblem(answer, 'tranId', 'integer', { tracked });
-      if (problem) return { state: 'unknown', exchangeText: `the Binance answer's tranId is ${problem}` };
-      const exchangeId = String(answer.tranId);
+      const exchangeId = exactTranId(answer);
+      if (exchangeId === null) {
+        const problem = typeProblem(answer, 'tranId', 'integer', { tracked }) ?? 'not a JSON integer';
+        return { state: 'unknown', exchangeText: `the Binance answer's tranId is ${problem}` };
+      }
       try {
         return await lookUp({ ...record, outcome: { exchangeId } });
       } catch {
