@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { answer, lost, transferRig } from './transfer-rig.mjs';
+import { transferSession } from './transfer-session.mjs';
 
 const fail = (code, msg) => answer(400, { code, msg });
 
@@ -17,8 +18,9 @@ function routes(extra = {}) {
       data: {
         currency: 'USDT',
         positionMargin: 0,
-        availableBalance: 9,
-        cashBalance: 9,
+        availableBalance: 12.5,
+        cashBalance: 10.25,
+        // Not documented and not read (spec v2, decision 2); present so a read of it would show.
         availableCash: '8.5',
         frozenBalance: 0,
         equity: 9,
@@ -53,7 +55,7 @@ function routes(extra = {}) {
   return { table, history };
 }
 
-test('SPOT -> FUTURES with the exact parameters; the transfer read by tranId SUCCESS is done; max is availableCash', async () => {
+test('SPOT -> FUTURES with the exact parameters; the transfer read by tranId SUCCESS is done; max is the transferable figure', async () => {
   const rig = await transferRig('mexc', routes().table);
   const context = await rig.adapter.detect();
   assert.deepEqual([context.deposit, context.trading, context.needed], ['SPOT', 'FUTURES', true]);
@@ -65,24 +67,97 @@ test('SPOT -> FUTURES with the exact parameters; the transfer read by tranId SUC
     { from: 'SPOT', to: 'FUTURES', asset: 'USDT', amount: '10' },
   );
   const max = await rig.transfer('to_deposit', 'max');
-  assert.equal(max.amount, '8.5', JSON.stringify(max));
+  assert.equal(max.amount, '10.25', JSON.stringify(max));
   assert.equal(rig.sent('POST', '/api/v3/capital/transfer')[1].fromAccountType, 'FUTURES');
   assert.equal((await rig.transfer('to_trading', '50.6')).error, 'TRANSFER_EXCEEDS_AVAILABLE');
 });
 
-test('availableCash as a JSON number (MEXC documents the futures asset fields as numbers) holds; nothing is sent', async () => {
+/** A futures asset answer whose `data` has the given fields (JSON numbers stay numbers on the wire). */
+const assetRoute = (data) => ({
+  'GET /api/v1/private/account/asset/USDT': { success: true, code: 0, data: { currency: 'USDT', ...data } },
+});
+
+test('spec v2: transferable out of FUTURES is the smaller of availableBalance and cashBalance (JSON numbers)', async () => {
+  const rig = await transferRig('mexc', routes().table);
+  const figure = await rig.adapter.tradingTransferable(await rig.adapter.detect());
+  assert.deepEqual(figure, {
+    amount: '10.25',
+    field: 'the smaller of availableBalance and cashBalance (/api/v1/private/account/asset/USDT)',
+  });
+  const max = await rig.transfer('to_deposit', 'max');
+  assert.equal(max.status, 'done', JSON.stringify(max));
+  assert.equal(max.amount, '10.25');
+  const [sent] = rig.sent('POST', '/api/v3/capital/transfer');
+  assert.deepEqual(
+    { from: sent.fromAccountType, to: sent.toAccountType, amount: sent.amount },
+    { from: 'FUTURES', to: 'SPOT', amount: '10.25' },
+  );
+
+  const smaller = await transferRig(
+    'mexc',
+    routes(assetRoute({ availableBalance: 3.1, cashBalance: 7 })).table,
+  );
+  assert.equal((await smaller.adapter.tradingTransferable(await smaller.adapter.detect())).amount, '3.1');
+});
+
+test('spec v2: to_deposit above the smaller figure is TRANSFER_EXCEEDS_AVAILABLE; nothing reaches the exchange', async () => {
+  const rig = await transferRig(
+    'mexc',
+    routes(assetRoute({ availableBalance: 12.5, cashBalance: 10.25 })).table,
+  );
+  const over = await rig.transfer('to_deposit', '11');
+  assert.equal(over.error, 'TRANSFER_EXCEEDS_AVAILABLE', JSON.stringify(over));
+  assert.equal(over.nothingMoved, true);
+  assert.equal(rig.sent('POST', '/api/v3/capital/transfer').length, 0);
+});
+
+test('spec v2: both fields are read exactly from their wire text, never through a JS number', async () => {
+  // Digits a JS number cannot hold: through Number() this would be 1.1234567890123457.
+  const text =
+    '{"success":true,"code":0,"data":{"currency":"USDT","availableBalance":1.12345678901234567890,"cashBalance":2}}';
+  const rig = await transferRig('mexc', routes({ 'GET /api/v1/private/account/asset/USDT': text }).table);
+  const figure = await rig.adapter.tradingTransferable(await rig.adapter.detect());
+  assert.equal(figure.amount, '1.12345678901234567890');
+});
+
+test('spec v2: an unreadable availableBalance or cashBalance, or availableCash alone, holds; nothing is moved', async () => {
   for (const data of [
-    { currency: 'USDT', availableCash: 8.5 },
-    { currency: 'USDT', cashBalance: '9' },
+    { cashBalance: 10.25 }, // availableBalance missing
+    { availableBalance: 12.5 }, // cashBalance missing
+    { availableBalance: 1e-7, cashBalance: 10.25 }, // exponent syntax on the wire ("1e-7")
+    { availableBalance: 12.5, cashBalance: 1e-7 },
+    { availableBalance: -1, cashBalance: 10.25 }, // negative
+    { availableBalance: 12.5, cashBalance: -0.5 },
+    { availableBalance: '12.5', cashBalance: 10.25 }, // a JSON string where a number is documented
+    { availableBalance: 12.5, cashBalance: '10.25' },
+    { availableCash: '8.5' }, // the v1 field alone
+    { availableCash: 8.5 },
   ]) {
-    const rig = await transferRig(
-      'mexc',
-      routes({ 'GET /api/v1/private/account/asset/USDT': { success: true, code: 0, data } }).table,
-    );
-    const held = await rig.transfer('to_deposit', '1');
-    assert.equal(held.error, 'TRANSFER_AVAILABLE_UNREADABLE', JSON.stringify(data));
-    assert.equal(rig.sent('POST', '/api/v3/capital/transfer').length, 0);
+    const rig = await transferRig('mexc', routes(assetRoute(data)).table);
+    for (const amount of ['1', 'max']) {
+      const held = await rig.transfer('to_deposit', amount);
+      assert.equal(held.error, 'TRANSFER_AVAILABLE_UNREADABLE', `${JSON.stringify(data)} ${amount}`);
+      assert.equal(held.hold, true);
+      assert.equal(held.nothingMoved, true);
+    }
+    assert.equal(rig.sent('POST', '/api/v3/capital/transfer').length, 0, JSON.stringify(data));
   }
+});
+
+test('spec v2: exchange_balances for MEXC shows the smaller of availableBalance and cashBalance', async (t) => {
+  const rig = await transferRig('mexc', routes().table);
+  const { call } = await transferSession(t, { clients: { mexc: rig.client } });
+  const balances = await call('exchange_balances', { exchange: 'mexc' });
+  assert.deepEqual(
+    [balances.deposit.account, balances.deposit.availableUSDT, balances.trading.account],
+    ['SPOT', '50.5', 'FUTURES'],
+  );
+  assert.equal(balances.trading.transferableUSDT, '10.25', JSON.stringify(balances));
+  assert.equal(
+    balances.trading.field,
+    'the smaller of availableBalance and cashBalance (/api/v1/private/account/asset/USDT)',
+  );
+  assert.equal(rig.sent('POST', '/api/v3/capital/transfer').length, 0);
 });
 
 test('documented refusals (401 SPOT_TRANSFER_WRITE, 10101), pending 10200; undocumented or lost is unknown', async () => {

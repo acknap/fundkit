@@ -13,10 +13,14 @@
 // - Error codes (same page): 401 "No authority"; 10101 "Insufficient balance", 10100, 10102, 10103, 10096
 //   "amount decimal places is too long", 10097, 10206 "transfer is disabled", 10211 "transfer is forbidden";
 //   10200 "transfer operation processing".
-// - https://mexcdevelop.github.io/apidocs/contract_v1_en/ GET /api/v1/private/account/asset/{currency}: the spec
-//   reads `availableCash`. MEXC documents the futures asset fields (availableBalance, cashBalance, ...) as JSON
-//   numbers and does not list availableCash, so fundkit holds unless availableCash is a decimal JSON string
-//   (AGENTS.md: amounts only from JSON strings). No documented precision: 8.
+// - https://mexcdevelop.github.io/apidocs/contract_v1_en/ "Get the user's single currency asset information"
+//   GET api/v1/private/account/asset/{currency} (page last modified 2025-11-20, read 2026-12-11): response
+//   parameters "availableBalance decimal available balance" and "cashBalance decimal drawable balance", both
+//   JSON numbers in the example ("availableBalance" : 0.03176562, "cashBalance" : 0.03176562). The figure
+//   transferable out of FUTURES is the smaller of the two (spec v2, decision 2); each is read exactly from its
+//   JSON-number text on the wire (spec v2, decision 4: `exactWireDecimal`, `numberOnly`); a missing field,
+//   exponent syntax, a sign or a JSON string holds TRANSFER_AVAILABLE_UNREADABLE. `availableCash` is not
+//   documented there and is not read. No documented precision: 8.
 
 import { compareDecimal } from '../amount.mjs';
 import { hold } from '../errors.mjs';
@@ -27,6 +31,7 @@ import {
   DEFAULT_PRECISION,
   decimalField,
   errorBody,
+  exactWireDecimal,
   failedOutcome,
   oneCandidate,
 } from './common.mjs';
@@ -130,9 +135,18 @@ export function createMexcTransfers(client) {
           'the MEXC futures asset answer has no data. Nothing was moved.',
         );
       }
+      const available = exactWireDecimal(
+        answer.data,
+        'availableBalance',
+        'MEXC futures asset availableBalance',
+        { numberOnly: true },
+      );
+      const cash = exactWireDecimal(answer.data, 'cashBalance', 'MEXC futures asset cashBalance', {
+        numberOnly: true,
+      });
       return {
-        amount: decimalField(answer.data, 'availableCash', 'MEXC futures asset availableCash', { tracked }),
-        field: '/api/v1/private/account/asset/USDT availableCash',
+        amount: compareDecimal(available, cash) <= 0 ? available : cash,
+        field: 'the smaller of availableBalance and cashBalance (/api/v1/private/account/asset/USDT)',
       };
     },
 

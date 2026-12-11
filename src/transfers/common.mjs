@@ -38,13 +38,17 @@ export function decimalField(row, key, field, { tracked = false, blankZero = fal
 }
 
 /**
- * Decision 4: an amount documented as a JSON number (KuCoin futures `maxWithdrawAmount`), read exactly
- * from its source text on the wire, only in plain decimal syntax (digits, optionally one fraction); it
- * never passes through a JS number. A decimal JSON string is exact as well. Anything else (an exponent, a
- * sign, another type, a missing field, a row whose wire text was not recorded) is a hold.
+ * Decision 4: an amount documented as a JSON number (KuCoin futures `maxWithdrawAmount`, MEXC futures
+ * `availableBalance` and `cashBalance`), read exactly from its source text on the wire, only in plain decimal
+ * syntax (digits, optionally one fraction); it never passes through a JS number. A decimal JSON string is
+ * exact as well, unless `numberOnly` (MEXC: a JSON string where a number is documented holds). Anything else
+ * (an exponent, a sign, another type, a missing field, a row whose wire text was not recorded) is a hold.
  */
-export function exactWireDecimal(holder, key, field) {
+export function exactWireDecimal(holder, key, field, { numberOnly = false } = {}) {
   const sent = wireType(holder, key);
+  if (sent === 'string' && numberOnly) {
+    throw unreadable(field, 'a JSON string, not the documented JSON number');
+  }
   if (sent === 'string' && typeof holder[key] === 'string' && DECIMAL.test(holder[key])) return holder[key];
   if (sent === 'number') {
     const text = wireNumberText(holder, key);
