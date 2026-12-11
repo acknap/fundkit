@@ -52,3 +52,16 @@ export function compareDecimal(a, b) {
   const right = BigInt(bWhole + bFraction.padEnd(scale, '0'));
   return left < right ? -1 : left > right ? 1 : 0;
 }
+
+/**
+ * `a` minus `b` for exact nonnegative decimal strings, as the shortest exact decimal string; never below
+ * zero ("0" when `b` is larger).
+ */
+export function subtractDecimal(a, b) {
+  const [aWhole, aFraction = ''] = a.split('.');
+  const [bWhole, bFraction = ''] = b.split('.');
+  const scale = Math.max(aFraction.length, bFraction.length);
+  const difference =
+    BigInt(aWhole + aFraction.padEnd(scale, '0')) - BigInt(bWhole + bFraction.padEnd(scale, '0'));
+  return formatUnits(difference > 0n ? difference : 0n, scale);
+}

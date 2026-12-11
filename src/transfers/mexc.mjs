@@ -51,8 +51,9 @@ export function createMexcTransfers(client) {
 
   function rowOutcome(row) {
     const exchangeId = String(row.tranId);
-    if (row.status === 'SUCCESS')
-      {return { state: 'done', exchangeId, exchangeCode: 'SUCCESS', exchangeText: 'SUCCESS' };}
+    if (row.status === 'SUCCESS') {
+      return { state: 'done', exchangeId, exchangeCode: 'SUCCESS', exchangeText: 'SUCCESS' };
+    }
     return {
       state: 'unknown',
       exchangeId,
@@ -62,8 +63,9 @@ export function createMexcTransfers(client) {
 
   async function byTranId(tranId) {
     const row = await client.spotPrivateGetCapitalTransferTranId({ tranId });
-    if (row?.tranId !== tranId)
-      {return { state: 'unknown', exchangeId: tranId, exchangeText: 'MEXC does not list this tranId yet' };}
+    if (row?.tranId !== tranId) {
+      return { state: 'unknown', exchangeId: tranId, exchangeText: 'MEXC does not list this tranId yet' };
+    }
     return rowOutcome(row);
   }
 

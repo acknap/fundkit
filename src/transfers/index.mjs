@@ -9,6 +9,7 @@ import { recordHttpStatus } from './http.mjs';
 import { createKucoinTransfers } from './kucoin.mjs';
 import { createMexcTransfers } from './mexc.mjs';
 import { createOkxTransfers } from './okx.mjs';
+import { createWhitebitTransfers } from './whitebit.mjs';
 
 const FACTORIES = Object.freeze({
   binance: createBinanceTransfers,
@@ -18,6 +19,7 @@ const FACTORIES = Object.freeze({
   bitget: createBitgetTransfers,
   kucoin: createKucoinTransfers,
   mexc: createMexcTransfers,
+  whitebit: createWhitebitTransfers,
 });
 
 export function createTransferAdapter(exchange, client) {
