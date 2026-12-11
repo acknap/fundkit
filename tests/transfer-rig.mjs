@@ -26,6 +26,8 @@ export async function transferRig(exchange, routes, { stateDir } = {}) {
   // wiredVenue looks each route up when the request arrives, so tests may change `rig.routes` later.
   const table = { ...routes };
   const { client, requests } = await wiredVenue(exchange, table);
+  // The local transport answers at once; ccxt's client-side throttle would only slow the tests down.
+  client.enableRateLimit = false;
   const dir = stateDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'fundkit-transfer-rig-'));
   const journal = new Journal(dir);
   const adapter = createTransferAdapter(exchange, client);

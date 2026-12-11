@@ -65,8 +65,9 @@ function checkRequest(direction, amount) {
       `the amount ${JSON.stringify(amount ?? null)} is not "max" or a plain decimal number such as "2" or "10.5". ${NOTHING_MOVED}`,
     );
   }
-  if (isZero(amount))
-    {throw hold('AMOUNT_NOT_POSITIVE', `the amount must be greater than zero. ${NOTHING_MOVED}`);}
+  if (isZero(amount)) {
+    throw hold('AMOUNT_NOT_POSITIVE', `the amount must be greater than zero. ${NOTHING_MOVED}`);
+  }
 }
 
 /** The answer for a journaled transfer record and its outcome (decision 6). */

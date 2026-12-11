@@ -187,8 +187,9 @@ export function createBinanceTransfers(client) {
       const problem = typeProblem(answer, 'accountType', 'string', { tracked });
       if (problem) throw modeUnknown(`accountType is ${problem}`);
       const mode = Object.hasOwn(MODES, answer.accountType) ? MODES[answer.accountType] : null;
-      if (!mode)
-        {throw modeUnknown(`accountType ${JSON.stringify(answer.accountType)} is not one fundkit knows`);}
+      if (!mode) {
+        throw modeUnknown(`accountType ${JSON.stringify(answer.accountType)} is not one fundkit knows`);
+      }
       return { ...mode, deposit: 'MAIN', trading: 'MARGIN', needed: true };
     },
 
@@ -226,11 +227,12 @@ export function createBinanceTransfers(client) {
     async tradingTransferable(context) {
       if (context.mode === 'classic') {
         const row = usdtRow(await client.fapiPrivateV3GetBalance(), 'the Binance USDⓈ-M futures balance');
-        if (!row)
-          {throw hold(
+        if (!row) {
+          throw hold(
             'TRANSFER_AVAILABLE_UNREADABLE',
             'the Binance USDⓈ-M futures balance lists no USDT. Nothing was moved.',
-          );}
+          );
+        }
         return {
           amount: decimalField(row, 'maxWithdrawAmount', 'Binance /fapi/v3/balance maxWithdrawAmount', {
             tracked,

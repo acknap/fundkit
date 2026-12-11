@@ -2,10 +2,12 @@
 // the top-up venue uses) and calls the exchange's own endpoints; ccxt transfer() is never used.
 
 import { createBinanceTransfers } from './binance.mjs';
+import { createBybitTransfers } from './bybit.mjs';
 import { recordHttpStatus } from './http.mjs';
 
 const FACTORIES = Object.freeze({
   binance: createBinanceTransfers,
+  bybit: createBybitTransfers,
 });
 
 export function createTransferAdapter(exchange, client) {
