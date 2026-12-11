@@ -170,8 +170,8 @@ function otherTransfers(journal, record) {
 
 /**
  * The adapter's answer for a sent (or possibly sent) transfer; never throws: a failure is unknown. Its text
- * may quote the exchange's error reply (Gate's label and message of a failed lookup): redacted like the text
- * of a thrown error before it reaches a result or a record.
+ * and its code may quote the exchange's error reply (Gate's label and message of a failed lookup, the label
+ * of a failed send): redacted like the text of a thrown error before they reach a result or a record.
  */
 async function safely(label, fn, scrub) {
   let outcome;
@@ -183,8 +183,12 @@ async function safely(label, fn, scrub) {
       exchangeText: `the ${label} call failed (${scrub(error?.message ?? String(error))})`,
     };
   }
-  if (typeof outcome?.exchangeText !== 'string') return outcome;
-  return { ...outcome, exchangeText: scrub(outcome.exchangeText) };
+  if (outcome === null || typeof outcome !== 'object') return outcome;
+  const masked = { ...outcome };
+  for (const key of ['exchangeCode', 'exchangeText']) {
+    if (typeof outcome[key] === 'string') masked[key] = scrub(outcome[key]);
+  }
+  return masked;
 }
 
 /**

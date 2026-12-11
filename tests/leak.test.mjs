@@ -682,3 +682,74 @@ test('Phase B follow-ups: a Gate error quoting the key and the secret, from the 
     );
   }
 });
+
+// Redact exchangeCode, decision 2: Gate answers the transfer itself (POST /wallet/transfers) with HTTP 401 and
+// a label that is the API key or the secret. failedOutcome takes that label as the exchange's code; it reaches
+// no result of exchange_transfer or exchange_transfer_status, no MCP message, no transfers/ record and no log
+// line.
+test('a Gate transfer refusal whose label is the key or the secret never leaks it through exchangeCode', async (t) => {
+  const { wiredVenue } = await import('./wired.mjs');
+  const output = captureProcessOutput(t);
+  const SECRETS = [TEST_KEY, BARE, ...Object.values(FAKE_KEYS)];
+  const routes = {
+    'GET /api/v4/unified/unified_mode': { mode: 'classic', settings: {} },
+    'GET /api/v4/spot/accounts': [{ currency: 'USDT', available: '20.5', locked: '0', update_id: 1 }],
+    'GET /api/v4/futures/usdt/accounts': { total: '9', available: '8.75', currency: 'USDT', bonus: '0' },
+    'GET /api/v4/futures/usdt/account_book': [],
+  };
+  const gate = await wiredVenue('gate', routes);
+  gate.client.enableRateLimit = false;
+  const w = await world(t, { exchangeClients: { gate: gate.client } });
+  const results = [];
+  const session = await w.open();
+  const call = async (name, args) => {
+    const result = await session.call(name, args);
+    results.push(JSON.stringify(result));
+    return body(result);
+  };
+  const answers = [];
+  for (const credential of [FAKE_KEYS.GATE_APIKEY, FAKE_KEYS.GATE_SECRET]) {
+    routes['POST /api/v4/wallet/transfers'] = {
+      status: 401,
+      text: JSON.stringify({ label: credential, message: 'Invalid key provided' }),
+    };
+    const sent = await call('exchange_transfer', { exchange: 'gate', direction: 'to_trading', amount: '1' });
+    assert.equal(sent.status, 'unknown', JSON.stringify(sent));
+    const status = await call('exchange_transfer_status', { transferId: sent.transferId });
+    assert.equal(status.status, 'unknown', JSON.stringify(status));
+    answers.push(sent, status);
+  }
+  const posts = gate.requests.filter(
+    (request) => request.method === 'POST' && request.path === '/api/v4/wallet/transfers',
+  );
+  assert.equal(posts.length, 2, 'Gate answered both transfers');
+  await session.close();
+
+  const sweep = (texts, where) => {
+    for (const text of texts) {
+      const value = String(text);
+      for (const secret of SECRETS) {
+        const at = value.indexOf(secret);
+        assert.ok(at < 0, `${where} contains ${secret}: …${value.slice(Math.max(0, at - 160), at + 80)}…`);
+        assert.ok(!value.includes(encodeURIComponent(secret)), `${where} contains a secret (URL-encoded)`);
+      }
+      assert.ok(!value.toLowerCase().includes(BARE), `${where} contains the hot-wallet key`);
+    }
+  };
+  sweep(results, 'a tool result');
+  sweep(session.messages, 'an MCP message');
+  sweep(w.logs, 'a log line');
+  sweep(output, 'process output');
+  const transfers = path.join(w.stateDir, 'transfers');
+  assert.equal(fs.readdirSync(transfers).filter((name) => name.endsWith('.json')).length, 2);
+  for (const file of filesUnder(w.stateDir)) {
+    if (fs.statSync(file).isFile()) sweep([fs.readFileSync(file, 'utf8')], `journal file ${file}`);
+  }
+  // The code is masked where it stood, in the send's answer and, kept in the record, in the status answer.
+  for (const [index, answer] of answers.entries()) {
+    assert.equal(answer.exchangeCode, '[redacted]', JSON.stringify(answer));
+    if (index % 2 === 0) {
+      assert.match(answer.exchangeText, /Gate answered the undocumented code \[redacted\]/);
+    }
+  }
+});
