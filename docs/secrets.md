@@ -88,3 +88,33 @@ nothing is moved.
 | KuCoin | Universal/Flex Transfer, and Futures (the futures balance) |
 | MEXC | SPOT_TRANSFER_WRITE and SPOT_TRANSFER_READ |
 | WhiteBIT | Balance transfer |
+
+## Mode read permissions
+
+Before a transfer, and before a Bitget or KuCoin top-up, fundkit reads the account mode (see
+[Transfers between accounts](reference.md#transfers-between-accounts)). When that read fails, the answer is
+`ACCOUNT_MODE_UNKNOWN` with the exchange's own error code and text. Where the exchange's documentation names the
+permission the read needs, it is listed here.
+
+| Exchange | Mode read | Permission the documentation names |
+| --- | --- | --- |
+| Binance | `GET /sapi/v1/portfolio/account` | none: a signed USER_DATA endpoint ("An API Key is required") |
+| Bybit | `GET /v5/account/info` | none named |
+| OKX | `GET /api/v5/account/config` | none named |
+| Gate | `GET /unified/unified_mode` | `unified` (the key permission for the `/api/v4/unified/**` API) |
+| Bitget | `GET /api/v3/account/settings` | UTA mgt. (read); a Classic account answers it with 25245 or the Classic msg, which fundkit reads as Classic |
+| KuCoin | `GET /api/ua/v2/account/mode` | General |
+| MEXC, WhiteBIT | none (one account mode) | — |
+
+Sources (read 2026-12-11):
+
+- Binance, "Get Portfolio Margin Pro Account Info (USER_DATA)":
+  https://developers.binance.com/docs/derivatives/portfolio-margin-pro/account/Get-Classic-Portfolio-Margin-Account-Info
+- Bybit, "Get Account Info": https://bybit-exchange.github.io/docs/v5/account/account-info
+- OKX, "Get account configuration": https://www.okx.com/docs-v5/en/#trading-account-rest-api-get-account-configuration
+- Gate API v4, Unified Account ("checking the `unified` permission"; changelog v4.71.0, `GET /unified/unified_mode`):
+  https://www.gate.com/docs/developers/apiv4/en/
+- Bitget, "Get Account Setting" ("Permission: UTA mgt. (read)"):
+  https://www.bitget.com/docs/catalog/account/account-settings; error codes:
+  https://www.bitget.com/docs/uta/error-code/restapi and https://www.bitget.com/docs/classic/error-code/restapi
+- KuCoin, "Get Account Mode" ("api-permission: General"): https://www.kucoin.com/docs-new/v2/rest/ua/get-account-mode

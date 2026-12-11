@@ -120,9 +120,13 @@ owner's procedures in [docs/troubleshooting.md](docs/troubleshooting.md), and te
   The amount never exceeds the figure read just before the call (`TRANSFER_EXCEEDS_AVAILABLE`); amounts only from
   decimal JSON strings, except KuCoin's futures `maxWithdrawAmount` and MEXC's futures `availableBalance` and
   `cashBalance` (MEXC's transferable figure is the smaller of the two), each read exactly from its JSON-number text
-  on the wire in plain decimal syntax, never through a JS number (`exactWireDecimal`, `wireNumberText`); when that
-  cannot be done for any of them, the answer is a hold and nothing is moved. An unreadable or unlisted account mode
-  is `ACCOUNT_MODE_UNKNOWN`.
+  on the wire in plain decimal or exponent syntax (`4.6E-9` is `0.0000000046`), converted by exact decimal string
+  arithmetic and never through a JS number (`exactWireDecimal`, `numberTextDecimal`, `wireNumberText`); a negative
+  value, a missing value or any other syntax is a hold and nothing is moved. `to_trading` reads only the
+  deposit-side figure, `to_deposit` and `"max"` toward the deposit account only the trading-side figure;
+  `exchange_balances` returns the mode, the accounts and every figure it could read, and names an unreadable one
+  with its code. An unreadable or unlisted account mode is `ACCOUNT_MODE_UNKNOWN`, and a failed mode read names the
+  exchange's own error code next to its text (`modeReadFailure`).
   Outcomes: `done` only on documented evidence, `pending` only on a documented pending status, `refused` only on a
   documented refusal code (and only then "nothing was moved"); anything else is `unknown` and never says that
   nothing moved. A plan with `thenToTrading` gets at most one transfer, `tr-` + the plan id's hex, created under the
