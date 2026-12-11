@@ -388,7 +388,7 @@ Every call goes to the exchange's own endpoint (ccxt `transfer()` is never used)
 | Binance | PM (`accountType` `PM_2`), PM Pro (`PM_1`, `PM_3`) | `MAIN` / `FUNDING` | cross margin (`MAIN_MARGIN`, `MARGIN_MAIN`, `FUNDING_MARGIN`, `MARGIN_FUNDING`) | `POST /sapi/v1/asset/transfer` | PM `/papi/v1/margin/maxWithdraw` `amount`; PM Pro `/fapi/v1/pmAccountInfo` `maxWithdrawAmount`; `to_deposit` refused while USDT is borrowed (`crossMarginBorrowed`) | not live-verified |
 | Bybit | UTA 1.0/2.0 (`/v5/account/info` `unifiedMarginStatus` 3–6; 1, classic, is `ACCOUNT_MODE_UNKNOWN`) | `FUND` | `UNIFIED` | `/v5/asset/transfer/inter-transfer` with `transferId` | `/v5/account/withdrawal` `availableWithdrawal` | not live-verified |
 | OKX | any `acctLv` 1–4 (`/api/v5/account/config`) | `6` | `18` | `/api/v5/asset/transfer` with `clientId`, then `transfer-state` | `/api/v5/account/max-withdrawal` `maxWd` | not live-verified |
-| Gate | classic (`/unified/unified_mode` `classic`) | `spot` | `futures`, settle `usdt` | `POST /wallet/transfers`, then `/wallet/order_status` | `/futures/usdt/accounts` `available` | not live-verified |
+| Gate | classic (`/unified/unified_mode` `classic`) | `spot` | `futures`, settle `usdt` | `POST /wallet/transfers`, then `GET /wallet/transfers?tx_id=`, else the futures account book `dnw` | `/futures/usdt/accounts` `available` | not live-verified |
 | Gate | `single_currency`, `multi_currency`, `portfolio` | spot = unified | (same account) | none: `notNeeded` | — | not live-verified |
 | Bitget | Classic (`/api/v3/account/settings` answers 25245, or a non-success code with exactly the msg `You are in Classic Account mode, and the Unified Account API is not supported at this time`, which a real Classic account sends and Bitget's error-code pages do not list) | `spot` | `usdt_futures` | `/api/v2/spot/wallet/transfer` with `clientOid`; `transferRecords` | `/api/v2/mix/account/account` `maxTransferOut` | not live-verified |
 | Bitget | UTA (`accountMode` `unified`; anything else is `ACCOUNT_MODE_UNKNOWN`) | `spot` (funding) | `uta` | `/api/v3/account/transfer`, `allowBorrow=no`, `clientOid`; `sub-transfer-record` | `/api/v3/account/max-transferable` `maxTransfer` | not live-verified |
@@ -433,12 +433,21 @@ record. Transfer records and top-up records never appear in each other's `journa
 `pending` on a documented pending status (WhiteBIT: its 201 "accepted, the funds move after the response" until
 the history lists it). `refused` only on a documented refusal code (insufficient balance, a missing permission:
 `TRANSFER_PERMISSION_MISSING` naming the permission, see [Secrets](secrets.md#transfer-permissions)); a refused
-answer says nothing was moved. Anything else is `unknown`: a lost answer, an undocumented error, a history search
+answer says nothing was moved. The code is read from the exchange's own error body, also where ccxt drops it from
+its error (Binance `-1002` "You are not authorized to execute this request.", a key without Permits Universal
+Transfer, which ccxt raises as `PermissionDenied`); the answer gives the code and its text. Anything else is `unknown`: a lost answer, an undocumented error, a history search
 with no candidate or with more than one; an `unknown` answer says where to check and never says nothing moved.
 `exchange_transfer_status` resolves by client id where the exchange has one and a lookup for it (Bybit `transferId`,
-OKX `clientId`, Bitget `clientOid`); otherwise by direction, amount and time after the journaled time in the
-exchange's history (Binance transfer history, Gate futures account book `dnw`, KuCoin ledger, MEXC transfer
-history, WhiteBIT transfer history), where a record another journaled transfer holds is no candidate: its
+OKX `clientId`, Bitget `clientOid`), or by the exchange's own id from the transfer answer: Binance `tranId` in its
+transfer history, compared exactly as sent; Gate `tx_id` with `GET /wallet/transfers?tx_id=` (`success`, `pending`,
+`fail`), and when that gives no documented answer (an error such as `ORDER_NOT_EXISTS`, another status or
+`tx_id`), Gate's futures account book as below, never `refused`. fundkit does not use Gate's
+`/wallet/order_status`: it is the status of transfers between a main account and its sub-accounts, and it answers
+`ORDER_NOT_EXISTS` for these transfers. Binance lists a transfer's time in whole seconds, so its history is read
+from 60 s before the journaled time. Otherwise a transfer resolves by direction, amount and time after the
+journaled time (for Binance: from the journaled time's whole second on) in the exchange's history (Binance transfer
+history, Gate futures account book `dnw`, KuCoin ledger, MEXC transfer history, WhiteBIT transfer history), where a
+record another journaled transfer holds is no candidate: its
 exchange id or the record its `done` rests on, and for a Gate transfer done by its `tx_id` the one matching record
 between its journaled time and its done check (± 60 s; with none or several there, every matching record from that
 window's start on). A record that does not carry the transfer's own id is evidence only when it cannot be another

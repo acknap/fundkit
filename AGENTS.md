@@ -25,7 +25,8 @@ owner's procedures in [docs/troubleshooting.md](docs/troubleshooting.md), and te
   venue, calling the exchange's raw endpoints (never ccxt `transfer()`), each with its doc sources in a header
   comment; `run.mjs` the shared order (lock, mode, limit, amount, journal, one call) and the outcome answers;
   `common.mjs` the amount and outcome rules; `record.mjs` transfer ids and record checks; `kucoin-ua.mjs` fundkit's
-  own signing of KuCoin `/api/ua/v2`; `http.mjs` puts the HTTP status on a failed call's error.
+  own signing of KuCoin `/api/ua/v2`; `http.mjs` puts the HTTP status and the raw response body on a failed call's error (`errorBody` reads the body
+  first: ccxt drops it when it matches an error by its message).
 - `src/tools/transfer.mjs`: `exchange_balances`, `exchange_transfer`, `exchange_transfer_status`, and the hooks
   `topup_prepare` (`planThen`, for `thenToTrading`) and `topup_status` (`afterCredit`, the automatic transfer) call.
 - `src/networks.mjs`: the network table (bsc, arbitrum) and RPC defaults. `src/amount.mjs`: exact decimals.
