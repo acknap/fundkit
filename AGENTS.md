@@ -25,13 +25,15 @@ owner's procedures in [docs/troubleshooting.md](docs/troubleshooting.md), and te
   credential tools. The MCP process never downloads from Doppler itself: the exchange credentials
   (`<EXCHANGE>_APIKEY`/`<EXCHANGE>_SECRET`, and `<EXCHANGE>_PASSWORD` for OKX, Bitget and KuCoin, only;
   `src/credentials/exchanges.mjs` is the registry) are downloaded and checked in an intake process
-  (`intakeDoppler`, on connect and every later read), which returns only accepted values or a refusal code.
-  `intake.mjs` (run by `intake-child.mjs`, started per card file by `intake-client.mjs`) is the only code that
-  reads a card's file: it runs in its own short-lived process, refuses wallet secrets on the raw bytes, deletes
-  the file only when it holds the card's value, and answers with the value or a refusal code. The intake gets
-  the hot wallet's public address (`hotWallet`, as the signer reported it; never the key) to check a value of
-  exactly 64 hex digits (a Gate secret): refused only when it is that wallet's key, and always without the
-  address. The signer is started before the Doppler download for that reason.
+  (`intakeDoppler`, on connect and when an exchange's keys are not held), which returns only the accepted
+  values and names each refused one (`DOPPLER_VALUE_REFUSED`), never its value; the accepted exchanges' keys
+  are kept. `intake.mjs` (run by `intake-child.mjs`, started per card file by `intake-client.mjs`) is the only
+  code that reads a card's file: it runs in its own short-lived process, checks the value's format on the raw
+  bytes (a key or secret is one word of 8–512 visible ASCII characters, a passphrase 4–512, the token the Doppler
+  Service Token shape), deletes the file only when it holds the card's value, and answers with the value or a
+  refusal code. fundkit does not look for wallet secrets in credential values. Manual entry without a Doppler
+  session first opens the Doppler Service Token card. Keys and the Doppler session live only as long as the MCP
+  process.
 - `src/venues/`: one module per exchange (deposit-side reads over an injected ccxt-like client; the slice-2
   modules call the exchange's raw endpoints, each with its doc sources in a header comment); `choose.mjs` picks the
   network; `wire.mjs` records the JSON type each response field had on the wire (installed by `ccxtClient`).

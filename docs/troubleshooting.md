@@ -8,6 +8,7 @@ here by section name (`unblock`). Every hold and refusal code is listed in
 - [Unblocking a held wallet](#unblocking-a-held-wallet)
 - [A wallet lock that will not clear](#a-wallet-lock-that-will-not-clear)
 - [A damaged journal record](#a-damaged-journal-record)
+- [Credentials asked for again](#credentials-asked-for-again)
 
 ## Too little BNB or ETH for the network fee
 
@@ -97,3 +98,20 @@ damaged record. The owner:
    `mkdir -p "$FUNDKIT_STATE_DIR/set-aside" && mv "$FUNDKIT_STATE_DIR/plans/<file>" "$FUNDKIT_STATE_DIR/set-aside/"`.
    fundkit reads only `plans/`, so the warning ends. A moved plan is no longer known to `topup_status`; the owner
    follows that transfer on the explorer and at the exchange.
+
+## Credentials asked for again
+
+fundkit keeps the exchange API keys and the Doppler session in the memory of its MCP process only, never on
+disk. They last only as long as the MCP process. When the MCP client stops the process, for example because T3
+Code stops the process of a thread that has been idle for a while, the next fundkit call runs in a new process
+that holds nothing: it answers `CREDENTIALS_NEEDED` and asks for the Doppler Service Token again (and, for keys
+entered by hand, for those cards again). This is expected; nothing was lost on the exchange or in the journal.
+The owner:
+
+1. Chooses the Doppler Service Token (or manual entry) in the question the answer carries, and pastes the
+   token into the private card, never in the chat.
+2. Lets the agent repeat the call (`resume`); a journaled transfer is never sent again.
+
+The same answer comes when the hot-wallet signer stopped and could not be started again: its message names the
+exchanges whose Doppler keys were dropped and says to connect the Doppler Service Token again.
+

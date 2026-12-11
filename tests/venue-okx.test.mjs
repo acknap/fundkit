@@ -240,3 +240,20 @@ test('okx: keyCheck names the Read permission', async () => {
   assert.equal(got.error.code, 'KEY_CANNOT_READ');
   assert.match(got.error.message, /Read/);
 });
+
+// Follow-ups, decision 7: a deposit record with an empty or blank txId is skipped and counted.
+test('okx: records with an empty or blank txId are skipped and counted; a match still wins', async () => {
+  const blank = await wiredVenue(
+    'okx',
+    okx({ deposits: [deposit({ txId: '' }), deposit({ txId: ' ', depId: '88002' })] }),
+  );
+  assert.deepEqual(await blank.venue.findDeposit(arbitrum, HASH, { since: since() }), {
+    notListed: true,
+    withoutHash: 2,
+  });
+  const both = await wiredVenue(
+    'okx',
+    okx({ deposits: [deposit({ txId: '' }), deposit({ depId: '88003' })] }),
+  );
+  assert.equal((await both.venue.findDeposit(arbitrum, HASH, { since: since() })).status, 'credited');
+});

@@ -138,7 +138,7 @@ test('mexc: deposit address matched by the config row network name; none, severa
 test('mexc: history status mapping, integer or digit-string codes, :<digits> suffix stripped', async () => {
   const cases = [
     [5, 'credited'],
-    [9, 'credited'],
+    [9, 'pending'],
     [12, 'credited'],
     ['12', 'credited'],
     [2, 'pending'],
@@ -271,4 +271,31 @@ test('mexc: history coin is case-insensitive on the ticker too; another coin or 
     const got = await outcome(venue.findDeposit(network, HASH, { since: since() }));
     assert.equal(got.value?.status ?? got.error?.code, expected, `${coin}: ${got.error?.message}`);
   }
+});
+
+// Follow-ups, decision 1: 9 PRE_SUCCESS is a provisional credit: pending, never credited.
+test('mexc: 9 PRE_SUCCESS is pending and provisional; 5 SUCCESS and 12 COMPLETED are credited and final', async () => {
+  for (const [status, expected, provisional] of [
+    [9, 'pending', true],
+    ['9', 'pending', true],
+    [5, 'credited', undefined],
+    [12, 'credited', undefined],
+  ]) {
+    const { venue } = await wiredVenue('mexc', mexc({ records: [record({ status })] }));
+    const found = await venue.findDeposit(bsc, HASH, { since: since() });
+    assert.equal(found.status, expected, JSON.stringify(status));
+    assert.equal(found.provisional, provisional, JSON.stringify(status));
+    assert.equal(found.exchangeStatus.raw, status);
+  }
+});
+
+// Follow-ups, decision 7: a history row with an empty or blank txId is skipped and counted.
+test('mexc: records with an empty or blank txId are skipped and counted; a match still wins', async () => {
+  const blank = await wiredVenue('mexc', mexc({ records: [record({ txId: '' }), record({ txId: '  ' })] }));
+  assert.deepEqual(await blank.venue.findDeposit(bsc, HASH, { since: since() }), {
+    notListed: true,
+    withoutHash: 2,
+  });
+  const both = await wiredVenue('mexc', mexc({ records: [record({ txId: '' }), record()] }));
+  assert.equal((await both.venue.findDeposit(bsc, HASH, { since: since() })).status, 'credited');
 });

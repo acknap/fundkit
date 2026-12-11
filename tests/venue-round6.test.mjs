@@ -215,12 +215,15 @@ test('E4: a contract address sent as a JSON number is never matched, even when i
     );
     const biError = await holdOf(binance.networkStatus(NETWORKS.bsc));
     if (biError?.code !== 'CONTRACT_MISMATCH') wrong.push(`binance ${bigId}: ${biError?.code ?? 'accepted'}`);
-    // The documented string suffix still matches.
+    // Follow-ups, decision 13: a string suffix no longer matches either; only the full address does.
     const suffix = createVenue(
       'bybit',
       await wiredClient('bybit', { [BYBIT_COINS]: bybitCoins({ contractAddress: '"3197955"' }, { bigId }) }),
     );
-    assert.equal((await suffix.networkStatus(NETWORKS.bsc)).enabled, true);
+    const suffixError = await holdOf(suffix.networkStatus(NETWORKS.bsc));
+    if (suffixError?.code !== 'CONTRACT_MISMATCH') {
+      wrong.push(`bybit suffix ${bigId}: ${suffixError?.code ?? 'accepted'}`);
+    }
   }
   assert.deepEqual(wrong, []);
 });

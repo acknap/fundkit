@@ -17,15 +17,23 @@ export function only(rows, what) {
 }
 
 /**
- * Whether `row[key]`, an exchange's contract string, names the table's token (full address or its
- * suffix). It must have been a JSON string on the wire: a JSON number re-quoted by ccxt (for
+ * Whether `row[key]`, an exchange's contract string, names the table's token: the full address,
+ * case-insensitive (follow-ups, decision 13). `suffix`: a documented suffix of at least 6
+ * characters matches too (OKX `ctAddr`; Bybit's address row, which documents only the last 6
+ * characters). It must have been a JSON string on the wire: a JSON number re-quoted by ccxt (for
  * example 3197955, whose digits end the BSC USDT contract) never matches.
  */
-export function contractMatches(network, row, key, { tracked = false } = {}) {
+export function contractMatches(network, row, key, { tracked = false, suffix = false } = {}) {
   const value = row?.[key];
   if (typeProblem(row, key, 'string', { tracked }) !== null) return false;
   if (typeof value !== 'string' || value.length < 6) return false;
-  return network.usdt.toLowerCase().endsWith(value.toLowerCase());
+  const usdt = network.usdt.toLowerCase();
+  return suffix ? usdt.endsWith(value.toLowerCase()) : usdt === value.toLowerCase();
+}
+
+/** `field` named with the exchange once: field labels usually start with the exchange already. */
+function withVenue(venue, field) {
+  return field.startsWith(`${venue} `) ? field : `${venue} ${field}`;
 }
 
 /**
@@ -172,11 +180,9 @@ export function minimumFrom(
   if (absent(row, key) || (blankUnknown && row[key] === '')) return { known: false, value: null, field };
   const problem = amountProblem(row[key], wireType(row, key), tracked);
   if (problem) {
-    // The field names usually start with the exchange ("Gate deposit_address ..."): name it once.
-    const named = field.startsWith(`${venue} `) ? field : `${venue} ${field}`;
     throw hold(
       'DEPOSIT_MINIMUM_UNREADABLE',
-      `${named} for USDT on ${network.label} is ${problem}; fundkit does not guess a minimum, so it holds`,
+      `${withVenue(venue, field)} for USDT on ${network.label} is ${problem}; fundkit does not guess a minimum, so it holds`,
     );
   }
   return { known: true, value: row[key], field };
@@ -198,7 +204,7 @@ export function thresholdFrom(row, key, field, { venue, network, code, tracked =
   if (problem) {
     throw hold(
       code,
-      `${venue} ${field} for USDT on ${network.label} is ${problem}, so the network row is not healthy`,
+      `${withVenue(venue, field)} for USDT on ${network.label} is ${problem}, so the network row is not healthy`,
     );
   }
   return { value: row[key], field };
@@ -211,10 +217,13 @@ export function thresholdFrom(row, key, field, { venue, network, code, tracked =
  */
 export function creditedAmount(row, field, { venue, tracked = false, key = 'amount' }) {
   if (absent(row, key)) {
-    return { amount: null, amountUnavailable: `${venue} ${field} is missing from the deposit record` };
+    return {
+      amount: null,
+      amountUnavailable: `${withVenue(venue, field)} is missing from the deposit record`,
+    };
   }
   const problem = amountProblem(row[key], wireType(row, key), tracked);
-  if (problem) return { amount: null, amountUnavailable: `${venue} ${field} is ${problem}` };
+  if (problem) return { amount: null, amountUnavailable: `${withVenue(venue, field)} is ${problem}` };
   return { amount: row[key] };
 }
 
@@ -289,14 +298,26 @@ export function addressMissing(venue, network, where = 'deposit page') {
   );
 }
 
+/** Marks a status-table entry as a provisional credit (statusFrom). */
+export const PROVISIONAL = 'provisional';
+
 /**
- * The deposit status `{status, text, raw}` of a record by a documented table (`table`: value ->
- * [status, text]); an undocumented value is `pending` with its raw value when `inProgress` says it
- * is clearly in progress, otherwise `unknown` (slice 2, decision 7).
+ * The deposit status `{status, text, raw, provisional?}` of a record by a documented table
+ * (`table`: value -> [status, text, PROVISIONAL?]); an undocumented value is `pending` with its raw
+ * value when `inProgress` says it is clearly in progress, otherwise `unknown` (slice 2, decision 7).
+ * A status the exchange documents as credited ahead of its final confirmation is `pending` with
+ * `provisional: true` (follow-ups, decision 1): `credited` only on the final success status.
  */
 export function statusFrom(table, key, raw, venue, { inProgress = () => false } = {}) {
   const known = key !== undefined && Object.hasOwn(table, key) ? table[key] : null;
-  if (known) return { status: known[0], text: known[1], raw };
+  if (known) {
+    return {
+      status: known[0],
+      text: known[1],
+      raw,
+      ...(known[2] === PROVISIONAL ? { provisional: true } : {}),
+    };
+  }
   return {
     status: inProgress(raw) ? 'pending' : 'unknown',
     text: `undocumented ${venue} status ${JSON.stringify(raw ?? null)}`,
@@ -319,10 +340,14 @@ export function historyIncomplete(venue, why) {
  * Track one deposit-history search: `look(rows)` returns the row whose `key` (the transaction-hash
  * field) matches `txHash`, or undefined, and notes every row whose `key` is not a readable string
  * (its JSON type on the wire included). `unreadable()` names the first such row's problem, or null.
+ * A row whose hash is an empty or blank string is skipped and counted (`withoutHash()`; follow-ups,
+ * decision 7). `none()`: the answer of a completed search without a match: null, or
+ * {notListed: true, withoutHash} when rows without a hash were seen.
  * `suffix`: a documented or observed suffix of the exchange's hash text, stripped before matching.
  */
 export function historySearch(txHash, key, { tracked = false, suffix = null } = {}) {
   let unreadable = null;
+  let withoutHash = 0;
   return {
     look(rows) {
       let found;
@@ -332,11 +357,17 @@ export function historySearch(txHash, key, { tracked = false, suffix = null } = 
           unreadable ??= `a deposit record's ${key} is ${problem}`;
           continue;
         }
+        if (row[key].trim() === '') {
+          withoutHash += 1;
+          continue;
+        }
         if (found === undefined && sameHash(withoutSuffix(row[key], suffix), txHash)) found = row;
       }
       return found;
     },
     unreadable: () => unreadable,
+    withoutHash: () => withoutHash,
+    none: () => (withoutHash > 0 ? { notListed: true, withoutHash } : null),
   };
 }
 

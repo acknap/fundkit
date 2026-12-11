@@ -242,7 +242,7 @@ export function createBitgetVenue(client) {
         if (incomplete) throw historyIncomplete(VENUE, incomplete);
         const unreadable = search.unreadable();
         if (unreadable) throw historyIncomplete(VENUE, unreadable);
-        return null;
+        return search.none();
       }
       const what = 'the Bitget deposit record';
       requireType(row, 'status', 'string', { tracked, what });

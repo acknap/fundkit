@@ -25,6 +25,7 @@ import {
   nowIso,
   only,
   probeKey,
+  PROVISIONAL,
   requestBudget,
   requireType,
   rowsOf,
@@ -54,6 +55,7 @@ const TXID_SUFFIX = /:\d+$/;
  * Deposit `status`: "1:SMALL, 2:TIME_DELAY, 3:LARGE_DELAY, 4:PENDING, 5:SUCCESS, 6:AUDITING,
  * 7:REJECTED, 8:REFUND, 9:PRE_SUCCESS, 10:INVALID, 11:RESTRICTED, 12:COMPLETED".
  * SMALL (below the minimum), AUDITING, REFUND and RESTRICTED wait for MEXC or the owner: held.
+ * PRE_SUCCESS is a provisional credit: pending until SUCCESS or COMPLETED (follow-ups, decision 1).
  */
 const DEPOSIT_STATUS = Object.freeze({
   1: ['held', '1: SMALL (below the deposit minimum)'],
@@ -64,7 +66,7 @@ const DEPOSIT_STATUS = Object.freeze({
   6: ['held', '6: AUDITING'],
   7: ['failed', '7: REJECTED'],
   8: ['held', '8: REFUND'],
-  9: ['credited', '9: PRE_SUCCESS'],
+  9: ['pending', '9: PRE_SUCCESS', PROVISIONAL],
   10: ['failed', '10: INVALID'],
   11: ['held', '11: RESTRICTED'],
   12: ['credited', '12: COMPLETED'],
@@ -91,18 +93,19 @@ export function createMexcVenue(client) {
    * Whether a history record's `coin` names USDT on the plan's chain (repair round 1, item 5): the
    * history rows ccxt 4.5.95 records carry `<COIN>-<network>` ("USDC-TRX"), so "USDT", or
    * "USDT-<suffix>" whose suffix is the plan's `netWork` id or its config row's `network` name; the
-   * whole value is case-insensitive (repair round 2, item 2). The config row is read only when the
-   * suffix is not the id.
+   * whole value is case-insensitive (repair round 2, item 2), in ASCII letters only, so that `ſ`,
+   * `ı` or `ﬀ` never fold into an ASCII letter (follow-ups, decision 8). The config row is read
+   * only when the suffix is not the id.
    */
   async function usdtOnPlanChain(raw, network) {
-    const coin = raw.toUpperCase();
+    const coin = asciiUpper(raw);
     if (coin === COIN) return true;
     if (!coin.startsWith(`${COIN}-`)) return false;
-    const suffix = coin.slice(COIN.length + 1).toLowerCase();
+    const suffix = asciiLower(coin.slice(COIN.length + 1));
     if (suffix === '') return false;
-    if (suffix === network.ids.mexc.toLowerCase()) return true;
+    if (suffix === asciiLower(network.ids.mexc)) return true;
     const config = await configRow(network);
-    return typeof config.network === 'string' && suffix === config.network.toLowerCase();
+    return typeof config.network === 'string' && suffix === asciiLower(config.network);
   }
 
   return {
@@ -202,7 +205,7 @@ export function createMexcVenue(client) {
         if (full) throw historyIncomplete(VENUE, full);
         const unreadable = search.unreadable();
         if (unreadable) throw historyIncomplete(VENUE, unreadable);
-        return null;
+        return search.none();
       }
       const what = 'the MEXC deposit record';
       requireType(row, 'status', 'integer', { tracked, what });
@@ -214,13 +217,29 @@ export function createMexcVenue(client) {
           `${what} is for ${JSON.stringify(row.coin)}, not USDT or USDT-<${network.ids.mexc}> (${network.label})`,
         );
       }
-      const { status, text, raw } = statusFrom(DEPOSIT_STATUS, integerOf(row.status), row.status, VENUE);
+      const { status, text, raw, provisional } = statusFrom(
+        DEPOSIT_STATUS,
+        integerOf(row.status),
+        row.status,
+        VENUE,
+      );
       return {
         status,
         ...creditedAmount(row, AMOUNT_FIELD, { venue: VENUE, tracked }),
         network: row.network,
         exchangeStatus: { raw, text },
+        ...(provisional ? { provisional } : {}),
       };
     },
   };
+}
+
+/** `text` with its ASCII letters a-z in upper case; every other character unchanged. */
+function asciiUpper(text) {
+  return text.replace(/[a-z]+/g, (letters) => letters.toUpperCase());
+}
+
+/** `text` with its ASCII letters A-Z in lower case; every other character unchanged. */
+function asciiLower(text) {
+  return text.replace(/[A-Z]+/g, (letters) => letters.toLowerCase());
 }

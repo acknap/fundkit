@@ -16,9 +16,9 @@ import {
   connect,
   deliverSecret,
   FAKE_KEYS,
+  pastTokenCard,
   privateDir,
   startFakeDoppler,
-  TEST_KEY,
   testToken,
 } from './helpers.mjs';
 
@@ -49,18 +49,18 @@ test('slice 2: the Doppler option and the token card name every secret fundkit r
   assert.match(manual.description, /OKX API key, OKX API secret, OKX API passphrase/);
 });
 
-test('slice 2: a passphrase that holds a wallet secret is refused like a key or a secret', () => {
+test('slice 2: a passphrase is one word of 4 to 512 visible ASCII characters', () => {
   const bytes = (text) => Buffer.from(text, 'utf8');
-  assert.match(fieldBytesProblem('password', bytes(TEST_KEY)), /wallet private key/);
-  assert.match(fieldBytesProblem('password', bytes(`x=${TEST_KEY.slice(2)}`)), /wallet private key/);
   assert.equal(fieldBytesProblem('password', bytes('Pass-Phrase_1!')), null);
   assert.match(fieldBytesProblem('password', bytes('a b')), /passphrase/);
+  assert.match(fieldBytesProblem('password', bytes('abc')), /passphrase/);
   assert.match(fieldBytesProblem('password', bytes('')), /empty/);
 });
 
 test('slice 2: manual entry asks key, secret, then passphrase for OKX; keysFor carries the password', async (t) => {
-  const session = await connect({ env: {} });
+  const session = await connect({ env: {}, startSigner: null });
   t.after(() => session.close());
+  const submit = async (stepId, file) => body(await session.call('fundkit_secret_submit', { stepId, file }));
   const values = {
     'OKX API key': FAKE_KEYS.OKX_APIKEY,
     'OKX API secret': FAKE_KEYS.OKX_SECRET,
@@ -68,8 +68,9 @@ test('slice 2: manual entry asks key, secret, then passphrase for OKX; keysFor c
     'Gate API key': FAKE_KEYS.GATE_APIKEY,
     'Gate API secret': FAKE_KEYS.GATE_SECRET,
   };
-  let reply = body(
-    await session.call('fundkit_credentials', { provider: 'manual', exchanges: ['okx', 'gate'] }),
+  let reply = await pastTokenCard(
+    body(await session.call('fundkit_credentials', { provider: 'manual', exchanges: ['okx', 'gate'] })),
+    submit,
   );
   const labels = [];
   while (reply.status === 'secret-needed') {
@@ -100,27 +101,25 @@ test('slice 2: manual entry asks key, secret, then passphrase for OKX; keysFor c
   }
 });
 
-test('slice 2: a manual passphrase holding the wallet key is refused, the file left in place, nothing kept', async (t) => {
-  const session = await connect({ env: {} });
+test('slice 2: a manual passphrase of the wrong format is refused, the file left in place, nothing kept', async (t) => {
+  const session = await connect({ env: {}, startSigner: null });
   t.after(() => session.close());
-  let reply = body(await session.call('fundkit_credentials', { provider: 'manual', exchanges: ['kucoin'] }));
+  const submit = async (stepId, file) => body(await session.call('fundkit_secret_submit', { stepId, file }));
+  let reply = await pastTokenCard(
+    body(await session.call('fundkit_credentials', { provider: 'manual', exchanges: ['kucoin'] })),
+    submit,
+  );
   for (const value of [FAKE_KEYS.KUCOIN_APIKEY, FAKE_KEYS.KUCOIN_SECRET]) {
-    reply = body(
-      await session.call('fundkit_secret_submit', {
-        stepId: reply.secretStep.stepId,
-        file: deliverSecret(privateDir(), value),
-      }),
-    );
+    reply = await submit(reply.secretStep.stepId, deliverSecret(privateDir(), value));
   }
   assert.equal(reply.secretStep.request.label, 'KuCoin API passphrase');
-  const file = deliverSecret(privateDir(), TEST_KEY);
-  const refused = body(
-    await session.call('fundkit_secret_submit', { stepId: reply.secretStep.stepId, file }),
-  );
+  const file = deliverSecret(privateDir(), 'my pass phrase');
+  const refused = await submit(reply.secretStep.stepId, file);
   assert.equal(refused.error, 'VALUE_REFUSED');
   assert.equal(fs.existsSync(file), true);
+  fs.rmSync(file);
   assert.equal(await session.app.credentials.keysFor('kucoin'), null);
-  assert.ok(!JSON.stringify(refused).includes(TEST_KEY.slice(2)));
+  assert.ok(!JSON.stringify(refused).includes('my pass phrase'));
 });
 
 test('slice 2: Doppler reads OKX_APIKEY, OKX_SECRET and OKX_PASSWORD for an OKX request', async (t) => {
@@ -154,7 +153,7 @@ test('slice 2: Doppler reads OKX_APIKEY, OKX_SECRET and OKX_PASSWORD for an OKX 
   for (const message of session.messages) assert.ok(!message.includes(FAKE_KEYS.OKX_PASSWORD));
 });
 
-test('slice 2: a missing passphrase in Doppler is MISSING_SECRETS naming it; a wallet key there is refused', async () => {
+test('slice 2: a missing passphrase in Doppler is MISSING_SECRETS naming it; a malformed one is refused', async () => {
   const token = testToken();
   const missingConfig = { ...FAKE_KEYS };
   delete missingConfig.BITGET_PASSWORD;
@@ -165,11 +164,14 @@ test('slice 2: a missing passphrase in Doppler is MISSING_SECRETS naming it; a w
     assert.equal(missing.ok, false);
     assert.equal(missing.code, 'MISSING_SECRETS');
     assert.deepEqual(missing.missing, ['BITGET_PASSWORD']);
-    doppler.secrets.BITGET_PASSWORD = TEST_KEY;
+    // Follow-ups, decision 5: the refused secret is named in `refused`, never its value.
+    doppler.secrets.BITGET_PASSWORD = 'not one word';
     const refused = await intakeDoppler({ kind: 'doppler', token, api: doppler.url, names });
-    assert.equal(refused.code, 'DOPPLER_VALUE_REFUSED');
-    assert.match(refused.problem, /BITGET_PASSWORD was refused/);
-    assert.ok(!JSON.stringify(refused).includes(TEST_KEY.slice(2)));
+    assert.equal(refused.ok, true);
+    assert.deepEqual(Object.keys(refused.values).sort(), ['BITGET_APIKEY', 'BITGET_SECRET']);
+    assert.equal(refused.refused[0].name, 'BITGET_PASSWORD');
+    assert.match(refused.refused[0].problem, /BITGET_PASSWORD was refused/);
+    assert.ok(!JSON.stringify(refused).includes('not one word'));
   } finally {
     await doppler.close();
   }

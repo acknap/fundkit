@@ -1,14 +1,16 @@
 // Review round 3, D5 and D6: a private card's file is read and checked in a separate short-lived
-// OS process (the intake), never in the MCP process. A wallet key submitted on either card is
-// read and refused there; the MCP process never opens the file and never receives any of its
-// bytes, only a refusal code. A file whose content is not the card's value is left in place.
-// On 7fdef90 the MCP process opened and read the file itself, and deleted it before checking it.
+// OS process (the intake), never in the MCP process. A value of the wrong format on either card
+// (here values that hold the wallet key, which fundkit does not look for since the follow-ups'
+// decision 18, but which are not one word) is read and refused there; the MCP process never opens
+// the file and never receives any of its bytes, only a refusal code. A file whose content is not the
+// card's value is left in place. On 7fdef90 the MCP process opened and read the file itself, and
+// deleted it before checking it.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { CredentialSession } from '../src/credentials/session.mjs';
-import { deliverSecret, FAKE_KEYS, privateDir, TEST_KEY, testToken } from './helpers.mjs';
+import { deliverSecret, FAKE_KEYS, pastTokenCard, privateDir, TEST_KEY, testToken } from './helpers.mjs';
 
 const BARE = TEST_KEY.slice(2).toLowerCase();
 const WORDS = Array.from({ length: 12 }, (_, i) => ['abandon', 'ability', 'able'][i % 3]).join(' ');
@@ -50,19 +52,12 @@ function keyWindows() {
   return windows;
 }
 
+/** A token of the right shape for the token card before manual entry (decision 6); read nowhere. */
+const TOKEN = testToken();
+
 async function walletKeyOnBothCards(credentials) {
   const files = [];
   const answers = [];
-  let step = (await credentials.start({ provider: 'manual', exchanges: ['binance'] })).secretStep;
-  for (const value of [TEST_KEY, BARE, TEST_KEY.toUpperCase().replace('0X', '0x')]) {
-    const file = deliverSecret(privateDir(), value);
-    files.push({ file, value });
-    const answer = await credentials.submit({ stepId: step.stepId, file });
-    assert.equal(answer.error, 'VALUE_REFUSED', JSON.stringify(answer));
-    assert.match(answer.message, /private key/);
-    answers.push(answer);
-    step = answer.retry;
-  }
   for (const value of [TEST_KEY, BARE, WORDS]) {
     const started = await credentials.start({ provider: 'doppler', exchanges: ['binance'] });
     const file = deliverSecret(privateDir(), value);
@@ -71,6 +66,18 @@ async function walletKeyOnBothCards(credentials) {
     assert.equal(answer.error, 'TOKEN_FORMAT', JSON.stringify(answer));
     answers.push(answer);
   }
+  const submit = (stepId, file) => credentials.submit({ stepId, file });
+  const started = await credentials.start({ provider: 'manual', exchanges: ['binance'] });
+  let step = (await pastTokenCard(started, submit, TOKEN)).secretStep;
+  for (const value of [`key ${TEST_KEY}`, `${BARE}\t${BARE}`, WORDS]) {
+    const file = deliverSecret(privateDir(), value);
+    files.push({ file, value });
+    const answer = await credentials.submit({ stepId: step.stepId, file });
+    assert.equal(answer.error, 'VALUE_REFUSED', JSON.stringify(answer));
+    assert.match(answer.message, /one word/);
+    answers.push(answer);
+    step = answer.retry;
+  }
   return { files, answers };
 }
 
@@ -78,7 +85,7 @@ function cleanUp(files) {
   for (const { file } of files) fs.rmSync(file, { force: true });
 }
 
-test('intake boundary: the MCP process never opens a card file; a wallet key is refused in the intake process', async (t) => {
+test('intake boundary: the MCP process never opens a card file; a refused value is refused in the intake process', async (t) => {
   const opened = watchFileReads(t);
   const credentials = new CredentialSession({ env: {}, startSigner: null });
   t.after(() => credentials.close());
@@ -123,7 +130,8 @@ test('intake boundary: what the MCP process receives over the intake channel nev
   t.after(() => credentials.close());
   const { files } = await walletKeyOnBothCards(credentials);
   t.after(() => cleanUp(files));
-  assert.equal(pids.length, files.length, 'one intake process per submission');
+  // One intake process per submission: the refused files and the token card before manual entry.
+  assert.equal(pids.length, files.length + 1, 'one intake process per submission');
   assert.ok(pids.every((pid) => Number.isInteger(pid) && pid !== process.pid));
   assert.ok(received.length >= files.length, 'every intake answered');
   const all = Buffer.concat(received);
@@ -137,6 +145,7 @@ test('intake boundary: what the MCP process receives over the intake channel nev
   }
   for (const line of all.toString('utf8').trim().split('\n')) {
     const reply = JSON.parse(line);
+    if (reply.ok && reply.value === TOKEN) continue;
     assert.equal(reply.ok, false);
     assert.ok(['VALUE_REFUSED', 'TOKEN_FORMAT'].includes(reply.code), line);
     assert.equal(Object.hasOwn(reply, 'value'), false, line);
@@ -149,18 +158,6 @@ test('a file whose content is not the card value is left in place, unchanged, an
   const notes = 'shopping list:\nmilk\nbread';
   const keep = [];
   t.after(() => cleanUp(keep));
-  let step = (await credentials.start({ provider: 'manual', exchanges: ['binance'] })).secretStep;
-  for (const value of [notes, TEST_KEY, WORDS]) {
-    const file = deliverSecret(privateDir(), value);
-    keep.push({ file });
-    const answer = await credentials.submit({ stepId: step.stepId, file });
-    assert.equal(answer.error, 'VALUE_REFUSED', JSON.stringify(answer));
-    assert.equal(fs.existsSync(file), true, 'the file is left in place');
-    assert.equal(fs.readFileSync(file, 'utf8'), `${value}\n`);
-    assert.match(answer.message, /left in place/);
-    assert.doesNotMatch(answer.message, /was deleted/);
-    step = answer.retry;
-  }
   const started = await credentials.start({ provider: 'doppler', exchanges: ['binance'] });
   const file = deliverSecret(privateDir(), notes);
   keep.push({ file });
@@ -181,4 +178,19 @@ test('a file whose content is not the card value is left in place, unchanged, an
   assert.equal(lateToken.error, 'STEP_CANCELLED');
   assert.equal(fs.existsSync(delivered), false, 'a late token for the card is deleted unused');
   assert.match(lateToken.message, /deleted unused/);
+  // Manual cards (after the token card, decision 6).
+  const submit = (stepId, delivery) => credentials.submit({ stepId, file: delivery });
+  const manual = await credentials.start({ provider: 'manual', exchanges: ['binance'] });
+  let step = (await pastTokenCard(manual, submit)).secretStep;
+  for (const value of [notes, `key ${TEST_KEY}`, WORDS]) {
+    const refusedFile = deliverSecret(privateDir(), value);
+    keep.push({ file: refusedFile });
+    const answer = await credentials.submit({ stepId: step.stepId, file: refusedFile });
+    assert.equal(answer.error, 'VALUE_REFUSED', JSON.stringify(answer));
+    assert.equal(fs.existsSync(refusedFile), true, 'the file is left in place');
+    assert.equal(fs.readFileSync(refusedFile, 'utf8'), `${value}\n`);
+    assert.match(answer.message, /left in place/);
+    assert.doesNotMatch(answer.message, /was deleted/);
+    step = answer.retry;
+  }
 });

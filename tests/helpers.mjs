@@ -103,6 +103,17 @@ function assert(condition, message) {
 }
 
 /**
+ * Follow-ups, decision 6: manual entry without a Doppler session opens the Doppler Service Token
+ * card first. When `reply` is that card, answer it with `token` through `submit(stepId, file)` and
+ * return the next reply (the first key card); any other reply is returned unchanged. On this path the
+ * exchange keys are not read from Doppler.
+ */
+export async function pastTokenCard(reply, submit, token = testToken()) {
+  if (reply?.secretStep?.request?.label !== 'Doppler Service Token') return reply;
+  return submit(reply.secretStep.stepId, deliverSecret(privateDir(), token));
+}
+
+/**
  * A fundkit server and an MCP client linked in memory. `elicit` answers confirmation cards
  * (null: the client declares no elicitation support). Every JSON-RPC message in either
  * direction is kept in `messages` (serialized).

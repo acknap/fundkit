@@ -103,8 +103,8 @@ export function createBybitVenue(client) {
   /**
    * The `result` object of a Bybit answer with retCode 0. retCode is documented as a JSON integer:
    * ccxt hands it over as the string "0" when it re-quoted the response's numbers (a response holding
-   * an integer above 2^53; see wire.mjs). Like every integer-documented code, a JSON string of
-   * digits is read too (round 13); anything else (0.0, "abc") is not.
+   * an integer above 2^53; see wire.mjs). Success is only the integer 0 or the string "0" (follow-ups,
+   * decision 15): "00" is not, nor is anything else (0.0, "abc").
    */
   function ok(response, what) {
     const code = response?.retCode;
@@ -112,7 +112,7 @@ export function createBybitVenue(client) {
       response !== null &&
       typeof response === 'object' &&
       !typeProblem(response, 'retCode', 'integer', { tracked });
-    if (!typed || integerOf(code) !== 0) {
+    if (!typed || (code !== 0 && code !== '0')) {
       throw hold(
         'BAD_RESPONSE',
         `Bybit ${what} answered retCode ${JSON.stringify(code ?? null)}` +
@@ -223,7 +223,9 @@ export function createBybitVenue(client) {
       if (
         row.contractAddress !== undefined &&
         row.contractAddress !== '' &&
-        !contractMatches(network, row, 'contractAddress', { tracked })
+        // "The contract address of the coin. Only display last 6 characters" (Get Master Deposit
+        // Address): a suffix is all this row can give.
+        !contractMatches(network, row, 'contractAddress', { tracked, suffix: true })
       ) {
         throw hold(
           'CONTRACT_MISMATCH',
@@ -305,7 +307,7 @@ export function createBybitVenue(client) {
         if (capped) throw historyIncomplete(VENUE, capped);
         const unreadable = search.unreadable();
         if (unreadable) throw historyIncomplete(VENUE, unreadable);
-        return null;
+        return search.none();
       }
       // The codes decided on, by their documented wire types (deposit record docs): status and
       // travelRuleStatus integers (a JSON integer or, as Bybit V5 sends them live, a string of

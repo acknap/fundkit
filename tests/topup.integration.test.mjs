@@ -9,7 +9,7 @@ import { encodeAbiParameters, keccak256 } from 'viem';
 import { NETWORKS } from '../src/networks.mjs';
 import { planHash } from '../src/plan.mjs';
 import { binanceDeposit, bybitDeposit, DEPOSIT_ADDRESS } from './fakes.mjs';
-import { body, deliverSecret, FAKE_KEYS, privateDir, TEST_KEY_ADDRESS } from './helpers.mjs';
+import { body, deliverSecret, FAKE_KEYS, pastTokenCard, privateDir, TEST_KEY_ADDRESS } from './helpers.mjs';
 import { APPROVE, confirm, nonceReservation, prepare, signedTransfer, UNITS, world } from './world.mjs';
 
 test('prepare: a complete, hashed plan', async (t) => {
@@ -667,7 +667,9 @@ test('without elicitation support the client gets a refusal and nothing is sent'
   assert.equal(await w.hotTxCount(), 0);
 });
 
-test('credentials: no exchange keys -> CREDENTIALS_NEEDED with resume; manual keys without Doppler -> hold', async (t) => {
+// Follow-ups, decision 6: manual entry without a Doppler session asks for the Doppler Service Token
+// first (sending needs it anyway), so manual keys never leave the session without a signer.
+test('credentials: no exchange keys -> CREDENTIALS_NEEDED with resume; manual entry asks for the token first, then plans', async (t) => {
   const w = await world(t);
   const session = await w.open({ withDoppler: false });
   const args = { exchange: 'binance', amount: '2' };
@@ -675,16 +677,18 @@ test('credentials: no exchange keys -> CREDENTIALS_NEEDED with resume; manual ke
   assert.equal(needed.answer.error, 'CREDENTIALS_NEEDED');
   assert.deepEqual(needed.answer.resume, { tool: 'topup_prepare', arguments: args });
   assert.equal(needed.answer.choiceStep.options[0].id, 'doppler');
+  const submit = async (stepId, file) => body(await session.call('fundkit_secret_submit', { stepId, file }));
   let reply = body(await session.call('fundkit_credentials', { provider: 'manual', exchanges: ['binance'] }));
+  assert.equal(reply.secretStep.request.label, 'Doppler Service Token');
+  reply = await pastTokenCard(reply, submit, w.token);
+  assert.equal(reply.secretStep.request.label, 'Binance API key', JSON.stringify(reply));
   for (const value of [FAKE_KEYS.BINANCE_APIKEY, FAKE_KEYS.BINANCE_SECRET]) {
-    const file = deliverSecret(privateDir(), value);
-    reply = body(await session.call('fundkit_secret_submit', { stepId: reply.secretStep.stepId, file }));
+    reply = await submit(reply.secretStep.stepId, deliverSecret(privateDir(), value));
   }
   assert.equal(reply.status, 'ready');
-  const locked = await prepare(session, args);
-  assert.equal(locked.answer.error, 'HOT_WALLET_LOCKED');
-  assert.match(locked.answer.message, /Doppler/);
-  assert.equal(locked.answer.then.tool, 'fundkit_credentials');
+  assert.equal((await session.app.credentials.keysFor('binance')).source, 'manual');
+  const planned = await prepare(session, args);
+  assert.equal(planned.answer.status, 'planned', JSON.stringify(planned.answer));
 });
 
 // Review round 3, D7: the deposit minimum and dust threshold are compared exactly, at a precision
@@ -882,7 +886,9 @@ test('status in a fresh session without exchange credentials: hash, explorer and
 
   // The owner picks manual entry; the ready answer resumes the same plan's status.
   const manual = needed.choiceStep.options.find((option) => option.id === 'manual').then;
-  let reply = body(await fresh.call(manual.tool, manual.arguments));
+  const submit = async (stepId, file) => body(await fresh.call('fundkit_secret_submit', { stepId, file }));
+  // Decision 6: the Doppler Service Token card comes first.
+  let reply = await pastTokenCard(body(await fresh.call(manual.tool, manual.arguments)), submit, w.token);
   for (const value of [FAKE_KEYS.BYBIT_APIKEY, FAKE_KEYS.BYBIT_SECRET]) {
     const file = deliverSecret(privateDir(), value);
     reply = body(await fresh.call('fundkit_secret_submit', { stepId: reply.secretStep.stepId, file }));

@@ -1,25 +1,23 @@
 // The intake: the only code that reads a private card's file. It runs in a short-lived child
 // process of its own (intake-child.mjs, started by intake-client.mjs), never in the MCP process,
-// so a wallet secret pasted into a card never reaches the MCP process. It reads the raw bytes,
-// refuses anything that is not this card's kind of value without decoding it, deletes the file
+// so a value that is not the card's kind never reaches the MCP process. It reads the raw bytes,
+// refuses anything that does not have this card's format without decoding it, deletes the file
 // only when it holds an acceptable value, and answers with that value or a refusal (a code and a
-// fixed reason, never any of the bytes).
+// fixed reason, never any of the bytes). It checks the format only; it does not look for wallet
+// secrets (follow-ups, decision 18).
 //
-// Request: {file, card: 'token' | 'field', field?: 'apiKey' | 'secret' | 'password', notBefore, discard?,
-// hotWallet?}. `hotWallet`: the hot wallet's 0x address as the signer reported it (public data, never
-// the key), or null; a field value of exactly 64 hex digits is refused when it is that wallet's key,
-// and always without it (fields.mjs, walletSecretProblem).
+// Request: {file, card: 'token' | 'field', field?: 'apiKey' | 'secret' | 'password', notBefore, discard?}.
 // Answer: {ok: true, value} | {ok: true, discarded: true} (with `discard`: deleted, value not
 // returned) | {ok: false, code, message?, problem?, left}. `left`: the file was left in place.
 //
 // The intake also downloads the exchange API credentials from Doppler (intakeDoppler), so that a
-// wallet secret stored there under an exchange name never reaches the MCP process either: request
-// {kind: 'doppler', token, api, names, hotWallet?}; answer {ok: true, values: {name: value}} with only accepted
-// values, or {ok: false, code, message?, problem?, missing?} (never any value).
+// refused value stored there never reaches the MCP process either: request {kind: 'doppler', token,
+// api, names}; answer {ok: true, values: {name: value}, refused: [{name, problem}]} with only the
+// accepted values, or {ok: false, code, message?, problem?, missing?} (never any value).
 
 import { DOPPLER_API, DopplerClient } from './doppler.mjs';
 import { dopplerNames, EXCHANGES } from './exchanges.mjs';
-import { fieldBytesProblem, isServiceTokenBytes, walletSecretProblem } from './fields.mjs';
+import { fieldBytesProblem, isServiceTokenBytes } from './fields.mjs';
 import { readSecretFile, removeSecretFile } from './handoff.mjs';
 
 /** Codes of a value refused for its content (the file was read and left in place). */
@@ -28,10 +26,7 @@ export const CONTENT_REFUSALS = Object.freeze(['TOKEN_FORMAT', 'VALUE_REFUSED'])
 const FIELDS = ['apiKey', 'secret', 'password'];
 
 function tokenProblem(bytes) {
-  return (
-    walletSecretProblem(bytes) ??
-    (isServiceTokenBytes(bytes) ? null : 'the value is not a Doppler Service Token (dp.st.…)')
-  );
+  return isServiceTokenBytes(bytes) ? null : 'the value is not a Doppler Service Token (dp.st.…)';
 }
 
 /**
@@ -39,7 +34,7 @@ function tokenProblem(bytes) {
  * read (tests check it is never decoded when refused, and zeroed on every path).
  */
 export function intakeSecretFile(request, { observe = () => {} } = {}) {
-  const { file, card, field = null, notBefore, discard = false, hotWallet = null } = request ?? {};
+  const { file, card, field = null, notBefore, discard = false } = request ?? {};
   if (
     !['token', 'field'].includes(card) ||
     (card === 'field' && !FIELDS.includes(field)) ||
@@ -64,7 +59,7 @@ export function intakeSecretFile(request, { observe = () => {} } = {}) {
     if (buffer.length === 0) {
       return { ok: false, code: 'FILE_EMPTY', message: 'the secret file was empty', left: true };
     }
-    const problem = card === 'token' ? tokenProblem(buffer) : fieldBytesProblem(field, buffer, { hotWallet });
+    const problem = card === 'token' ? tokenProblem(buffer) : fieldBytesProblem(field, buffer);
     if (problem) {
       return { ok: false, code: card === 'token' ? 'TOKEN_FORMAT' : 'VALUE_REFUSED', problem, left: true };
     }
@@ -93,12 +88,12 @@ const EXCHANGE_NAMES = new Map(
 /**
  * Download exactly `names` from Doppler with `token` (`api`: the API base the MCP process
  * validated; a loopback test server or Doppler) and check every value on its bytes as a card's
- * field (`hotWallet`: the signer's address, as for a card): a wallet secret, or anything that cannot
- * be an API key or secret, refuses the whole download (DOPPLER_VALUE_REFUSED, naming the secret and
- * why, never its value).
+ * field. A value that cannot be an API key, secret or passphrase is refused on its own (follow-ups,
+ * decision 5): the answer names it and why in `refused`, never its value, and carries only the
+ * accepted values.
  */
 export async function intakeDoppler(request) {
-  const { token, api = null, names, hotWallet = null } = request ?? {};
+  const { token, api = null, names } = request ?? {};
   if (
     typeof token !== 'string' ||
     !Array.isArray(names) ||
@@ -121,22 +116,17 @@ export async function intakeDoppler(request) {
     };
   }
   const accepted = {};
+  const refused = [];
   try {
     for (const name of names) {
       const bytes = Buffer.from(values.get(name), 'utf8');
-      const problem = fieldBytesProblem(EXCHANGE_NAMES.get(name), bytes, { hotWallet });
+      const problem = fieldBytesProblem(EXCHANGE_NAMES.get(name), bytes);
       bytes.fill(0);
-      if (problem) {
-        return {
-          ok: false,
-          code: 'DOPPLER_VALUE_REFUSED',
-          problem: `the Doppler secret ${name} was refused: ${problem}; nothing from Doppler was kept`,
-        };
-      }
-      accepted[name] = values.get(name);
+      if (problem) refused.push({ name, problem: `the Doppler secret ${name} was refused: ${problem}` });
+      else accepted[name] = values.get(name);
     }
   } finally {
     values.clear();
   }
-  return { ok: true, values: accepted };
+  return { ok: true, values: accepted, refused };
 }

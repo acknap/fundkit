@@ -137,9 +137,14 @@ test('the OKX, Bitget and KuCoin passphrases never appear in any tool result, MC
   const bitgetHeld = await call(session, 'topup_prepare', { exchange: 'bitget', amount: '2' });
   assert.equal(bitgetHeld.error, 'EXCHANGE_ERROR', JSON.stringify(bitgetHeld));
 
-  // KuCoin by manual cards: a passphrase holding the wallet key is refused, then the real one.
+  // KuCoin by manual cards: a passphrase of the wrong format is refused, then the real one.
   let reply = await call(session, 'fundkit_credentials', { provider: 'manual', exchanges: ['kucoin'] });
-  for (const value of [FAKE_KEYS.KUCOIN_APIKEY, FAKE_KEYS.KUCOIN_SECRET, TEST_KEY, MANUAL_PASSPHRASE]) {
+  for (const value of [
+    FAKE_KEYS.KUCOIN_APIKEY,
+    FAKE_KEYS.KUCOIN_SECRET,
+    'my pass phrase',
+    MANUAL_PASSPHRASE,
+  ]) {
     const next = await call(session, 'fundkit_secret_submit', {
       stepId: reply.secretStep?.stepId ?? reply.retry.stepId,
       file: deliverSecret(privateDir(), value),

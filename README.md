@@ -63,8 +63,13 @@ One Doppler config holds:
 fundkit asks for a read-only **Doppler Service Token** (`dp.st.…`) on a private card, so the value never reaches
 the chat, an MCP message or a log. A separate signer process alone reads `WALLET_PRIVATE_KEY`; the MCP process
 never holds the key, and nobody is ever asked to paste it. The exchange keys can also be entered by hand, one
-private card per value, but sending still needs the Doppler Service Token for the signer. Each exchange's
-permission, how the cards and the intake process work, and which values are refused: [Secrets](docs/secrets.md).
+private card per value; sending still needs the Doppler Service Token for the signer, so manual entry asks for it
+first. Each exchange's permission, how the cards and the intake process work, and what each card takes:
+[Secrets](docs/secrets.md).
+
+The exchange keys and the Doppler session last only as long as fundkit's MCP process. When the client stops that
+process (T3 Code stops the process of an idle thread), the next call asks for the Doppler Service Token again:
+[Credentials asked for again](docs/troubleshooting.md#credentials-asked-for-again).
 
 ## Tools
 

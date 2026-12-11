@@ -7,6 +7,7 @@ import {
   connect,
   deliverSecret,
   FAKE_KEYS,
+  pastTokenCard,
   privateDir,
   startFakeDoppler,
   testToken,
@@ -130,8 +131,10 @@ test('Doppler: a rejected token keeps nothing and offers the choice again', asyn
 });
 
 test('manual entry: cards key -> secret per exchange, in order; values never echoed', async (t) => {
-  const session = await connect({ env: {} });
+  // No signer: the Doppler Service Token card that comes first (follow-ups, decision 6) reads nothing.
+  const session = await connect({ env: {}, startSigner: null });
   t.after(() => session.close());
+  const submit = async (stepId, file) => body(await session.call('fundkit_secret_submit', { stepId, file }));
   const dir = privateDir();
   const values = {
     'Binance API key': FAKE_KEYS.BINANCE_APIKEY,
@@ -146,6 +149,7 @@ test('manual entry: cards key -> secret per exchange, in order; values never ech
       resume: RESUME,
     }),
   );
+  reply = await pastTokenCard(reply, submit);
   const labels = [];
   while (reply.status === 'secret-needed') {
     const label = reply.secretStep.request.label;
@@ -168,39 +172,17 @@ test('manual entry: cards key -> secret per exchange, in order; values never ech
   });
 });
 
-test('manual entry refuses seed phrases and private keys as exchange keys', async (t) => {
-  const session = await connect({ env: {} });
-  t.after(() => session.close());
-  const dir = privateDir();
-  const words = (count) =>
-    Array.from({ length: count }, (_, i) => ['abandon', 'ability', 'able'][i % 3]).join(' ');
-  const hex = 'ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
-  let step = body(
-    await session.call('fundkit_credentials', { provider: 'manual', exchanges: ['binance'] }),
-  ).secretStep;
-  for (const bad of [words(12), words(24), `0x${hex}`, hex]) {
-    const file = deliverSecret(dir, bad);
-    const result = await session.call('fundkit_secret_submit', { stepId: step.stepId, file });
-    const answer = body(result);
-    assert.equal(result.isError, true);
-    assert.equal(answer.error, 'VALUE_REFUSED', bad);
-    assert.match(answer.message, /seed phrase|private key/);
-    assert.ok(!JSON.stringify(answer).includes(bad));
-    // Review round 3, D6: a file whose content is not the card's value is left in place.
-    assert.equal(fs.existsSync(file), true);
-    assert.match(answer.message, /left in place/);
-    fs.unlinkSync(file);
-    step = answer.retry;
-    assert.equal(step.request.label, 'Binance API key');
-  }
-});
-
 test('cancel drops the card; a late file for it is deleted unused', async (t) => {
-  const session = await connect({ env: {} });
+  const session = await connect({ env: {}, startSigner: null });
   t.after(() => session.close());
-  const step = body(
-    await session.call('fundkit_credentials', { provider: 'manual', exchanges: ['bybit'] }),
+  const submit = async (stepId, file) => body(await session.call('fundkit_secret_submit', { stepId, file }));
+  const step = (
+    await pastTokenCard(
+      body(await session.call('fundkit_credentials', { provider: 'manual', exchanges: ['bybit'] })),
+      submit,
+    )
   ).secretStep;
+  assert.equal(step.request.label, 'Bybit API key');
   const cancelled = body(await session.call('fundkit_secret_cancel', { stepId: step.stepId }));
   assert.equal(cancelled.status, 'cancelled');
   const file = deliverSecret(privateDir(), FAKE_KEYS.BYBIT_APIKEY);

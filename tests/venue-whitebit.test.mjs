@@ -6,8 +6,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { NETWORKS } from '../src/networks.mjs';
 import { chooseNetwork } from '../src/venues/choose.mjs';
+import { body } from './helpers.mjs';
 import { ADDRESS, HASH, OTHER_HASH, outcome, wiredVenue } from './wired.mjs';
-import { prepare, world } from './world.mjs';
+import { confirm, prepare, world } from './world.mjs';
 
 const { bsc, arbitrum } = NETWORKS;
 const ASSETS = '/api/v4/public/assets';
@@ -153,7 +154,7 @@ test('whitebit: history status mapping (documented codes; JSON integers or strin
   const cases = [
     [3, 'credited'],
     [7, 'credited'],
-    [29, 'credited'],
+    [29, 'pending'],
     [15, 'pending'],
     [23, 'pending'],
     [5, 'held'],
@@ -335,4 +336,88 @@ test('whitebit: history network omitted or null is accepted; another network is 
     assert.equal(got.value?.status ?? got.error?.code, expected, `${what}: ${got.error?.message}`);
     if (expected === 'credited') assert.equal(got.value.amount, '2', what);
   }
+});
+
+// Follow-ups, decision 1: 29 (credited, on hold) is a provisional credit: pending, never credited.
+test('whitebit: 29 is pending and provisional; 3 and 7 are credited and final', async () => {
+  for (const [status, expected, provisional] of [
+    [29, 'pending', true],
+    [3, 'credited', undefined],
+    [7, 'credited', undefined],
+  ]) {
+    const { venue } = await wiredVenue('whitebit', whitebit({ records: [record({ status })] }));
+    const found = await venue.findDeposit(bsc, HASH, { since: since() });
+    assert.equal(found.status, expected, String(status));
+    assert.equal(found.provisional, provisional, String(status));
+    assert.equal(found.exchangeStatus.raw, status);
+  }
+});
+
+// Follow-ups, decision 7: a history record with an empty or blank transactionHash is skipped and counted.
+test('whitebit: records with an empty or blank transactionHash are skipped and counted; a match still wins', async () => {
+  const blank = await wiredVenue(
+    'whitebit',
+    whitebit({ records: [record({ transactionHash: '' }), record({ transactionHash: ' ' })] }),
+  );
+  assert.deepEqual(await blank.venue.findDeposit(bsc, HASH, { since: since() }), {
+    notListed: true,
+    withoutHash: 2,
+  });
+  const both = await wiredVenue(
+    'whitebit',
+    whitebit({ records: [record({ transactionHash: '' }), record()] }),
+  );
+  assert.equal((await both.venue.findDeposit(bsc, HASH, { since: since() })).status, 'credited');
+});
+
+// Follow-ups, decision 12: topup_confirm applies the address read's required.minAmount again. A
+// minimum raised while the card was open holds (BELOW_DEPOSIT_MINIMUM); nothing is signed and the
+// plan stays confirmable.
+test('whitebit: required.minAmount raised above the amount at confirm holds BELOW_DEPOSIT_MINIMUM; nothing signed', async (t) => {
+  const state = { minAmount: '1' };
+  const routes = whitebit();
+  routes[`POST ${ADDRESS_PATH}`] = () => ({
+    account: { address: ADDRESS, memo: '' },
+    required: required({ minAmount: state.minAmount }),
+  });
+  const wired = await wiredVenue('whitebit', routes);
+  const w = await world(t, { exchangeClients: { whitebit: wired.client } });
+  const session = await w.open();
+  const planned = (await prepare(session, { exchange: 'whitebit', amount: '2' })).answer;
+  assert.equal(planned.status, 'planned', JSON.stringify(planned));
+  state.minAmount = '2.5';
+  const held = (await confirm(session, planned.plan.planId)).answer;
+  assert.equal(held.error, 'BELOW_DEPOSIT_MINIMUM', JSON.stringify(held));
+  assert.equal(held.nothingSent, true);
+  assert.match(held.message, /required\.minAmount/);
+  assert.equal(await w.hotTxCount('bsc'), 0);
+  state.minAmount = '2';
+  const sent = (await confirm(session, planned.plan.planId)).answer;
+  assert.equal(sent.status, 'sent', JSON.stringify(sent));
+});
+
+// Follow-ups, decision 1: topup_status of a WhiteBIT deposit in status 29 is pending, with the raw
+// status and the note; credited only on 3 or 7.
+test('whitebit: topup_status of status 29 is pending with the provisional note; 3 is credited without it', async (t) => {
+  const records = [];
+  const wired = await wiredVenue('whitebit', whitebit({ records }));
+  const w = await world(t, { exchangeClients: { whitebit: wired.client } });
+  const session = await w.open();
+  const planned = (await prepare(session, { exchange: 'whitebit', amount: '2' })).answer;
+  const sent = (await confirm(session, planned.plan.planId)).answer;
+  assert.equal(sent.status, 'sent', JSON.stringify(sent));
+  await w.outgoing();
+  records.push(record({ transactionHash: sent.txHash.slice(2), status: 29 }));
+  const status = async () => body(await session.call('topup_status', { planId: planned.plan.planId }));
+  const provisional = await status();
+  assert.equal(provisional.status, 'pending', JSON.stringify(provisional));
+  assert.equal(provisional.exchangeStatus.raw, 29);
+  assert.equal(
+    provisional.exchangeNote,
+    'credited provisionally by WhiteBIT; waiting for its final confirmation',
+  );
+  records[0] = record({ transactionHash: sent.txHash.slice(2), status: 3 });
+  const credited = await status();
+  assert.equal(credited.status, 'credited', JSON.stringify(credited));
+  assert.equal(credited.exchangeNote, undefined);
 });

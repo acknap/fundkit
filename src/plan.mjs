@@ -27,14 +27,20 @@ export function planHash(plan) {
   return `sha256:${crypto.createHash('sha256').update(canonicalJson(fields)).digest('hex')}`;
 }
 
-/** The minimum as the plan records it. */
+/**
+ * The minimum as the plan records it. A published minimum of zero ("0", "0.00") is no minimum above
+ * zero, and is shown so (follow-ups, decision 11).
+ */
 export function planMinimum(minimum) {
   if (!minimum.known) return { known: false, value: null, field: minimum.field, text: MINIMUM_UNKNOWN };
+  const zero = /^0+(?:\.0+)?$/.test(minimum.value);
   return {
     known: true,
     value: minimum.value,
     field: minimum.field,
-    text: `Destination deposit minimum: ${minimum.value} USDT (${minimum.field}).`,
+    text: zero
+      ? `Destination deposit minimum: no minimum above zero published (${minimum.field}: ${minimum.value}).`
+      : `Destination deposit minimum: ${minimum.value} USDT (${minimum.field}).`,
   };
 }
 

@@ -127,6 +127,8 @@ test("an abandoned reservation whose plan's lock is held by a running confirm: t
   assert.equal(held.error, 'WALLET_BUSY', JSON.stringify(held));
   assert.equal(held.nothingSent, true);
   assert.match(held.message, new RegExp(a.planId));
+  // Follow-ups, decision 14: this WALLET_BUSY carries the unblock pointer too.
+  assert.equal(held.unblock, 'docs/troubleshooting.md, section "A wallet lock that will not clear"');
   assert.equal(readRecord(w, b).state, 'prepared');
   await assertDistinct(w.stateDir, 'after the hold');
   assert.equal((await w.outgoing()).length, 0);

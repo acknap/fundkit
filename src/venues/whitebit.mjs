@@ -21,6 +21,7 @@ import {
   noMemo,
   nowIso,
   probeKey,
+  PROVISIONAL,
   requestBudget,
   requireType,
   rowsOf,
@@ -50,14 +51,14 @@ const HISTORY_MAX_REQUESTS = HISTORY_MAX_OFFSET / HISTORY_PAGE;
  * Pending - 15; AML wait - 26", "status 29 (Credited, on hold): the funds are credited, and part may
  * stay held until the network fully confirms the deposit. Status 23 is also reported as Pending";
  * Travel Rule: "Awaiting verification - 27", "Confirmation in progress - 28".
- * The docs differ from spec slice 2 v1 on two codes, and the docs are followed: 5 ("Unconfirmed by
- * user", waits for the owner) is held, not pending; 29 ("the funds are credited") is credited, not
- * pending.
+ * The docs differ from spec slice 2 v1 on 5, and the docs are followed: 5 ("Unconfirmed by user",
+ * waits for the owner) is held, not pending. 29 ("the funds are credited, and part may stay held")
+ * is a provisional credit: pending until 3 or 7 (follow-ups, decision 1).
  */
 const DEPOSIT_STATUS = Object.freeze({
   3: ['credited', '3: Successful'],
   7: ['credited', '7: Successful'],
-  29: ['credited', '29: Credited, on hold until the network fully confirms the deposit'],
+  29: ['pending', '29: Credited, on hold until the network fully confirms the deposit', PROVISIONAL],
   15: ['pending', '15: Pending'],
   23: ['pending', '23: Pending'],
   5: ['held', '5: Unconfirmed by user'],
@@ -222,7 +223,7 @@ export function createWhitebitVenue(client) {
         }
         const unreadable = search.unreadable();
         if (unreadable) throw historyIncomplete(VENUE, unreadable);
-        return null;
+        return search.none();
       }
       const what = 'the WhiteBIT deposit record';
       requireType(row, 'status', 'integer', { tracked, what });
@@ -242,12 +243,18 @@ export function createWhitebitVenue(client) {
           );
         }
       }
-      const { status, text, raw } = statusFrom(DEPOSIT_STATUS, integerOf(row.status), row.status, VENUE);
+      const { status, text, raw, provisional } = statusFrom(
+        DEPOSIT_STATUS,
+        integerOf(row.status),
+        row.status,
+        VENUE,
+      );
       return {
         status,
         ...creditedAmount(row, AMOUNT_FIELD, { venue: VENUE, tracked }),
         network: row.network ?? null,
         exchangeStatus: { raw, text },
+        ...(provisional ? { provisional } : {}),
       };
     },
   };
