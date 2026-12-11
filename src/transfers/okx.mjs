@@ -62,8 +62,9 @@ export function createOkxTransfers(client) {
 
   /** The `data` rows of an OKX answer with code "0". */
   function dataOf(answer, what) {
-    if (answer?.code !== '0')
-      {throw hold('BAD_RESPONSE', `OKX ${what} answered code ${JSON.stringify(answer?.code ?? null)}`);}
+    if (answer?.code !== '0') {
+      throw hold('BAD_RESPONSE', `OKX ${what} answered code ${JSON.stringify(answer?.code ?? null)}`);
+    }
     return rowsOf(answer.data, `the OKX ${what} data`);
   }
 
@@ -152,8 +153,9 @@ export function createOkxTransfers(client) {
         await client.privateGetAccountMaxWithdrawal({ ccy: COIN }),
         'maximum withdrawals',
       ).filter((row) => row.ccy === COIN);
-      if (rows.length !== 1)
-        {throw hold('TRANSFER_AVAILABLE_UNREADABLE', 'OKX lists no single USDT maxWd. Nothing was moved.');}
+      if (rows.length !== 1) {
+        throw hold('TRANSFER_AVAILABLE_UNREADABLE', 'OKX lists no single USDT maxWd. Nothing was moved.');
+      }
       return {
         amount: decimalField(rows[0], 'maxWd', 'OKX max-withdrawal maxWd', { tracked }),
         field: 'max-withdrawal maxWd',
