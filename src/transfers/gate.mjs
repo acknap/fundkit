@@ -26,7 +26,7 @@
 //   INSUFFICIENT_AVAILABLE, MARGIN_BALANCE_NOT_ENOUGH, TOO_MUCH_FUTURES_AVAILABLE refuse it.
 // fundkit sends no client id (Gate documents `client_order_id` only in a changelog entry): a lost answer is
 // matched in the futures account book. No documented precision: 8. A failed lookup's text names Gate's own
-// label and message.
+// label and message; it may quote a credential, so run.mjs (safely) redacts the session's secrets from it.
 
 import { compareDecimal } from '../amount.mjs';
 import { hold } from '../errors.mjs';

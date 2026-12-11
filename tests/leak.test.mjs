@@ -596,3 +596,89 @@ test('Phase B: exchange_balances, exchange_transfer, exchange_transfer_status an
   assert.ok(results.length >= 12);
   assert.ok(fs.readdirSync(path.join(w.stateDir, 'transfers')).length >= 4);
 });
+
+// Phase B follow-ups, decision 1: Gate answers HTTP 401 INVALID_KEY with a message that quotes the API key
+// and the secret (Gate has no passphrase) to the transfer lookup by tx_id (GET /wallet/transfers?tx_id=) and
+// to the futures account-book read. Gate's label and message reach no result of exchange_transfer or
+// exchange_transfer_status, no MCP message, no transfers/ record and no log line.
+test('Phase B follow-ups: a Gate error quoting the key and the secret, from the tx_id lookup and the account book, never leaks', async (t) => {
+  const { wiredVenue } = await import('./wired.mjs');
+  const output = captureProcessOutput(t);
+  const SECRETS = [TEST_KEY, BARE, ...Object.values(FAKE_KEYS)];
+  const INVALID_KEY = {
+    status: 401,
+    text: JSON.stringify({
+      label: 'INVALID_KEY',
+      message: `Invalid key provided: ${FAKE_KEYS.GATE_APIKEY} signed with ${FAKE_KEYS.GATE_SECRET}`,
+    }),
+  };
+  const routes = {
+    'GET /api/v4/unified/unified_mode': { mode: 'classic', settings: {} },
+    'GET /api/v4/spot/accounts': [{ currency: 'USDT', available: '20.5', locked: '0', update_id: 1 }],
+    'GET /api/v4/futures/usdt/accounts': { total: '9', available: '8.75', currency: 'USDT', bonus: '0' },
+    'POST /api/v4/wallet/transfers': (request) => ({ tx_id: 59636381286 + request.body.amount.length }),
+    'GET /api/v4/wallet/transfers': INVALID_KEY,
+    'GET /api/v4/futures/usdt/account_book': INVALID_KEY,
+  };
+  const gate = await wiredVenue('gate', routes);
+  gate.client.enableRateLimit = false;
+  const w = await world(t, { exchangeClients: { gate: gate.client } });
+  const results = [];
+  const session = await w.open();
+  const call = async (name, args) => {
+    const result = await session.call(name, args);
+    results.push(JSON.stringify(result));
+    return body(result);
+  };
+  const lookups = () => gate.requests.filter((request) => request.path === '/api/v4/wallet/transfers');
+  const bookReads = () =>
+    gate.requests.filter((request) => request.path === '/api/v4/futures/usdt/account_book');
+
+  // Both reads answer 401: the transfer's status after Gate accepted it, and its status call.
+  const both = await call('exchange_transfer', { exchange: 'gate', direction: 'to_trading', amount: '1' });
+  assert.equal(both.status, 'unknown', JSON.stringify(both));
+  assert.equal(both.exchangeId, '59636381287');
+  assert.match(both.exchangeText, /INVALID_KEY/);
+  await call('exchange_transfer_status', { transferId: both.transferId });
+  // Only the lookup by tx_id answers 401; the account book lists nothing: the lookup's text is the answer.
+  routes['GET /api/v4/futures/usdt/account_book'] = [];
+  const lookup = await call('exchange_transfer', {
+    exchange: 'gate',
+    direction: 'to_trading',
+    amount: '2.5',
+  });
+  assert.equal(lookup.status, 'unknown', JSON.stringify(lookup));
+  assert.match(lookup.exchangeText, /the Gate lookup by tx_id failed \(code INVALID_KEY: /);
+  const status = await call('exchange_transfer_status', { transferId: lookup.transferId });
+  assert.match(status.exchangeText, /the Gate lookup by tx_id failed \(code INVALID_KEY: /);
+  assert.ok(lookups().length >= 4 && bookReads().length >= 4, 'both Gate reads were answered');
+  await session.close();
+
+  const sweep = (texts, where) => {
+    for (const text of texts) {
+      const value = String(text);
+      for (const secret of SECRETS) {
+        const at = value.indexOf(secret);
+        assert.ok(at < 0, `${where} contains ${secret}: …${value.slice(Math.max(0, at - 160), at + 80)}…`);
+        assert.ok(!value.includes(encodeURIComponent(secret)), `${where} contains a secret (URL-encoded)`);
+      }
+      assert.ok(!value.toLowerCase().includes(BARE), `${where} contains the hot-wallet key`);
+    }
+  };
+  sweep(results, 'a tool result');
+  sweep(session.messages, 'an MCP message');
+  sweep(w.logs, 'a log line');
+  sweep(output, 'process output');
+  const transfers = path.join(w.stateDir, 'transfers');
+  assert.equal(fs.readdirSync(transfers).filter((name) => name.endsWith('.json')).length, 2);
+  for (const file of filesUnder(w.stateDir)) {
+    if (fs.statSync(file).isFile()) sweep([fs.readFileSync(file, 'utf8')], `journal file ${file}`);
+  }
+  // The texts are still Gate's, with the credentials masked.
+  for (const answer of [both, lookup, status]) {
+    assert.match(
+      answer.exchangeText,
+      /INVALID_KEY: Invalid key provided: \[redacted\] signed with \[redacted\]/,
+    );
+  }
+});
