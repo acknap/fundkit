@@ -31,8 +31,9 @@ export function decimalField(row, key, field, { tracked = false, blankZero = fal
   if (blankZero && (row === undefined || row === null)) return '0';
   const problem = typeProblem(row, key, 'string', { tracked });
   if (problem) throw unreadable(field, problem);
-  if (!DECIMAL.test(row[key]))
+  if (!DECIMAL.test(row[key])) {
     throw unreadable(field, `${JSON.stringify(row[key])}, not a plain decimal string`);
+  }
   return row[key];
 }
 
