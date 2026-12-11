@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "kind": "transfer",
+  "transferId": "tr-5f93a1b5a4c1613a6f98dea334028808",
+  "exchange": "binance",
+  "mode": "classic",
+  "direction": "to_trading",
+  "from": "MAIN",
+  "to": "UMFUTURE",
+  "amount": "1",
+  "requested": "1",
+  "limit": {
+    "amount": "10.5",
+    "field": "spot wallet free"
+  },
+  "clientId": null,
+  "createdAt": "2026-12-11T19:33:41.755Z",
+  "origin": null,
+  "state": "unknown",
+  "outcome": {
+    "state": "unknown",
+    "exchangeId": "441967402081",
+    "exchangeText": "Binance accepted the transfer (tranId 441967402081) but its transfer history does not list it yet",
+    "checkedAt": "2026-12-11T19:33:41.760Z"
+  },
+  "updatedAt": "2026-12-11T19:33:41.760Z"
+}

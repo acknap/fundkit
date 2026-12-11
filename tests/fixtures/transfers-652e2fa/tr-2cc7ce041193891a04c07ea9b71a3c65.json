@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "kind": "transfer",
+  "transferId": "tr-2cc7ce041193891a04c07ea9b71a3c65",
+  "exchange": "gate",
+  "mode": "classic",
+  "direction": "to_deposit",
+  "from": "futures",
+  "to": "spot",
+  "amount": "1",
+  "requested": "1",
+  "limit": {
+    "amount": "8.75",
+    "field": "/futures/usdt/accounts available"
+  },
+  "clientId": null,
+  "createdAt": "2026-12-11T19:33:41.714Z",
+  "origin": null,
+  "state": "unknown",
+  "outcome": {
+    "state": "unknown",
+    "exchangeId": "2002171112169",
+    "exchangeText": "the Gate call failed (gate {\"label\":\"ORDER_NOT_EXISTS\",\"message\":\"Order not exists\"})",
+    "checkedAt": "2026-12-11T19:33:41.721Z"
+  },
+  "updatedAt": "2026-12-11T19:33:41.721Z"
+}

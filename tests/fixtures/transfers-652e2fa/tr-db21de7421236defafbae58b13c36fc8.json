@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "kind": "transfer",
+  "transferId": "tr-db21de7421236defafbae58b13c36fc8",
+  "exchange": "binance",
+  "mode": "classic",
+  "direction": "to_trading",
+  "from": "MAIN",
+  "to": "UMFUTURE",
+  "amount": "1",
+  "requested": "1",
+  "limit": {
+    "amount": "10.5",
+    "field": "spot wallet free"
+  },
+  "clientId": null,
+  "createdAt": "2026-12-11T19:33:41.745Z",
+  "origin": null,
+  "state": "unknown",
+  "outcome": {
+    "state": "unknown",
+    "exchangeText": "no documented answer from Binance (PermissionDenied)",
+    "checkedAt": "2026-12-11T19:33:41.749Z"
+  },
+  "updatedAt": "2026-12-11T19:33:41.749Z"
+}

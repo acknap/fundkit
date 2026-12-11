@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "kind": "transfer",
+  "transferId": "tr-c8f2a5234050006ae8cbf13cecb71106",
+  "exchange": "binance",
+  "mode": "classic",
+  "direction": "to_deposit",
+  "from": "UMFUTURE",
+  "to": "MAIN",
+  "amount": "1",
+  "requested": "1",
+  "limit": {
+    "amount": "4.25",
+    "field": "/fapi/v3/balance maxWithdrawAmount"
+  },
+  "clientId": null,
+  "createdAt": "2026-12-11T19:33:41.764Z",
+  "origin": null,
+  "state": "unknown",
+  "outcome": {
+    "state": "unknown",
+    "exchangeId": "442005469111",
+    "exchangeText": "Binance accepted the transfer (tranId 442005469111) but its transfer history does not list it yet",
+    "checkedAt": "2026-12-11T19:33:41.768Z"
+  },
+  "updatedAt": "2026-12-11T19:33:41.768Z"
+}

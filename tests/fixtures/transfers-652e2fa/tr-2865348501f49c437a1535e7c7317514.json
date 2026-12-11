@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "kind": "transfer",
+  "transferId": "tr-2865348501f49c437a1535e7c7317514",
+  "exchange": "gate",
+  "mode": "classic",
+  "direction": "to_trading",
+  "from": "spot",
+  "to": "futures",
+  "amount": "1",
+  "requested": "1",
+  "limit": {
+    "amount": "20.5",
+    "field": "spot available"
+  },
+  "clientId": null,
+  "createdAt": "2026-12-11T19:33:41.694Z",
+  "origin": null,
+  "state": "unknown",
+  "outcome": {
+    "state": "unknown",
+    "exchangeId": "2002190247064",
+    "exchangeText": "the Gate call failed (gate {\"label\":\"ORDER_NOT_EXISTS\",\"message\":\"Order not exists\"})",
+    "checkedAt": "2026-12-11T19:33:41.710Z"
+  },
+  "updatedAt": "2026-12-11T19:33:41.710Z"
+}
