@@ -90,12 +90,17 @@ test('the OKX, Bitget and KuCoin passphrases never appear in any tool result, MC
     {
       'GET /api/v2/spot/wallet/deposit-records': echo(FAKE_KEYS.BITGET_PASSWORD),
       'GET /api/v2/spot/public/coins': echo(FAKE_KEYS.BITGET_PASSWORD),
+      // Phase B: the account mode is read first (decision 9).
+      'GET /api/v3/account/settings': echo(FAKE_KEYS.BITGET_PASSWORD),
     },
     { password: FAKE_KEYS.BITGET_PASSWORD },
   );
   const kucoin = await wiredVenue(
     'kucoin',
-    { 'GET /api/v1/deposits': echo(MANUAL_PASSPHRASE) },
+    {
+      'GET /api/v1/deposits': echo(MANUAL_PASSPHRASE),
+      'GET /api/ua/v2/account/mode': echo(MANUAL_PASSPHRASE),
+    },
     { password: MANUAL_PASSPHRASE },
   );
   const w = await world(t, {

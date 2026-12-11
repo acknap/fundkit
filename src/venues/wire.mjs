@@ -19,9 +19,13 @@
 // wire had integer syntax (an optional minus and digits: no fraction, no exponent), read from the
 // reviver's source-text context (JSON.parse source text access, Node.js >= 21).
 // wireIntegerSyntax(holder, key) then says whether an integer-documented field was sent as one.
+// The source text of every number token is kept as well: wireNumberText(holder, key) gives it, for the
+// amounts fundkit reads from a JSON number (KuCoin futures `maxWithdrawAmount`, MEXC futures `availableBalance`
+// and `cashBalance`, Phase B decision 4).
 
 const WIRE = new WeakMap();
 const INTEGER_SYNTAX = new WeakMap();
+const NUMBER_TEXT = new WeakMap();
 const INTEGER_TOKEN = /^-?(?:0|[1-9]\d*)$/;
 const TRACKED = Symbol('fundkit.wireTypes');
 
@@ -36,34 +40,37 @@ function kindOf(value) {
 
 /**
  * `text` parsed with JSON.parse, and for each object and array of the result the keys whose value
- * was a number token with integer syntax on the wire (Map holder -> Set of keys).
+ * was a number token with integer syntax on the wire (Map holder -> Set of keys) and the source text
+ * of every number token (Map holder -> Map key -> text).
  */
 function parseWire(text) {
   const integers = new Map();
+  const numbers = new Map();
   const wire = JSON.parse(text, function revive(key, value, context) {
-    if (
-      typeof value === 'number' &&
-      typeof context?.source === 'string' &&
-      INTEGER_TOKEN.test(context.source)
-    ) {
-      if (!integers.has(this)) integers.set(this, new Set());
-      integers.get(this).add(key);
+    if (typeof value === 'number' && typeof context?.source === 'string') {
+      if (!numbers.has(this)) numbers.set(this, new Map());
+      numbers.get(this).set(key, context.source);
+      if (INTEGER_TOKEN.test(context.source)) {
+        if (!integers.has(this)) integers.set(this, new Set());
+        integers.get(this).add(key);
+      }
     }
     return value;
   });
-  return { wire, integers };
+  return { wire, integers, numbers };
 }
 
 /** Record the wire type of every key of `parsed` (ccxt's value) from `wire` (the same text, as sent). */
-function mirror(parsed, wire, integers) {
+function mirror(parsed, wire, integers, numbers) {
   if (!isContainer(parsed) || !isContainer(wire) || Array.isArray(parsed) !== Array.isArray(wire)) return;
   const kinds = new Map();
   for (const key of Object.keys(wire)) {
     kinds.set(key, kindOf(wire[key]));
-    if (Object.hasOwn(parsed, key)) mirror(parsed[key], wire[key], integers);
+    if (Object.hasOwn(parsed, key)) mirror(parsed[key], wire[key], integers, numbers);
   }
   WIRE.set(parsed, kinds);
   INTEGER_SYNTAX.set(parsed, integers.get(wire) ?? new Set());
+  NUMBER_TEXT.set(parsed, numbers.get(wire) ?? new Map());
 }
 
 /** Make `client` (a ccxt exchange) record the wire type of every response field. Returns it. */
@@ -78,7 +85,7 @@ export function trackWireTypes(client) {
       } catch {
         read = null;
       }
-      if (read) mirror(parsed, read.wire, read.integers);
+      if (read) mirror(parsed, read.wire, read.integers, read.numbers);
     }
     return parsed;
   };
@@ -109,4 +116,13 @@ export function wireIntegerSyntax(holder, key) {
   const integers = isContainer(holder) ? INTEGER_SYNTAX.get(holder) : undefined;
   if (!integers) return undefined;
   return integers.has(key);
+}
+
+/**
+ * The source text of `holder[key]` as sent, when it was a JSON number token (for example "12.5" or
+ * "1e-7"), else undefined (another JSON type, absent, or `holder` not from a tracked response).
+ */
+export function wireNumberText(holder, key) {
+  const texts = isContainer(holder) ? NUMBER_TEXT.get(holder) : undefined;
+  return texts?.get(key);
 }

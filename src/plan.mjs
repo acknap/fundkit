@@ -69,6 +69,7 @@ export function buildPlan({
   minimum,
   dust = null,
   tokenContractNote = null,
+  thenToTrading = null,
   now,
 }) {
   const plan = {
@@ -94,6 +95,9 @@ export function buildPlan({
     // Slice 2, decision 5: only for an exchange that publishes no USDT contract for the network
     // (absent otherwise, so Binance and Bybit plans are unchanged).
     ...(tokenContractNote ? { tokenContractNote } : {}),
+    // Phase B, decision 7: present only when the owner asked to move the credited USDT to the trading
+    // account afterwards ({account, mode, depositAccount, depositCreditsTrading}); part of the hash.
+    ...(thenToTrading ? { thenToTrading } : {}),
   };
   plan.hash = planHash(plan);
   return plan;

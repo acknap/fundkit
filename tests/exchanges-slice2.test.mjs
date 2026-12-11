@@ -1,4 +1,4 @@
-// Slice 2, criterion 7: still exactly six tools, and `exchange` accepts all 8 exchanges.
+// Slice 2, criterion 7: exactly the fundkit tools (nine since Phase B), and `exchange` accepts all 8 exchanges.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -6,14 +6,16 @@ import { body, connect } from './helpers.mjs';
 
 const ALL = ['binance', 'bybit', 'okx', 'gate', 'bitget', 'kucoin', 'mexc', 'whitebit'];
 
-test('slice 2: exactly six tools; topup_prepare names all 8 exchanges', async (t) => {
+test('slice 2: exactly nine tools (Phase B); topup_prepare and the transfer tools name all 8 exchanges', async (t) => {
   const session = await connect({ env: {} });
   t.after(() => session.close());
   const { tools } = await session.client.listTools();
-  assert.equal(tools.length, 6);
-  const prepare = tools.find((tool) => tool.name === 'topup_prepare');
-  for (const exchange of ALL) {
-    assert.match(prepare.inputSchema.properties.exchange.description, new RegExp(exchange));
+  assert.equal(tools.length, 9);
+  for (const name of ['topup_prepare', 'exchange_balances', 'exchange_transfer']) {
+    const tool = tools.find((entry) => entry.name === name);
+    for (const exchange of ALL) {
+      assert.match(tool.inputSchema.properties.exchange.description, new RegExp(exchange));
+    }
   }
   const credentials = tools.find((tool) => tool.name === 'fundkit_credentials');
   assert.equal(credentials.inputSchema.properties.exchanges.maxItems, 8);

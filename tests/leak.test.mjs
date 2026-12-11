@@ -497,3 +497,102 @@ test('a refused Doppler value holding the key, a partial connect and manual entr
   assertNoKeyMaterial(signerLogs, 'a log line');
   assertNoKeyMaterial(output, 'process output');
 });
+
+// Phase B, criterion 4: the three transfer tools and the automatic transfer after a credited top-up, on
+// success and error paths (including exchange answers that quote a passphrase or a secret), never put the
+// hot-wallet key, an API key, an API secret or a passphrase into a result, an MCP message, a log line, the
+// process output or a journal file.
+test('Phase B: exchange_balances, exchange_transfer, exchange_transfer_status and the automatic transfer never leak a secret', async (t) => {
+  const { okxRoutes, okxDeposit, kucoinRoutes } = await import('./exchange-fakes.mjs');
+  const { wiredVenue } = await import('./wired.mjs');
+  const output = captureProcessOutput(t);
+  const SECRETS = [TEST_KEY, BARE, ...Object.values(FAKE_KEYS)];
+  const state = { kucoinMode: 'UNIFIED', kucoinTo: 'FUNDING' };
+  const okx = await wiredVenue('okx', okxRoutes(state), { password: FAKE_KEYS.OKX_PASSWORD });
+  const kucoin = await wiredVenue('kucoin', kucoinRoutes(state), { password: FAKE_KEYS.KUCOIN_PASSWORD });
+  const echo = (text) => ({ status: 400, text: JSON.stringify({ code: '40099', msg: text }) });
+  const bitget = await wiredVenue(
+    'bitget',
+    {
+      'GET /api/v3/account/settings': echo(
+        `bad passphrase ${FAKE_KEYS.BITGET_PASSWORD} for ${FAKE_KEYS.BITGET_APIKEY}`,
+      ),
+    },
+    { password: FAKE_KEYS.BITGET_PASSWORD },
+  );
+  for (const venue of [okx, kucoin, bitget]) venue.client.enableRateLimit = false;
+  const w = await world(t, {
+    exchangeClients: { okx: okx.client, kucoin: kucoin.client, bitget: bitget.client },
+  });
+  const results = [];
+  const session = await w.open();
+  const call = async (name, args) => {
+    const result = await session.call(name, args);
+    results.push(JSON.stringify(result));
+    return body(result);
+  };
+
+  // The three tools, success paths.
+  for (const exchange of ['okx', 'kucoin', 'bitget']) await call('exchange_balances', { exchange });
+  const done = await call('exchange_transfer', { exchange: 'okx', direction: 'to_trading', amount: '1' });
+  assert.equal(done.status, 'done', JSON.stringify(done));
+  await call('exchange_transfer_status', { transferId: done.transferId });
+  const uta = await call('exchange_transfer', { exchange: 'kucoin', direction: 'to_trading', amount: 'max' });
+  assert.equal(uta.status, 'done', JSON.stringify(uta));
+  // Error paths: an exchange answer quoting the passphrase and the secret, a lost answer, a mode read that
+  // echoes the passphrase.
+  const okxTransfer = okxRoutes(state)['POST /api/v5/asset/transfer'];
+  okx.client.fetchImplementation = ((original) => async (url, options) => {
+    if (new URL(url).pathname === '/api/v5/asset/transfer') {
+      return new Response(
+        JSON.stringify({
+          code: '50113',
+          msg: `Invalid signature ${FAKE_KEYS.OKX_SECRET} ${FAKE_KEYS.OKX_PASSWORD}`,
+          data: [],
+        }),
+        { status: 401, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    return original(url, options);
+  })(okx.client.fetchImplementation);
+  const echoed = await call('exchange_transfer', { exchange: 'okx', direction: 'to_trading', amount: '1' });
+  assert.equal(echoed.status, 'unknown', JSON.stringify(echoed));
+  await call('exchange_transfer_status', { transferId: echoed.transferId });
+  const held = await call('exchange_transfer', { exchange: 'bitget', direction: 'to_trading', amount: '1' });
+  assert.equal(held.error, 'ACCOUNT_MODE_UNKNOWN', JSON.stringify(held));
+  await call('exchange_balances', { exchange: 'bitget' });
+  assert.ok(okxTransfer);
+
+  // The automatic transfer after a credited top-up (OKX: arbitrum).
+  okx.client.fetchImplementation = (
+    await wiredVenue('okx', okxRoutes(state), { password: FAKE_KEYS.OKX_PASSWORD })
+  ).client.fetchImplementation;
+  const planned = await call('topup_prepare', { exchange: 'okx', amount: '2', thenToTrading: true });
+  assert.equal(planned.status, 'planned', JSON.stringify(planned));
+  const sent = await call('topup_confirm', { planId: planned.plan.planId });
+  assert.equal(sent.status, 'sent', JSON.stringify(sent));
+  state.okxDeposits.push(okxDeposit(sent.txHash));
+  const credited = await call('topup_status', { planId: planned.plan.planId });
+  assert.equal(credited.then.status, 'done', JSON.stringify(credited.then));
+  await call('topup_status', { planId: planned.plan.planId });
+
+  const sweep = (texts, where) => {
+    for (const text of texts) {
+      const value = String(text);
+      for (const secret of SECRETS) {
+        assert.ok(!value.includes(secret), `${where} contains a secret: ${value.slice(0, 160)}`);
+        assert.ok(!value.includes(encodeURIComponent(secret)), `${where} contains a secret (URL-encoded)`);
+      }
+      assert.ok(!value.toLowerCase().includes(BARE), `${where} contains the hot-wallet key`);
+    }
+  };
+  sweep(results, 'a tool result');
+  sweep(session.messages, 'an MCP message');
+  sweep(w.logs, 'a log line');
+  sweep(output, 'process output');
+  for (const file of filesUnder(w.stateDir)) {
+    if (fs.statSync(file).isFile()) sweep([fs.readFileSync(file, 'utf8')], `journal file ${file}`);
+  }
+  assert.ok(results.length >= 12);
+  assert.ok(fs.readdirSync(path.join(w.stateDir, 'transfers')).length >= 4);
+});

@@ -37,6 +37,12 @@ function summaryLines(plan) {
     const { symbol, balance, estimatedFee } = plan.hotWalletGas;
     lines.push(`Network fee up to ${estimatedFee} ${symbol} (hot wallet has ${balance} ${symbol})`);
   }
+  if (plan.thenToTrading) {
+    // Phase B, decision 7.
+    lines.push(
+      `Then: move the credited USDT to the ${plan.exchangeLabel} trading account (${plan.thenToTrading.account})`,
+    );
+  }
   return lines;
 }
 

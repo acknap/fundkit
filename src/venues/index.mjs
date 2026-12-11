@@ -8,6 +8,7 @@ import { createKucoinVenue } from './kucoin.mjs';
 import { createMexcVenue } from './mexc.mjs';
 import { createOkxVenue } from './okx.mjs';
 import { createWhitebitVenue } from './whitebit.mjs';
+import { createTransferAdapter } from '../transfers/index.mjs';
 import { trackWireTypes } from './wire.mjs';
 
 const FACTORIES = Object.freeze({
@@ -21,10 +22,49 @@ const FACTORIES = Object.freeze({
   whitebit: createWhitebitVenue,
 });
 
-export function createVenue(exchange, client) {
+/** The exchanges with a Classic and a unified account mode (decision 9). */
+const MODAL = Object.freeze(['bitget', 'kucoin']);
+
+/**
+ * The adapter for `exchange`. `detectMode` (Phase B, decision 9; set by the server): Bitget and KuCoin read the
+ * account mode first and use the unified-account endpoints in a UTA; without it the Classic endpoints are used.
+ */
+export function createVenue(exchange, client, { detectMode = false } = {}) {
   const factory = FACTORIES[exchange];
   if (!factory) throw new Error(`unsupported exchange ${exchange}`);
+  if (detectMode && MODAL.includes(exchange)) return modalVenue(exchange, client, factory);
   return factory(client);
+}
+
+/**
+ * The account mode for a top-up: 'classic' or 'uta'. A mode the exchange states but fundkit does not know is
+ * ACCOUNT_MODE_UNKNOWN; a failed read is the exchange's own error (EXCHANGE_ERROR, as any failed read).
+ */
+async function accountMode(exchange, client) {
+  try {
+    return (await createTransferAdapter(exchange, client).detect()).mode;
+  } catch (error) {
+    if (error?.readError) throw error.readError;
+    throw error;
+  }
+}
+
+/** A venue that reads the account mode once, at its first call, then serves the matching endpoints. */
+function modalVenue(exchange, client, factory) {
+  let chosen = null;
+  const venue = () => {
+    chosen ??= accountMode(exchange, client).then((mode) => factory(client, { mode }));
+    return chosen;
+  };
+  const label = factory(client).label;
+  return {
+    exchange,
+    label,
+    keyCheck: async () => (await venue()).keyCheck(),
+    networkStatus: async (network) => (await venue()).networkStatus(network),
+    depositAddress: async (network) => (await venue()).depositAddress(network),
+    findDeposit: async (...args) => (await venue()).findDeposit(...args),
+  };
 }
 
 /**

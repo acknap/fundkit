@@ -56,7 +56,8 @@ test('keyCheck of every slice-2 exchange names its permission, the IP whitelist 
   const permissions = {
     okx: [/"Read" permission/, true],
     gate: [/"Wallet" read permission/, false],
-    bitget: [/read-only permission/, true],
+    // Phase B, decision 8: the key also needs the transfer permission, so it is no longer called read-only.
+    bitget: [/wallet read permission/, true],
     kucoin: [/"General" permission/, true],
     mexc: [/SPOT_WITHDRAW_READ/, false],
     whitebit: [/main-account\/history/, false],

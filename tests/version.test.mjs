@@ -11,7 +11,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 // Follow-ups after slice 2, decision 17.
-const EXPECTED_VERSION = '0.0.3';
+const EXPECTED_VERSION = '0.1.0';
 
 const BIN = fileURLToPath(new URL('../bin/fundkit.mjs', import.meta.url));
 const readJson = (name) => JSON.parse(fs.readFileSync(new URL(`../${name}`, import.meta.url), 'utf8'));

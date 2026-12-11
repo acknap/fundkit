@@ -8,6 +8,7 @@ here by section name (`unblock`). Every hold and refusal code is listed in
 - [Unblocking a held wallet](#unblocking-a-held-wallet)
 - [A wallet lock that will not clear](#a-wallet-lock-that-will-not-clear)
 - [A damaged journal record](#a-damaged-journal-record)
+- [A damaged transfer record](#a-damaged-transfer-record)
 - [Credentials asked for again](#credentials-asked-for-again)
 
 ## Too little BNB or ETH for the network fee
@@ -98,6 +99,19 @@ damaged record. The owner:
    `mkdir -p "$FUNDKIT_STATE_DIR/set-aside" && mv "$FUNDKIT_STATE_DIR/plans/<file>" "$FUNDKIT_STATE_DIR/set-aside/"`.
    fundkit reads only `plans/`, so the warning ends. A moved plan is no longer known to `topup_status`; the owner
    follows that transfer on the explorer and at the exchange.
+
+## A damaged transfer record
+
+A damaged record in `$FUNDKIT_STATE_DIR/transfers/` (unreadable, a field of the wrong form, or a file not named
+`tr-<32 hex digits>.json`) is listed in the `journalWarning` of every transfer result (`exchange_balances`,
+`exchange_transfer`, `exchange_transfer_status`), never in a top-up's. fundkit never sends that transfer and never
+deletes or rewrites the file. It may have moved funds, so the owner:
+
+1. Runs `node bin/fundkit.mjs inspect <transferId>` (or reads the entry in `journalWarning`): it shows the damage
+   and the fields as written (unverified: exchange, direction, amount, accounts, time).
+2. Checks the exchange's own transfer history for that exchange, direction, amount and time.
+3. Moves the file out of `transfers/` and keeps it, for example
+   `mkdir -p "$FUNDKIT_STATE_DIR/set-aside" && mv "$FUNDKIT_STATE_DIR/transfers/<file>" "$FUNDKIT_STATE_DIR/set-aside/"`.
 
 ## Credentials asked for again
 

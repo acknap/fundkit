@@ -11,6 +11,7 @@ import { getAddress } from 'viem';
 import { Journal } from './journal.mjs';
 import { isPlanId } from './plan.mjs';
 import { inspectRecord, JOURNALED_HASH_SOURCE } from './record.mjs';
+import { inspectTransfer, isTransferId } from './transfers/record.mjs';
 
 export const INSPECT_EXIT = Object.freeze({ intact: 0, unknown: 2, damaged: 3 });
 
@@ -92,6 +93,54 @@ export async function inspectPlan(stateDir, planId) {
         "fundkit checked this record: the signed transaction hashes to txHash and is exactly the plan's " +
         'transfer (signer, chain, nonce, token, recipient, amount above). Compare these fields with the plan ' +
         'before resubmitting signedTransaction (docs/troubleshooting.md, section "Unblocking a held wallet").',
+    },
+  };
+}
+
+/**
+ * {code, report} for transfer `transferId` (Phase B, decision 5): the journaled record as it is, for an
+ * intact one; the damage and the unverified fields for a damaged one. Read-only, like inspectPlan.
+ */
+export async function inspectTransferId(stateDir, transferId) {
+  if (!isTransferId(transferId)) {
+    return {
+      code: INSPECT_EXIT.unknown,
+      report: { error: 'TRANSFER_UNKNOWN', message: 'that is not a fundkit transfer id' },
+    };
+  }
+  const journal = new Journal(stateDir, { readOnly: true });
+  const entry = journal.readTransfer(transferId);
+  if (!entry) {
+    return {
+      code: INSPECT_EXIT.unknown,
+      report: { error: 'TRANSFER_UNKNOWN', message: `no transfer ${transferId} in ${journal.transfersDir}` },
+    };
+  }
+  const info = inspectTransfer(entry);
+  if (!info.trusted) {
+    return {
+      code: INSPECT_EXIT.damaged,
+      report: {
+        transferId,
+        intact: false,
+        file: `${journal.transfersDir}/${info.file}`,
+        damage: info.damage,
+        unverified: info.unverified,
+        note:
+          'This transfer record fails its checks. fundkit never sends it; it may have moved funds, so check the ' +
+          'exchange\'s transfer history (docs/troubleshooting.md, section "A damaged transfer record").',
+      },
+    };
+  }
+  return {
+    code: INSPECT_EXIT.intact,
+    report: {
+      transferId,
+      intact: true,
+      record: info.record,
+      note:
+        'fundkit journaled this transfer before the exchange call and never sends it again; ' +
+        'exchange_transfer_status reads its current state from the exchange.',
     },
   };
 }

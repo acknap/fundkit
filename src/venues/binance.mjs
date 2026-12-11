@@ -278,12 +278,23 @@ export function createBinanceVenue(client) {
       requireType(row, 'status', 'integer', { tracked, what });
       requireType(row, 'travelRuleStatus', 'integer', { tracked, optional: true, what });
       const { status, text, raw } = binanceDepositStatus(row);
-      return {
+      const found = {
         status,
         ...creditedAmount(row, AMOUNT_FIELD, { venue: VENUE, tracked }),
         network: row.network,
         exchangeStatus: { raw, text },
       };
+      // Phase B, decision 7: the wallet the deposit credited, by `walletType` (Binance's wallet API: "0-spot
+      // wallet, 1-funding wallet"); anything else is null (not guessed). Kept off the enumerable fields so the
+      // deposit record as topup_status reports it is unchanged.
+      const wallet = typeProblem(row, 'walletType', 'integer', { tracked })
+        ? undefined
+        : integerOf(row.walletType);
+      Object.defineProperty(found, 'creditedTo', {
+        value: wallet === 0 ? 'MAIN' : wallet === 1 ? 'FUNDING' : null,
+        enumerable: false,
+      });
+      return found;
     },
   };
 }

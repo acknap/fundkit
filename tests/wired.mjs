@@ -9,6 +9,15 @@ export const HASH = '0x2e072b724d83535fe1153c28a9c3dd3c21178f6f85fde12568afa7c9e
 export const OTHER_HASH = `0x${'ab'.repeat(32)}`;
 export const DAY = 24 * 60 * 60_000;
 
+/** A request body: JSON, or (Binance, MEXC) form-encoded parameters. */
+function parseBody(text) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return Object.fromEntries(new URLSearchParams(text));
+  }
+}
+
 /**
  * `routes`: {'GET /path': handler}, where a handler is a response text, an object (sent as JSON),
  * or a function ({method, path, query, body}) => text | object | {status, text}. Every request is
@@ -28,7 +37,9 @@ export async function wiredVenue(exchange, routes, { password = 'p'.repeat(12) }
       method,
       path: parsed.pathname,
       query: Object.fromEntries(parsed.searchParams),
-      body: typeof options.body === 'string' && options.body ? JSON.parse(options.body) : null,
+      body: typeof options.body === 'string' && options.body ? parseBody(options.body) : null,
+      rawBody: typeof options.body === 'string' ? options.body : null,
+      headers: { ...(options.headers ?? {}) },
     };
     requests.push(request);
     const handler = routes[`${method} ${parsed.pathname}`];

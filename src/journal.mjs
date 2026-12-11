@@ -6,13 +6,19 @@
 // lock file for the plan while it runs (exclusive between processes; see Journal#lock), and the
 // hot wallet's lock for the chain from the nonce choice through the broadcast attempt
 // (Journal#walletLock, under FUNDKIT_STATE_DIR/locks).
+//
+// Phase B (decision 5): transfers between an exchange's own accounts are journaled the same way, one
+// JSON file per transfer under FUNDKIT_STATE_DIR/transfers, kept fully apart from plans/; one transfer
+// at a time per exchange (Journal#transferLock).
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { codedError } from './errors.mjs';
+import { EXCHANGES } from './credentials/exchanges.mjs';
 import { isPlanId } from './plan.mjs';
+import { isTransferId } from './transfers/record.mjs';
 
 /** FUNDKIT_STATE_DIR, else ${XDG_STATE_HOME:-$HOME/.local/state}/fundkit/v2. */
 export function defaultStateDir(env = process.env) {
@@ -169,6 +175,9 @@ function removeStale(file, seen) {
 
 const PLAN_FILE = /^(tp-[0-9a-f]{32})\.json$/;
 const MISNAMED = 'is in the plans directory but is not named as a fundkit plan (tp-<32 hex digits>.json)';
+const TRANSFER_FILE = /^(tr-[0-9a-f]{32})\.json$/;
+const TRANSFER_MISNAMED =
+  'is in the transfers directory but is not named as a fundkit transfer (tr-<32 hex digits>.json)';
 
 /** Whether a directory entry exists at `file` (a dangling symlink included). */
 function exists(file) {
@@ -192,6 +201,7 @@ function dangling(file) {
 export class Journal {
   #dir;
   #locks;
+  #transfers;
   #readOnly;
 
   /**
@@ -201,10 +211,12 @@ export class Journal {
   constructor(stateDir, { readOnly = false } = {}) {
     this.#dir = path.join(stateDir, 'plans');
     this.#locks = path.join(stateDir, 'locks');
+    this.#transfers = path.join(stateDir, 'transfers');
     this.#readOnly = readOnly;
     if (readOnly) return;
     fs.mkdirSync(this.#dir, { recursive: true, mode: 0o700 });
     fs.mkdirSync(this.#locks, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(this.#transfers, { recursive: true, mode: 0o700 });
   }
 
   /**
@@ -218,17 +230,34 @@ export class Journal {
    * lock files are not records: a save that never finished its rename never replaced the record.
    */
   list() {
+    return this.#listIn(this.#dir, PLAN_FILE, MISNAMED);
+  }
+
+  /**
+   * Every transfer record (Phase B), as Journal#list gives plans: [{id, file, record, text, problem,
+   * misnamed}] from the transfers directory only, never from plans/.
+   */
+  listTransfers() {
+    return this.#listIn(this.#transfers, TRANSFER_FILE, TRANSFER_MISNAMED);
+  }
+
+  #listIn(dir, pattern, misnamed) {
     const entries = [];
-    if (this.#readOnly && !fs.existsSync(this.#dir)) return entries;
-    for (const name of fs.readdirSync(this.#dir).sort()) {
-      const match = PLAN_FILE.exec(name);
+    if (this.#readOnly && !fs.existsSync(dir)) return entries;
+    for (const name of fs.readdirSync(dir).sort()) {
+      const match = pattern.exec(name);
       if (match) {
-        entries.push(this.#entry(match[1], name, { listed: true }));
+        entries.push(this.#entry(match[1], name, { listed: true, dir }));
       } else if (name.toLowerCase().endsWith('.json')) {
-        entries.push({ ...this.#entry(name, name, { listed: true }), misnamed: MISNAMED });
+        entries.push({ ...this.#entry(name, name, { listed: true, dir }), misnamed });
       }
     }
     return entries;
+  }
+
+  /** The transfers directory (for messages that tell the owner where a record is). */
+  get transfersDir() {
+    return this.#transfers;
   }
 
   /** The plans directory (for messages that tell the owner where a record is). */
@@ -245,6 +274,34 @@ export class Journal {
     return path.join(this.#dir, `${id}.json`);
   }
 
+  #transferFile(id) {
+    if (!isTransferId(id)) throw codedError('TRANSFER_UNKNOWN', 'that is not a fundkit transfer id');
+    return path.join(this.#transfers, `${id}.json`);
+  }
+
+  /** One transfer's journal file, as Journal#read gives a plan's: null when there is none. */
+  readTransfer(id) {
+    return this.#entry(id, path.basename(this.#transferFile(id)), { listed: false, dir: this.#transfers });
+  }
+
+  /** Write a transfer record atomically and durably (as Journal#save), and return the text written. */
+  saveTransfer(record) {
+    this.#writable();
+    return writeRecord(this.#transfers, this.#transferFile(record.transferId), record);
+  }
+
+  /**
+   * Take the exchange's transfer lock (one transfer at a time per exchange, decision 5), or return null
+   * when another call holds it. Same guarantees as `lock`.
+   */
+  transferLock(exchange) {
+    this.#writable();
+    if (typeof exchange !== 'string' || !Object.hasOwn(EXCHANGES, exchange)) {
+      throw codedError('UNKNOWN_EXCHANGE', 'a transfer lock needs a supported exchange');
+    }
+    return acquire(path.join(this.#locks, `transfer-${exchange}.lock`));
+  }
+
   /**
    * One plan's journal file: null when there is none, else {id, file, record, text, problem}. `problem`
    * is null when the file is readable JSON (`record` holds it), else why it is not ("is empty",
@@ -254,15 +311,15 @@ export class Journal {
    * src/record.mjs.
    */
   read(id) {
-    return this.#entry(id, path.basename(this.#file(id)), { listed: false });
+    return this.#entry(id, path.basename(this.#file(id)), { listed: false, dir: this.#dir });
   }
 
   /**
    * The entry named `name` in the plans directory (see read). `listed`: the name was enumerated
    * from the directory, so it exists whatever a read says (a dangling symlink reads as ENOENT).
    */
-  #entry(id, name, { listed }) {
-    const file = path.join(this.#dir, name);
+  #entry(id, name, { listed, dir }) {
+    const file = path.join(dir, name);
     let text;
     try {
       text = fs.readFileSync(file, 'utf8');
@@ -305,52 +362,7 @@ export class Journal {
    */
   save(record) {
     this.#writable();
-    const file = this.#file(record.plan.planId);
-    const text = `${JSON.stringify({ ...record, updatedAt: new Date().toISOString() }, null, 2)}\n`;
-    const buffer = Buffer.from(text, 'utf8');
-    const temp = `${file}.tmp-${crypto.randomBytes(6).toString('hex')}`;
-    let renamed = false;
-    try {
-      const fd = fs.openSync(temp, 'wx', 0o600);
-      try {
-        writeAll(fd, buffer);
-        fs.fsyncSync(fd);
-      } finally {
-        fs.closeSync(fd);
-      }
-      fs.renameSync(temp, file);
-      renamed = true;
-      fsyncDir(this.#dir);
-    } catch (error) {
-      if (!renamed) fs.rmSync(temp, { force: true });
-      throw codedError(
-        'JOURNAL_WRITE_FAILED',
-        `the journal record ${path.basename(file)} could not be ${renamed ? 'made durable' : 'written'} (${error.code ?? error.message})`,
-      );
-    }
-    let back;
-    try {
-      back = fs.readFileSync(file);
-    } catch (error) {
-      throw codedError(
-        'JOURNAL_VERIFY_FAILED',
-        `the journal record ${path.basename(file)} could not be read back (${error.code ?? 'read error'})`,
-      );
-    }
-    let parsed = false;
-    try {
-      JSON.parse(back.toString('utf8'));
-      parsed = true;
-    } catch {
-      parsed = false;
-    }
-    if (!parsed || !back.equals(buffer)) {
-      throw codedError(
-        'JOURNAL_VERIFY_FAILED',
-        `the journal record ${path.basename(file)} does not read back as it was written`,
-      );
-    }
-    return text;
+    return writeRecord(this.#dir, this.#file(record.plan.planId), record);
   }
 
   /**
@@ -422,4 +434,55 @@ function acquire(lockFile) {
     removeStale(lockFile, seen);
   }
   return null;
+}
+
+/**
+ * Write `record` to `file` in `dir` atomically and durably (see Journal#save) and return the text written.
+ */
+function writeRecord(dir, file, record) {
+  const text = `${JSON.stringify({ ...record, updatedAt: new Date().toISOString() }, null, 2)}\n`;
+  const buffer = Buffer.from(text, 'utf8');
+  const temp = `${file}.tmp-${crypto.randomBytes(6).toString('hex')}`;
+  let renamed = false;
+  try {
+    const fd = fs.openSync(temp, 'wx', 0o600);
+    try {
+      writeAll(fd, buffer);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(temp, file);
+    renamed = true;
+    fsyncDir(dir);
+  } catch (error) {
+    if (!renamed) fs.rmSync(temp, { force: true });
+    throw codedError(
+      'JOURNAL_WRITE_FAILED',
+      `the journal record ${path.basename(file)} could not be ${renamed ? 'made durable' : 'written'} (${error.code ?? error.message})`,
+    );
+  }
+  let back;
+  try {
+    back = fs.readFileSync(file);
+  } catch (error) {
+    throw codedError(
+      'JOURNAL_VERIFY_FAILED',
+      `the journal record ${path.basename(file)} could not be read back (${error.code ?? 'read error'})`,
+    );
+  }
+  let parsed = false;
+  try {
+    JSON.parse(back.toString('utf8'));
+    parsed = true;
+  } catch {
+    parsed = false;
+  }
+  if (!parsed || !back.equals(buffer)) {
+    throw codedError(
+      'JOURNAL_VERIFY_FAILED',
+      `the journal record ${path.basename(file)} does not read back as it was written`,
+    );
+  }
+  return text;
 }

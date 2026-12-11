@@ -6,11 +6,14 @@ A lightweight toolkit for moving funds between crypto wallets and exchanges.
 
 fundkit is an MCP server for Claude Code. You ask the assistant for a top-up; fundkit reads the deposit address
 from your exchange account, shows you one confirmation card, sends the on-chain transfer only after you approve
-it, and reports when the exchange credits it. Nothing is ever sent without your approval on the card.
+it, and reports when the exchange credits it. Nothing is ever sent without your approval on the card. It also
+moves USDT between each exchange's deposit account and its trading account, on request or right after a top-up.
 
-- **Phase A (this release, slices 1 and 2):** hot wallet → Binance, Bybit, OKX, Gate, Bitget, KuCoin, MEXC and
-  WhiteBIT, USDT on BNB Smart Chain and Arbitrum One (OKX: Arbitrum One only).
-- **Phase B (planned):** exchange withdrawals (exchange → wallet → exchange).
+- **Phase A:** hot wallet → Binance, Bybit, OKX, Gate, Bitget, KuCoin, MEXC and WhiteBIT, USDT on BNB Smart Chain
+  and Arbitrum One (OKX: Arbitrum One only).
+- **Phase B (this release, 0.1.0):** transfers between each exchange's deposit and trading accounts, in every
+  account mode, without a card.
+- **Phase C (planned):** exchange withdrawals (exchange → wallet → exchange).
 
 ## Support
 
@@ -19,8 +22,7 @@ it, and reports when the exchange credits it. Nothing is ever sent without your 
 | Binance, Bybit, Gate, Bitget, KuCoin, MEXC, WhiteBIT | supported | supported |
 | OKX | no (OKX lists no USDT on BSC) | supported |
 
-Only USDT, only deposits to your own accounts. Bitget and KuCoin: Classic accounts only (not the unified/UTA
-modes). No sub-accounts, no spending limits, no automatic gas top-up: the hot wallet needs some BNB (BSC) or ETH
+Only USDT, only your own accounts. Bitget and KuCoin: Classic and unified (UTA) accounts. No sub-accounts, no spending limits, no automatic gas top-up: the hot wallet needs some BNB (BSC) or ETH
 (Arbitrum) for the network fee; the plan shows it and the fee, and fundkit checks it again before signing. The
 full table, the networks and their contracts are in the [reference](docs/reference.md#support).
 
@@ -29,8 +31,8 @@ full table, the networks and their contracts are in the [reference](docs/referen
 - Node.js 22 or later, on the machine whose IP address your exchange API keys are bound to.
 - Claude Code in T3 Code: the confirmation card is an MCP elicitation form, and the private secret cards are T3
   Code's `request_secret` with file delivery.
-- A [Doppler](https://www.doppler.com/) config holding the hot wallet's key and your read-only exchange API keys
-  (see [Secrets](#secrets)).
+- A [Doppler](https://www.doppler.com/) config holding the hot wallet's key and your exchange API keys (reading and
+  transfer between your own accounts; no withdrawal permission), see [Secrets](#secrets).
 - A hot wallet holding the USDT to send and some BNB or ETH for the network fee.
 
 ## Install
@@ -42,8 +44,9 @@ npm ci
 claude mcp add fundkit -- node "$PWD/bin/fundkit.mjs" mcp
 ```
 
-In Claude Code, `/mcp` then lists the `fundkit` server with six tools: `topup_prepare`, `topup_confirm`,
-`topup_status`, `fundkit_credentials`, `fundkit_secret_submit`, `fundkit_secret_cancel`.
+In Claude Code, `/mcp` then lists the `fundkit` server with nine tools: `topup_prepare`, `topup_confirm`,
+`topup_status`, `exchange_balances`, `exchange_transfer`, `exchange_transfer_status`, `fundkit_credentials`,
+`fundkit_secret_submit`, `fundkit_secret_cancel`.
 
 The RPC endpoints default to `https://bsc-dataseed.bnbchain.org` and `https://arb1.arbitrum.io/rpc`; set
 `FUNDKIT_RPC_BSC` or `FUNDKIT_RPC_ARBITRUM` to use your own, and `FUNDKIT_STATE_DIR` to move the plan journal
@@ -55,7 +58,7 @@ One Doppler config holds:
 
 | Name | What |
 | --- | --- |
-| `<EXCHANGE>_APIKEY`, `<EXCHANGE>_SECRET` | a read-only API key of each exchange you use (`BINANCE_`, `BYBIT_`, `OKX_`, `GATE_`, `BITGET_`, `KUCOIN_`, `MEXC_`, `WHITEBIT_`), IP-bound to this server |
+| `<EXCHANGE>_APIKEY`, `<EXCHANGE>_SECRET` | an API key of each exchange you use (`BINANCE_`, `BYBIT_`, `OKX_`, `GATE_`, `BITGET_`, `KUCOIN_`, `MEXC_`, `WHITEBIT_`) with reading and its [transfer permission](docs/secrets.md#transfer-permissions), IP-bound to this server |
 | `OKX_PASSWORD`, `BITGET_PASSWORD`, `KUCOIN_PASSWORD` | the API passphrase of those exchanges |
 | `WALLET_PRIVATE_KEY` | the hot wallet's EVM private key, read only by fundkit's signer process |
 | `WALLET_EVM_ADDRESS` | optional: the hot wallet's address; the signer signs nothing while it differs from the key's |
@@ -75,9 +78,12 @@ process (T3 Code stops the process of an idle thread), the next call asks for th
 
 | Tool | What it does |
 | --- | --- |
-| `topup_prepare` | plans a top-up (`exchange`, exact decimal `amount`, optional `network`): reads the deposit address from your account and the hot wallet's USDT and native coin on that network; returns a plan that expires in 15 minutes, or a hold with its reason. Sends nothing |
+| `topup_prepare` | plans a top-up (`exchange`, exact decimal `amount`, optional `network`, optional `thenToTrading`): reads the deposit address from your account and the hot wallet's USDT and native coin on that network; returns a plan that expires in 15 minutes, or a hold with its reason. Sends nothing |
 | `topup_confirm` | opens the one confirmation card for a plan; only if you approve it, checks the plan again, signs and broadcasts exactly once, and returns the hash and an explorer link. Call it alone, never in the same batch as other tool calls |
 | `topup_status` | the on-chain receipt and the exchange's deposit record by transaction hash: `pending`, `credited`, `held`, `failed` or `unknown` |
+| `exchange_balances` | the account mode, the deposit and trading accounts, the USDT available in the one and transferable out of the other, and whether a transfer is needed. Moves nothing |
+| `exchange_transfer` | moves USDT at once (`to_trading` or `to_deposit`, an exact `amount` or `"max"`), no card: `done`, `pending`, `refused` (nothing moved) or `unknown` |
+| `exchange_transfer_status` | the state of a transfer (`tr-…`) from the exchange; never sends |
 | `fundkit_credentials` | opens the next private card to connect Doppler or enter exchange keys by hand |
 | `fundkit_secret_submit` | hands fundkit the file a private card delivered |
 | `fundkit_secret_cancel` | cancels a private card; a manual entry in progress keeps nothing |
@@ -116,6 +122,14 @@ If fundkit holds instead, its answer says why in plain words and nothing is sent
 
 Details: [Exactly once](docs/reference.md#exactly-once) and the sections after it.
 
+## Transfers between accounts
+
+Ask Claude "move 5 USDT to my OKX trading account", or prepare a top-up with `thenToTrading` to move the credited
+USDT once the exchange credits it (the card says so). A transfer never asks for more than the account holds or the
+exchange reports as transferable, is journaled before the call and sent at most once, and is `done` only on the
+exchange's own evidence; anything uncertain is `unknown` with where to check. The account pairs per exchange and
+mode, and the rules: [Transfers between accounts](docs/reference.md#transfers-between-accounts).
+
 ## Learn more
 
 - [Reference](docs/reference.md): networks and contracts, every tool result field, the network fee, the
@@ -124,6 +138,6 @@ Details: [Exactly once](docs/reference.md#exactly-once) and the sections after i
 - [Secrets](docs/secrets.md): the Doppler config, each exchange's key permission, private cards and the intake
   process, and which values fundkit refuses.
 - [Troubleshooting](docs/troubleshooting.md): too little BNB or ETH, unblocking a held wallet, a wallet lock that
-  will not clear, and a damaged journal record.
+  will not clear, and a damaged journal or transfer record.
 - [Development](docs/development.md): tests (with anvil from Foundry 1.10.1), lint, format and pinned
   dependencies.

@@ -107,3 +107,12 @@ test('compareDecimal: exact at any precision, beyond 36 fractional digits too (r
   assert.equal(compareDecimal('010.5', '10.50'), 0);
   assert.equal(compareDecimal('0', '0.0'), 0);
 });
+
+test('subtractDecimal is exact and never below zero', async () => {
+  const { subtractDecimal } = await import('../src/amount.mjs');
+  assert.equal(subtractDecimal('40', '5'), '35');
+  assert.equal(subtractDecimal('0.3', '0.1'), '0.2');
+  assert.equal(subtractDecimal('1.000000000000000001', '1'), '0.000000000000000001');
+  assert.equal(subtractDecimal('1', '2.5'), '0');
+  assert.equal(subtractDecimal('7', '7.0'), '0');
+});

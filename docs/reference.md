@@ -11,14 +11,15 @@ owner's procedures are in [Troubleshooting](troubleshooting.md), the secrets in 
 - [Exchange deposit status mapping](#exchange-deposit-status-mapping) · [Slice 2 exchanges](#slice-2-exchanges) ·
   [Exchange field types](#exchange-field-types) · [Deposit lookup](#deposit-lookup) ·
   [Deposit lookup (slice 2)](#deposit-lookup-slice-2)
-- [Hold and refusal codes](#hold-and-refusal-codes) · [Environment](#environment)
+- [Transfers between accounts](#transfers-between-accounts) · [Hold and refusal codes](#hold-and-refusal-codes) ·
+  [Environment](#environment)
 
 ## Support
 
 Status per exchange and network. "supported": works in this release; "planned": a later slice or phase;
 "no": the exchange has no USDT on that network.
 
-| Exchange | Network | Deposit (Phase A) | Withdrawal (Phase B) |
+| Exchange | Network | Deposit (Phase A) | Withdrawal (Phase C) |
 | --- | --- | --- | --- |
 | Binance | BSC (BEP20) | supported | planned |
 | Binance | Arbitrum One | supported | planned |
@@ -37,7 +38,9 @@ Status per exchange and network. "supported": works in this release; "planned": 
 | WhiteBIT | BSC (BEP20) | supported | planned |
 | WhiteBIT | Arbitrum One | supported | planned |
 
-Bitget and KuCoin: Classic accounts only (not the unified/UTA modes). No sub-accounts.
+Bitget and KuCoin: Classic and unified (UTA) accounts (UTA top-ups are not live-verified). No sub-accounts.
+Transfers between each exchange's deposit and trading accounts (Phase B): [Transfers between
+accounts](#transfers-between-accounts).
 
 Only USDT. No TRON, TON or Solana; no automatic gas top-up (the hot wallet must hold some BNB or ETH for the
 network fee; the plan shows it, see [Network fee](#network-fee)); no spending limits; nothing is ever sent without
@@ -63,9 +66,12 @@ fundkit reads the token's `decimals()` on-chain and holds if it differs from thi
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
-| `topup_prepare` | `exchange` (`binance`, `bybit`, `okx`, `gate`, `bitget`, `kucoin`, `mexc` or `whitebit`), `amount` (exact decimal string, e.g. `"2"`), `network?` (`bsc`/`arbitrum`) | a plan: plan id, hot-wallet address, exchange, network and chain id, token contract, deposit address with its source and UTC read time, amount, hot-wallet USDT balance on the plan's network only (`hotWalletBalance`, with `hotWalletBalanceNetwork` naming the network key; the card shows `Hot-wallet USDT balance on BNB Smart Chain (BEP20): 5 USDT`), the hot wallet's native coin and the network fee on that network (`hotWalletGas`, see [Network fee](#network-fee)), deposit minimum (or `Destination deposit minimum unknown.`; a published minimum of zero reads `no minimum above zero published (<field>: 0)`), the Binance `depositDust` threshold when published, `tokenContractNote` (`Token contract not confirmed by <Exchange>.`, also on the card) when the exchange publishes no USDT contract for the network, expiry (15 minutes), plan hash; or a hold with its code and reason |
+| `topup_prepare` | `exchange` (`binance`, `bybit`, `okx`, `gate`, `bitget`, `kucoin`, `mexc` or `whitebit`), `amount` (exact decimal string, e.g. `"2"`), `network?` (`bsc`/`arbitrum`), `thenToTrading?` (default `false`; see [Transfers between accounts](#transfers-between-accounts)) | a plan: plan id, hot-wallet address, exchange, network and chain id, token contract, deposit address with its source and UTC read time, amount, hot-wallet USDT balance on the plan's network only (`hotWalletBalance`, with `hotWalletBalanceNetwork` naming the network key; the card shows `Hot-wallet USDT balance on BNB Smart Chain (BEP20): 5 USDT`), the hot wallet's native coin and the network fee on that network (`hotWalletGas`, see [Network fee](#network-fee)), deposit minimum (or `Destination deposit minimum unknown.`; a published minimum of zero reads `no minimum above zero published (<field>: 0)`), the Binance `depositDust` threshold when published, `tokenContractNote` (`Token contract not confirmed by <Exchange>.`, also on the card) when the exchange publishes no USDT contract for the network, expiry (15 minutes), plan hash; or a hold with its code and reason |
 | `topup_confirm` | `planId` | opens exactly one confirmation card with every plan field; the card waits for the owner until the plan expires. Only on approval: checks the expiry, re-reads the deposit address (it must be identical), checks decimals and balance, reads the native coin again against the fee it signs with (`INSUFFICIENT_GAS`), signs, journals the signed transaction, broadcasts it once. Call it alone, never in the same batch as other tool calls (see [The confirmation card](#the-confirmation-card)). Returns `status: "sent"`, the transaction hash and an explorer link. A repeated confirm returns the first hash and sends nothing |
 | `topup_status` | `planId` | the on-chain receipt (read by hash for every journaled transaction) and the exchange's deposit record matched by transaction hash: `pending`, `credited` (with `amount`, or `amount: null` and `amountUnavailable` when the exchange's amount is missing or not a decimal string), `held` (with the exchange's own status text; also when the exchange rejected or rolled back the deposit), `failed` (only when the receipt's status is explicitly reverted and the exchange lists no deposit with the hash), or `unknown` (no receipt, or a receipt without a recognisable status, on this RPC node and no deposit record at the exchange; a reverted receipt that the exchange contradicts or that could not be checked against the exchange; the answer points to the explorer link) |
+| `exchange_balances` | `exchange` | the detected `mode`, the `deposit` account (`account`, `availableUSDT`, `field`), the `trading` account (`account`, `transferableUSDT`, `field`) and `transferNeeded`; a figure that cannot be read is `null` with its `error` code and `message` on its account, and `unreadable` names it, while the mode, the accounts and every other figure are still shown; moves nothing |
+| `exchange_transfer` | `exchange`, `direction` (`to_trading`/`to_deposit`), `amount` (exact decimal string or `"max"`) | moves the funds at once, no card: `done`, `pending`, `refused` (`nothingMoved: true`) or `unknown`, with `transferId`, accounts, amount and the exchange's id or code; `notNeeded` in a mode with one account; or a hold (nothing moved) |
+| `exchange_transfer_status` | `transferId` (`tr-…`) | the journaled transfer's state, read from the exchange; never sends |
 | `fundkit_credentials` | `provider` (`doppler`/`manual`), `exchanges`, `resume?` | the next private card to open |
 | `fundkit_secret_submit` | `stepId`, `file` | the next card, or `ready` (with `resume`) |
 | `fundkit_secret_cancel` | `stepId` | `cancelled`; a manual entry in progress keeps nothing |
@@ -368,6 +374,102 @@ is present and not null it must be the plan's network id (`BEP20`, `ARBITRUM`), 
 when it is omitted or `null`, the record is accepted on the hash, the ticker `USDT` and the amount, and its status
 maps as usual.
 
+## Transfers between accounts
+
+Phase B moves USDT between each exchange's deposit account and its trading account, in both directions, with
+no confirmation card: on request (`exchange_transfer`) and once after a credited top-up whose plan asked for it
+(`thenToTrading`). Only USDT, only these account pairs, no sub-accounts, no borrowing, no automatic retries.
+Every call goes to the exchange's own endpoint (ccxt `transfer()` is never used); the sources are quoted in
+`src/transfers/<exchange>.mjs`.
+
+| Exchange | Mode (how it is read) | Deposit account | Trading account | Transfer | Transferable out of trading | Live-verified |
+| --- | --- | --- | --- | --- | --- | --- |
+| Binance | classic (`GET /sapi/v1/portfolio/account` answers -21001) | `MAIN` (Spot); `FUNDING` when the deposit record's `walletType` is 1 | `UMFUTURE` | `POST /sapi/v1/asset/transfer` | `/fapi/v3/balance` `maxWithdrawAmount` | not live-verified |
+| Binance | PM (`accountType` `PM_2`), PM Pro (`PM_1`, `PM_3`) | `MAIN` / `FUNDING` | cross margin (`MAIN_MARGIN`, `MARGIN_MAIN`, `FUNDING_MARGIN`, `MARGIN_FUNDING`) | `POST /sapi/v1/asset/transfer` | PM `/papi/v1/margin/maxWithdraw` `amount`; PM Pro `/fapi/v1/pmAccountInfo` `maxWithdrawAmount`; `to_deposit` refused while USDT is borrowed (`crossMarginBorrowed`) | not live-verified |
+| Bybit | UTA 1.0/2.0 (`/v5/account/info` `unifiedMarginStatus` 3–6; 1, classic, is `ACCOUNT_MODE_UNKNOWN`) | `FUND` | `UNIFIED` | `/v5/asset/transfer/inter-transfer` with `transferId` | `/v5/account/withdrawal` `availableWithdrawal` | not live-verified |
+| OKX | any `acctLv` 1–4 (`/api/v5/account/config`) | `6` | `18` | `/api/v5/asset/transfer` with `clientId`, then `transfer-state` | `/api/v5/account/max-withdrawal` `maxWd` | not live-verified |
+| Gate | classic (`/unified/unified_mode` `classic`) | `spot` | `futures`, settle `usdt` | `POST /wallet/transfers`, then `GET /wallet/transfers?tx_id=`, else the futures account book `dnw` | `/futures/usdt/accounts` `available` | not live-verified |
+| Gate | `single_currency`, `multi_currency`, `portfolio` | spot = unified | (same account) | none: `notNeeded` | — | not live-verified |
+| Bitget | Classic (`/api/v3/account/settings` answers 25245, or a non-success code with exactly the msg `You are in Classic Account mode, and the Unified Account API is not supported at this time`, which a real Classic account sends and Bitget's error-code pages do not list) | `spot` | `usdt_futures` | `/api/v2/spot/wallet/transfer` with `clientOid`; `transferRecords` | `/api/v2/mix/account/account` `maxTransferOut` | not live-verified |
+| Bitget | UTA (`accountMode` `unified`; anything else is `ACCOUNT_MODE_UNKNOWN`) | `spot` (funding) | `uta` | `/api/v3/account/transfer`, `allowBorrow=no`, `clientOid`; `sub-transfer-record` | `/api/v3/account/max-transferable` `maxTransfer` | not live-verified |
+| KuCoin | Classic (`/api/ua/v2/account/mode` `selfAccountMode` `CLASSIC`) | `MAIN` | `CONTRACT` | `/api/v3/accounts/universal-transfer` with `clientOid`; the ledger | futures `account-overview` `maxWithdrawAmount` (a JSON number, read from its wire text) | not live-verified |
+| KuCoin | UTA (`UNIFIED`) | `FUNDING` | `UNIFIED` | `/api/ua/v2/account/transfer` with `clientOid`, signed by fundkit; the UA ledger | `/api/ua/v2/account/transfer-quota` `transferable` | not live-verified |
+| MEXC | — | `SPOT` | `FUTURES` | `POST /api/v3/capital/transfer` (no client id) | the smaller of `availableBalance` and `cashBalance` from `/api/v1/private/account/asset/USDT` (JSON numbers, read from their wire text) | not live-verified |
+| WhiteBIT | — | `main` | `collateral` | `/api/v4/main-account/transfer` (no client id) | the smaller of `availableWithoutBorrow` and `freeMargin` | not live-verified |
+
+A mode that cannot be read, or is not in this table, is `ACCOUNT_MODE_UNKNOWN` and nothing is moved; when the read
+failed, the message gives the exchange's own error code next to its text (for example `code 40014: Incorrect
+permissions`). The permission each mode read needs is in [Secrets](secrets.md#mode-read-permissions). Bitget and
+KuCoin top-ups use the same mode read: in a UTA they read the deposit address and history of the unified account
+(Bitget v3 `deposit-address` and `deposit-records`, matched by `recordId`; KuCoin `/api/ua/v2/asset/deposit/address`
+and `/history`). Top-ups in these UTA modes are not live-verified either.
+
+**Amounts.** `to_trading` never asks for more than the deposit account's available USDT (WhiteBIT: `main_balance`
+less `pending_deposit_amount`, which cannot move to collateral), `to_deposit` never for more than the transferable
+figure read just before the call; `"max"` is that figure cut to the exchange's precision (8 decimals: none of the
+eight documents another, WhiteBIT documents 8). A larger amount is `TRANSFER_EXCEEDS_AVAILABLE`, an amount with
+more decimals `AMOUNT_TOO_PRECISE`; nothing is moved. Amounts come only from decimal JSON strings, with these
+exceptions: KuCoin's futures `maxWithdrawAmount`, and MEXC's futures `availableBalance` and `cashBalance`, are JSON
+numbers on the wire. Each is read exactly from its text on the wire, in plain decimal or exponent syntax (`4.6E-9`
+is `0.0000000046`, `1e2` is `100`), converted by exact decimal string arithmetic and never through a JS number; a
+negative value, a missing value or any other syntax (another type; for MEXC also a JSON string, and for both a JSON
+string in exponent syntax such as `"4.6E-9"`) is a hold (`TRANSFER_AVAILABLE_UNREADABLE`) and nothing is moved.
+MEXC's transferable figure is the smaller of `availableBalance` and `cashBalance`. A figure below the precision is
+cut to zero: `"max"` toward the deposit account with `0.0000000046` transferable is `TRANSFER_NOTHING_AVAILABLE`,
+never a transfer of 0.
+
+**One figure per direction.** `to_trading` reads only the deposit-side figure, and `to_deposit` (also `"max"`)
+only the trading-side figure, so an unreadable figure on the other side never blocks a transfer. `exchange_balances`
+reads both: when one cannot be read, it still returns the mode, the accounts and every figure it could read, and
+gives the unreadable one as `null` with its code (`error`, `message`).
+
+**Journal, no resend.** Before the call every transfer is journaled in `$FUNDKIT_STATE_DIR/transfers/` (one file
+`tr-<32 hex>.json`, the same atomic, fsynced write as plans): id, exchange, mode, accounts, amount, client id and
+time. One transfer at a time per exchange (`TRANSFER_BUSY`). A journaled transfer is sent at most once, across
+calls and MCP restarts: `exchange_transfer_status` only reads. `node bin/fundkit.mjs inspect <transferId>` prints a
+record. Transfer records and top-up records never appear in each other's `journalWarning`.
+
+**Outcomes.** `done` only on documented evidence: a success status, or a matching history or state record.
+`pending` on a documented pending status (WhiteBIT: its 201 "accepted, the funds move after the response" until
+the history lists it). `refused` only on a documented refusal code (insufficient balance, a missing permission:
+`TRANSFER_PERMISSION_MISSING` naming the permission, see [Secrets](secrets.md#transfer-permissions)); a refused
+answer says nothing was moved. The code is read from the exchange's own error body, also where ccxt drops it from
+its error (Binance `-1002` "You are not authorized to execute this request.", a key without Permits Universal
+Transfer, which ccxt raises as `PermissionDenied`); the answer gives the code and its text. Anything else is `unknown`: a lost answer, an undocumented error, a history search
+with no candidate or with more than one; an `unknown` answer says where to check and never says nothing moved.
+`exchange_transfer_status` resolves by client id where the exchange has one and a lookup for it (Bybit `transferId`,
+OKX `clientId`, Bitget `clientOid`), or by the exchange's own id from the transfer answer: Binance `tranId` in its
+transfer history, compared exactly as sent; Gate `tx_id` with `GET /wallet/transfers?tx_id=` (`success`, `pending`,
+`fail`), and when that gives no documented answer (an error such as `ORDER_NOT_EXISTS`, another status or
+`tx_id`), Gate's futures account book as below, never `refused`. fundkit does not use Gate's
+`/wallet/order_status`: it is the status of transfers between a main account and its sub-accounts, and it answers
+`ORDER_NOT_EXISTS` for these transfers. Binance lists a transfer's time in whole seconds, so its history is read
+from 60 s before the journaled time. Otherwise a transfer resolves by direction, amount and time after the
+journaled time (for Binance: from the journaled time's whole second on) in the exchange's history (Binance transfer
+history, Gate futures account book `dnw`, KuCoin ledger, MEXC transfer history, WhiteBIT transfer history), where a
+record another journaled transfer holds is no candidate: its
+exchange id or the record its `done` rests on, and for a Gate transfer done by its `tx_id` the one matching record
+between its journaled time and its done check (± 60 s; with none or several there, every matching record from that
+window's start on). A record that does not carry the transfer's own id is evidence only when it cannot be another
+transfer's: every other journaled transfer of the same accounts and amount that is not resolved yet (journaled,
+`unknown` or `pending`) and has no id of its own in the record (Binance and MEXC: no `tranId`) may own a matching
+record from 60 s before its journaled time on. With fewer matching records than transfers that may own them, each
+stays `unknown` and the answer names the others; with as many, they pair up in journaled order and each is `done`
+on its own record, never two on one. So after a lost answer, a later identical transfer on KuCoin or WhiteBIT (and
+one without a `tranId` on Binance or MEXC) may stay `unknown` until the history settles which transfer moved.
+
+**After a top-up.** `topup_prepare` with `thenToTrading: true` reads the account mode (no plan when it is unknown),
+records `thenToTrading` `{account, mode, depositAccount, depositCreditsTrading}` in the plan (part of its hash) and
+the card shows `Then: move the credited USDT to the <Exchange> trading account (<account>)`. When `topup_status`
+first sees the final `credited`, it creates the plan's one transfer (`tr-` and the plan id's 32 hex digits) under
+the plan lock, for exactly the credited amount (Binance: from the wallet the deposit record's `walletType` names);
+later calls report that transfer under `then`. `then.status` is `notNeeded` when the mode needs no transfer (Gate
+unified) or the exchange says the deposit went to the trading account (OKX address `to` 18; KuCoin `to` /
+`toAccountType` the trading account); `noAmount` (with a note) when the credit has no amount. A provisional credit
+(MEXC 9, KuCoin `PRE_SUCCESS`, WhiteBIT 29) is `pending` and starts nothing. A hold at that point (for example
+`TRANSFER_EXCEEDS_AVAILABLE`) is journaled as the transfer's outcome and never attempted again: move the USDT with
+`exchange_transfer`.
+
 ## Hold and refusal codes
 
 Every hold gives a plain reason. A hold before anything was signed, or after a signature was discarded unjournaled,
@@ -425,13 +527,24 @@ sent.
 | `WALLET_ADDRESS_MISMATCH` | `WALLET_EVM_ADDRESS` in the Doppler config is not the address of `WALLET_PRIVATE_KEY` (the message names both addresses, or says the value is not an address without repeating it); the signer signed nothing, nothing sent, the plan stays confirmable. Correct the Doppler config, then restart fundkit: the signer reads Doppler only when it starts |
 | `BAD_REQUEST`, `BAD_WALLET` | a malformed request (to the signer, the intake process or `fundkit_credentials`), or a wallet lock asked for without a chain id and address (a fundkit bug); nothing sent |
 | `TOKEN_FORMAT`, `TOKEN_REJECTED`, `TOKEN_DROPPED`, `MISSING_SECRETS`, `KEY_MALFORMED`, `DOPPLER_UNAVAILABLE`, `DOPPLER_TIMEOUT`, `DOPPLER_RATE_LIMITED`, `DOPPLER_BAD_RESPONSE`, `DOPPLER_UNEXPECTED_SECRETS`, `DOPPLER_API_REFUSED`, `DOPPLER_VALUE_REFUSED`, `DOPPLER_ERROR` | the Doppler Service Token or a Doppler secret could not be used: the token is malformed, rejected or no longer held; a secret is missing, malformed, unexpected or refused (`DOPPLER_VALUE_REFUSED`: a value that does not have an exchange key's format, named, never its value; the other exchanges' keys are kept, and only a refusal of the request's own exchange is the answer); Doppler is unreachable, slow, rate-limited or answered something unusable; `FUNDKIT_DOPPLER_API` is not a loopback test server; or another Doppler failure |
+| `ACCOUNT_MODE_UNKNOWN` | the exchange's account mode could not be read, or is not one in [Transfers between accounts](#transfers-between-accounts): no transfer, and for a Bitget or KuCoin top-up (or a plan with `thenToTrading`) no plan; nothing moved or sent |
+| `TRANSFER_EXCEEDS_AVAILABLE`, `TRANSFER_NOTHING_AVAILABLE` | the amount is more than the deposit account's available USDT (`to_trading`) or the transferable figure (`to_deposit`), read just before the call; or `"max"` is zero. Nothing moved |
+| `TRANSFER_AVAILABLE_UNREADABLE` | the available or transferable figure is not an exact decimal (a JSON number, missing, malformed; KuCoin's `maxWithdrawAmount`, MEXC's `availableBalance` or `cashBalance` not a non-negative JSON number in plain decimal or exponent syntax). Nothing moved; in `exchange_balances` it names only that figure |
+| `TRANSFER_BORROWED` | Binance Portfolio Margin: USDT is borrowed, so nothing is moved out of the trading account |
+| `TRANSFER_DIRECTION_INVALID` | `direction` is not `to_trading` or `to_deposit` |
+| `TRANSFER_BUSY`, `TRANSFER_EXISTS` | another transfer on that exchange holds the transfer lock; or the transfer id is already journaled (never sent again). Nothing moved |
+| `TRANSFER_PERMISSION_MISSING` | `refused`: the exchange answered its documented missing-permission code; `permission` names it ([Transfer permissions](secrets.md#transfer-permissions); MEXC's is `SPOT_TRANSFER_WRITE`). Nothing moved |
+| `SPOT_TRANSFER_WRITE` | not a fundkit code: the MEXC permission named by `TRANSFER_PERMISSION_MISSING` |
+| `TRANSFER_REFUSED` | `refused`: the exchange answered a documented refusal (insufficient balance, transfers disabled, a failed status). Nothing moved |
+| `TRANSFER_SOURCE_UNKNOWN` | the automatic transfer of a Binance plan: the deposit record does not say which wallet it credited (`walletType` 0 or 1); journaled as its outcome, nothing moved |
+| `TRANSFER_UNKNOWN`, `TRANSFER_CORRUPT` | no such transfer id; a transfer record that fails its checks (`status: "unknown"`: it may have moved funds; see [A damaged transfer record](troubleshooting.md#a-damaged-transfer-record)) |
 | `VALUE_REFUSED`, `FILE_PATH`, `FILE_MISSING`, `FILE_STALE`, `FILE_UNSAFE`, `FILE_EMPTY`, `FILE_NOT_CONSUMED`, `STEP_UNKNOWN`, `STEP_USED`, `STEP_CANCELLED`, `STEP_EXPIRED`, `INTAKE_FAILED` | a private card's value or file was refused (a refused value's file is left in place: a path that is not the host's absolute path, a missing, older-than-the-step, unsafe or empty file, a file that changed or disappeared before fundkit could remove it), the card is unknown, already used, cancelled or expired, or the intake process failed |
 
 ## Environment
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `FUNDKIT_STATE_DIR` | `${XDG_STATE_HOME:-$HOME/.local/state}/fundkit/v2` | the plan journal |
+| `FUNDKIT_STATE_DIR` | `${XDG_STATE_HOME:-$HOME/.local/state}/fundkit/v2` | the plan and transfer journal (`plans/`, `transfers/`) |
 | `FUNDKIT_RPC_BSC` | `https://bsc-dataseed.bnbchain.org` | BNB Smart Chain RPC |
 | `FUNDKIT_RPC_ARBITRUM` | `https://arb1.arbitrum.io/rpc` | Arbitrum One RPC |
 | `FUNDKIT_DOPPLER_API` | `https://api.doppler.com` | tests only: a loopback fake Doppler (any other value is refused) |
