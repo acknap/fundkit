@@ -9,15 +9,24 @@
 // - GET /unified/unified_mode: mode "classic", "multi_currency", "portfolio", "single_currency".
 // - GET /spot/accounts?currency=USDT: `available`. GET /futures/usdt/accounts: `available` "Available balance
 //   for transferring or trading".
-// - POST /wallet/transfers {currency, from, to, amount, settle}: TransactionId {tx_id}; GET /wallet/order_status
-//   (tx_id): status "PENDING - Processing, SUCCESS - Transfer successful, FAIL - Transfer failed".
+// - POST /wallet/transfers {currency, from, to, amount, settle}: TransactionId {tx_id}.
+// - GET /wallet/transfers?tx_id= (APIv4 changelog v4.106.113, 2026-08-03: "Add GET /wallet/transfers (getTransfer)
+//   to retrieve the current user's trading account transfer details by tx_id"; its model AccountTransferDetail in
+//   Gate's SDK gate-api 7.2.184 (npm, 2026-11-19): tx_id (string), status "pending" | "success" | "fail", currency,
+//   amount, from_account, to_account, settle). fundkit does not use GET /wallet/order_status: it is the
+//   "Main-Sub Account Transfer Status Query" (changelog v4.106.10: "clarify it's for querying master-sub account
+//   transfer status"), and live it answered ORDER_NOT_EXISTS "Order not exists" for spot <-> futures transfers
+//   that had moved (owner's check, 2026-12-11).
 // - GET /futures/usdt/account_book?type=dnw: rows {time (float, seconds), change (string), type, id}; dnw is
-//   "Deposit and withdrawal", a transfer into or out of the futures account.
+//   "Deposit and withdrawal", a transfer into or out of the futures account. The APIv4 FAQ "How to retrieve
+//   POST /wallet/transfers history?" names it for transfers to and from the perpetual contract account: it is the
+//   evidence when the lookup by tx_id gives no documented answer, and for a transfer without a tx_id.
 // - Error labels: READ_ONLY "API key is read-only", FORBIDDEN "Account has no permission to request operation"
 //   (the key's Wallet read-write permission); BALANCE_NOT_ENOUGH, FUTURES_BALANCE_NOT_ENOUGH,
 //   INSUFFICIENT_AVAILABLE, MARGIN_BALANCE_NOT_ENOUGH, TOO_MUCH_FUTURES_AVAILABLE refuse it.
 // fundkit sends no client id (Gate documents `client_order_id` only in a changelog entry): a lost answer is
-// matched in the futures account book. No documented precision: 8.
+// matched in the futures account book. No documented precision: 8. A failed lookup's text names Gate's own
+// label and message.
 
 import { compareDecimal } from '../amount.mjs';
 import { hold } from '../errors.mjs';
@@ -50,11 +59,14 @@ const CODES = Object.freeze({
   MARGIN_BALANCE_NOT_ENOUGH: { state: 'refused', text: 'Margin balance is not enough' },
   TOO_MUCH_FUTURES_AVAILABLE: { state: 'refused', text: 'Futures balance exceeds max allowed' },
 });
+/** AccountTransferDetail.status of GET /wallet/transfers?tx_id= (gate-api 7.2.184). */
 const STATUS = Object.freeze({
-  SUCCESS: { state: 'done', text: 'SUCCESS: Transfer successful' },
-  PENDING: { state: 'pending', text: 'PENDING: Processing' },
-  FAIL: { state: 'refused', text: 'FAIL: Transfer failed' },
+  success: { state: 'done', text: 'success: Gate lists the transfer as successful' },
+  pending: { state: 'pending', text: 'pending: Gate lists the transfer as processing' },
+  fail: { state: 'refused', text: 'fail: Gate lists the transfer as failed' },
 });
+/** Gate's label and message of a failed call ("code ORDER_NOT_EXISTS: Order not exists"). */
+const lookupFailure = (error) => modeReadFailure(error, { codeKey: 'label', textKey: 'message' });
 const UNIFIED = Object.freeze({
   single_currency: 'single-currency margin',
   multi_currency: 'cross-currency margin',
@@ -64,18 +76,47 @@ const UNIFIED = Object.freeze({
 export function createGateTransfers(client) {
   const tracked = tracksWireTypes(client);
 
-  async function orderStatus(txId) {
-    const row = await client.privateWalletGetOrderStatus({ tx_id: txId });
+  /**
+   * GET /wallet/transfers?tx_id=: Gate's own answer for the transfer, or null with `why` when it gives no
+   * documented one (a failed call, a tx_id or status of another form or value).
+   */
+  async function transferDetail(txId) {
+    let row;
+    try {
+      row = await client.privateWalletGetTransfers({ tx_id: txId });
+    } catch (error) {
+      return { answer: null, why: `the Gate lookup by tx_id failed (${lookupFailure(error)})` };
+    }
+    const idProblem = typeProblem(row, 'tx_id', 'string', { tracked });
+    if (idProblem || row.tx_id !== txId) {
+      const seen = idProblem ?? JSON.stringify(row.tx_id);
+      return { answer: null, why: `the Gate lookup by tx_id answered for tx_id ${seen}` };
+    }
     const problem = typeProblem(row, 'status', 'string', { tracked });
     const known = !problem && Object.hasOwn(STATUS, row.status) ? STATUS[row.status] : null;
     if (!known) {
       return {
-        state: 'unknown',
-        exchangeId: txId,
-        exchangeText: `Gate transfer status ${problem ?? JSON.stringify(row.status)}`,
+        answer: null,
+        why: `the Gate lookup by tx_id answered the status ${problem ?? JSON.stringify(row.status)}`,
       };
     }
-    return { state: known.state, exchangeId: txId, exchangeCode: row.status, exchangeText: known.text };
+    return {
+      answer: { state: known.state, exchangeId: txId, exchangeCode: row.status, exchangeText: known.text },
+    };
+  }
+
+  /**
+   * A transfer Gate accepted with `tx_id`: Gate's documented answer by tx_id; otherwise the futures account book
+   * (matchBook, under the same claimed-row and rival rules as a transfer without a tx_id). Never refused without
+   * Gate's documented "fail".
+   */
+  async function resolveByTxId(record, others) {
+    const txId = record.outcome.exchangeId;
+    const { answer, why } = await transferDetail(txId);
+    if (answer) return answer;
+    const book = await matchBook(record, others);
+    if (book.state === 'done') return { ...book, exchangeId: txId };
+    return { state: 'unknown', exchangeId: txId, exchangeText: `${why}; ${book.exchangeText}` };
   }
 
   /**
@@ -211,7 +252,7 @@ export function createGateTransfers(client) {
       };
     },
 
-    async send(record) {
+    async send(record, context, others) {
       let answer;
       try {
         answer = await client.privateWalletPostTransfers({
@@ -228,19 +269,18 @@ export function createGateTransfers(client) {
       if (problem) return { state: 'unknown', exchangeText: `the Gate answer's tx_id is ${problem}` };
       const txId = String(answer.tx_id);
       try {
-        return await orderStatus(txId);
-      } catch {
+        return await resolveByTxId({ ...record, outcome: { exchangeId: txId } }, others);
+      } catch (error) {
         return {
           state: 'unknown',
           exchangeId: txId,
-          exchangeText: 'Gate accepted the transfer; its status could not be read now',
+          exchangeText: `Gate accepted the transfer; its status could not be read now (${lookupFailure(error)})`,
         };
       }
     },
 
     resolve(record, others) {
-      const txId = record.outcome?.exchangeId;
-      return txId ? orderStatus(txId) : matchBook(record, others);
+      return record.outcome?.exchangeId ? resolveByTxId(record, others) : matchBook(record, others);
     },
   };
 }
