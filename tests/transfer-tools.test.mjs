@@ -67,8 +67,9 @@ const posts = (requests, pathname) =>
 
 test('nine tools are registered', () => {
   assert.equal(TOOL_NAMES.length, 9);
-  for (const name of ['exchange_balances', 'exchange_transfer', 'exchange_transfer_status'])
-    {assert.ok(TOOL_NAMES.includes(name));}
+  for (const name of ['exchange_balances', 'exchange_transfer', 'exchange_transfer_status']) {
+    assert.ok(TOOL_NAMES.includes(name));
+  }
 });
 
 test('OKX through MCP: balances, then a transfer journaled before the exchange call and done', async (t) => {

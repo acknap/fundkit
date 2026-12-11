@@ -75,6 +75,10 @@ export function createTopupTools({
   now,
   log,
   walletLockWaitMs = WALLET_LOCK_WAIT_MS,
+  // Phase B, decision 7 (src/tools/transfer.mjs): what a plan with thenToTrading records at prepare, and the
+  // automatic transfer once topup_status sees the final credit.
+  planThen = null,
+  afterCredit = null,
 }) {
   /** A hold, or an unexpected error turned into a plain refusal (with secret values redacted). */
   function refusal(error, extra = {}) {
@@ -177,6 +181,9 @@ export function createTopupTools({
       // A minimum the address read publishes (Gate, WhiteBIT) applies as well: the higher one holds.
       const minimum = higherMinimum(networkStatus.minimum, deposit.minimum);
       depositRules(label, network, { ...networkStatus, minimum }, args.amount);
+      // Decision 7: the trading account the credited USDT will move to, read now (mode fails closed).
+      const thenToTrading =
+        args.thenToTrading === true && planThen ? await planThen(exchange, deposit) : null;
       if (deposit.address.toLowerCase() === signer.address.toLowerCase()) {
         throw hold(
           'ADDRESS_IS_HOT_WALLET',
@@ -230,6 +237,7 @@ export function createTopupTools({
         tokenContractNote: networkStatus.contractUnconfirmed
           ? `Token contract not confirmed by ${label}.`
           : null,
+        thenToTrading,
         now: now(),
       });
       journal.save({ version: 1, state: 'prepared', plan });
@@ -1382,7 +1390,7 @@ export function createTopupTools({
     }
     if (deposit) {
       // The exchange lists this hash, so the transaction is on chain whatever this node shows.
-      return {
+      const answer = {
         ...depositAnswer(deposit, onChain, label),
         ...base,
         onChain,
@@ -1393,6 +1401,12 @@ export function createTopupTools({
               note: `${onChain ? 'this RPC node shows no receipt for the transaction' : 'the RPC node could not be read'}, but ${label} lists it`,
             }),
       };
+      // Decision 7: only the final credit (never a provisional one, which is `pending`) starts the plan's
+      // one automatic transfer; later calls report that transfer.
+      if (answer.status === 'credited' && plan.thenToTrading && afterCredit) {
+        return { ...answer, then: await afterCredit(plan, deposit) };
+      }
+      return answer;
     }
     if (!exchangeRead) {
       // The exchange could not be read: what the chain shows, and that the credit is not verified.

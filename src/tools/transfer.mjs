@@ -3,11 +3,11 @@
 
 import { z } from 'zod';
 import { EXCHANGE_CHOICES, exchangeLabel, normalizeExchange } from '../credentials/exchanges.mjs';
-import { isHold } from '../errors.mjs';
+import { hold, isHold } from '../errors.mjs';
 import { redact } from '../log.mjs';
 import { jsonResult } from '../result.mjs';
-import { executeTransfer, holdAnswer, transferStatus } from '../transfers/run.mjs';
-import { inspectTransfer, isTransferId } from '../transfers/record.mjs';
+import { executeTransfer, holdAnswer, transferAnswer, transferStatus } from '../transfers/run.mjs';
+import { inspectTransfer, isTransferId, planTransferId } from '../transfers/record.mjs';
 
 /** Where the owner's procedure for a damaged transfer record is documented. */
 const DAMAGED_TRANSFER = 'docs/troubleshooting.md, section "A damaged transfer record"';
@@ -143,8 +143,9 @@ export function createTransferTools({ credentials, journal, adapterFor, log, now
       scrub,
       now,
     });
-    if (answer.transferId)
-      {log(`transfer ${answer.transferId}: ${answer.status} (${exchange} ${args.direction})`);}
+    if (answer.transferId) {
+      log(`transfer ${answer.transferId}: ${answer.status} (${exchange} ${args.direction})`);
+    }
     return answer;
   }
 
@@ -176,7 +177,123 @@ export function createTransferTools({ credentials, journal, adapterFor, log, now
       return warning ? { ...answer, journalWarning: warning } : answer;
     };
 
-  return { balances: warned(balances), transfer: warned(transfer), status: warned(status), adapterOf, scrub };
+  /**
+   * Decision 7, at topup_prepare: the trading account the credited USDT will move to, and whether the
+   * exchange says the deposit goes to the trading account already (OKX address `to` 18; KuCoin `to` /
+   * `toAccountType` equal to the trading account). The mode is read now and fails closed (no plan).
+   */
+  async function planThen(exchange, deposit) {
+    const { adapter, needed } = await adapterOf(exchange, null);
+    if (needed) throw hold('CREDENTIALS_NEEDED', needed.message);
+    const context = await adapter.detect();
+    const creditsTo = typeof deposit?.creditsTo === 'string' ? deposit.creditsTo : null;
+    return {
+      account: context.trading,
+      mode: context.mode,
+      depositAccount: creditsTo,
+      depositCreditsTrading:
+        creditsTo !== null && creditsTo.toUpperCase() === String(context.trading).toUpperCase(),
+    };
+  }
+
+  /** A hold at the automatic transfer, journaled as its outcome so that it is never attempted again. */
+  function journalHeld(plan, transferId, amount, answer) {
+    const record = {
+      version: 1,
+      kind: 'transfer',
+      transferId,
+      exchange: plan.exchange,
+      mode: plan.thenToTrading.mode,
+      direction: 'to_trading',
+      from: '(not sent)',
+      to: plan.thenToTrading.account,
+      amount,
+      clientId: null,
+      createdAt: new Date(now()).toISOString(),
+      origin: { planId: plan.planId },
+      state: 'refused',
+      outcome: { state: 'refused', held: true, error: answer.error, exchangeText: answer.message },
+    };
+    journal.saveTransfer(record);
+    return transferAnswer(record, null);
+  }
+
+  /**
+   * Decision 7, at topup_status: on the final credit of a plan with thenToTrading, its one automatic
+   * transfer (id derived from the plan id), created under the plan lock; later calls report its state.
+   * None when the mode needs none or the deposit went to the trading account, and none without a credited
+   * amount (with a note). A hold is journaled as the transfer's outcome: never attempted again.
+   */
+  async function afterCredit(plan, deposit) {
+    const label = plan.exchangeLabel;
+    const transferId = planTransferId(plan.planId);
+    const release = journal.lock(plan.planId);
+    if (!release) {
+      return { status: 'busy', message: `another call holds plan ${plan.planId}; call topup_status again.` };
+    }
+    try {
+      if (journal.readTransfer(transferId)) return { ...(await status({ transferId })), automatic: true };
+      if (plan.thenToTrading.depositCreditsTrading) {
+        return {
+          status: 'notNeeded',
+          nothingMoved: true,
+          message: `${label} credits this deposit address to the trading account (${plan.thenToTrading.depositAccount}); no transfer is needed.`,
+        };
+      }
+      if (typeof deposit.amount !== 'string') {
+        return {
+          status: 'noAmount',
+          nothingMoved: true,
+          note: `no automatic transfer: ${label} gives no credited amount (${deposit.amountUnavailable ?? 'missing'}). Move it with exchange_transfer if wanted.`,
+        };
+      }
+      const { adapter, needed } = await adapterOf(plan.exchange, {
+        tool: 'topup_status',
+        arguments: { planId: plan.planId },
+      });
+      if (needed) return needed;
+      let depositAccount;
+      if (plan.exchange === 'binance') {
+        depositAccount = deposit.creditedTo;
+        if (depositAccount !== 'MAIN' && depositAccount !== 'FUNDING') {
+          return journalHeld(plan, transferId, deposit.amount, {
+            error: 'TRANSFER_SOURCE_UNKNOWN',
+            message: `the Binance deposit record does not say which wallet it credited (walletType), so fundkit does not guess. Nothing was moved.`,
+          });
+        }
+      }
+      const answer = await executeTransfer({
+        adapter,
+        journal,
+        exchange: plan.exchange,
+        direction: 'to_trading',
+        amount: deposit.amount,
+        transferId,
+        origin: { planId: plan.planId },
+        depositAccount,
+        scrub,
+        now,
+      });
+      if (answer.status === 'notNeeded' || answer.error === 'TRANSFER_BUSY') return answer;
+      // Never over the plan's journaled transfer: report it.
+      if (answer.error === 'TRANSFER_EXISTS') return { ...(await status({ transferId })), automatic: true };
+      if (answer.hold) return journalHeld(plan, transferId, deposit.amount, answer);
+      log(`automatic transfer ${transferId} for plan ${plan.planId}: ${answer.status}`);
+      return { ...answer, automatic: true };
+    } finally {
+      release();
+    }
+  }
+
+  return {
+    balances: warned(balances),
+    transfer: warned(transfer),
+    status: warned(status),
+    planThen,
+    afterCredit,
+    adapterOf,
+    scrub,
+  };
 }
 
 /** Registration of exchange_balances, exchange_transfer and exchange_transfer_status. */

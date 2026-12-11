@@ -175,12 +175,18 @@ export function createKucoinVenue(client) {
       contractOk(network, row);
       noMemo(row.memo, { venue: VENUE, field: 'memo', network });
       requireType(row, 'address', 'string', { tracked, what: 'the KuCoin deposit address row' });
-      return {
+      // `to`: the account the address credits (Phase B, decision 7).
+      const creditsTo = typeProblem(row, 'to', 'string', { tracked }) ? null : row.to;
+      const found = {
         address: checkRecipient(row.address, network),
+
         memo: null,
         source: `KuCoin GET /api/v3/deposit-addresses (chain ${id}, account ${row.to})`,
         readAt: nowIso(),
       };
+      // Off the enumerable fields: the address as the plan records it is unchanged.
+      Object.defineProperty(found, 'creditsTo', { value: creditsTo, enumerable: false });
+      return found;
     },
 
     /**

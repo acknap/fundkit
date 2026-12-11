@@ -106,6 +106,17 @@ export function transferAnswer(record, adapter) {
         `Call exchange_transfer_status with this transferId later; ${NEVER_AGAIN}.`,
     };
   }
+  if (state === 'refused' && outcome?.held) {
+    return {
+      status: 'refused',
+      error: outcome.error ?? 'TRANSFER_REFUSED',
+      ...base,
+      nothingMoved: true,
+      message:
+        `fundkit did not send the automatic transfer: ${outcome.exchangeText} It is not attempted again; move ` +
+        'the USDT with exchange_transfer if it is still wanted.',
+    };
+  }
   if (state === 'refused') {
     const permission = outcome?.permission
       ? ` The API key needs the ${label} permission "${outcome.permission}" (docs/secrets.md, section "Transfer permissions").`

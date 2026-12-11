@@ -175,12 +175,18 @@ export function createOkxVenue(client) {
         noMemo('addrEx', { venue: VENUE, field: 'addrEx', network });
       }
       requireType(row, 'addr', 'string', { tracked, what: 'the OKX deposit address row' });
-      return {
+      // `to`: "The beneficiary account 6: Funding account 18: Trading account" (Phase B, decision 7).
+      const creditsTo = typeProblem(row, 'to', 'string', { tracked }) ? null : row.to;
+      const found = {
         address: checkRecipient(row.addr, network),
+
         memo: null,
         source: `OKX GET /api/v5/asset/deposit-address (chain ${id}, selected)`,
         readAt: nowIso(),
       };
+      // Off the enumerable fields: the address as the plan records it is unchanged.
+      Object.defineProperty(found, 'creditsTo', { value: creditsTo, enumerable: false });
+      return found;
     },
 
     /**

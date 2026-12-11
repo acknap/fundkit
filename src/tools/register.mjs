@@ -18,6 +18,13 @@ export function registerTopupTools(server, tools) {
         exchange: z.string().describe(EXCHANGE_CHOICES),
         amount: z.string().describe('Exact decimal USDT amount, e.g. "2" or "10.5"'),
         network: z.string().optional().describe('bsc or arbitrum; omit to use the first enabled one'),
+        thenToTrading: z
+          .boolean()
+          .optional()
+          .describe(
+            'true: once the exchange finally credits the deposit, move the credited USDT to its trading account ' +
+              '(one automatic transfer, no further card). Default false.',
+          ),
       },
     },
     async (args) => jsonResult(await tools.prepare(args)),

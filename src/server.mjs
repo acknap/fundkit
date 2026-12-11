@@ -77,6 +77,8 @@ export function createFundkitServer(options = {}) {
     makeChain: (network) => createChain(network, { env }),
     now: options.now ?? Date.now,
     log,
+    planThen: transfers.planThen,
+    afterCredit: transfers.afterCredit,
     ...(options.walletLockWaitMs === undefined ? {} : { walletLockWaitMs: options.walletLockWaitMs }),
   });
   registerTopupTools(server, tools);
