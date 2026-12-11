@@ -84,12 +84,13 @@ export function createWhitebitTransfers(client) {
         compareDecimal(row.amount, record.amount) === 0,
     );
     const { row, reason } = oneCandidate(matches, (entry) => entry.id, claimed);
-    if (row)
-      {return {
+    if (row) {
+      return {
         state: 'done',
         exchangeId: String(row.id),
         exchangeText: 'listed in the WhiteBIT transfer history',
-      };}
+      };
+    }
     if (accepted && matches.length === 0) {
       return {
         state: 'pending',
@@ -133,11 +134,12 @@ export function createWhitebitTransfers(client) {
         await client.v4PrivatePostCollateralAccountBalanceSummary({ ticker: COIN }),
         'the WhiteBIT collateral balance summary',
       ).filter((row) => row.asset === COIN);
-      if (rows.length !== 1)
-        {throw hold(
+      if (rows.length !== 1) {
+        throw hold(
           'TRANSFER_AVAILABLE_UNREADABLE',
           `WhiteBIT lists ${rows.length} USDT collateral rows. Nothing was moved.`,
-        );}
+        );
+      }
       const own = decimalField(rows[0], 'availableWithoutBorrow', 'WhiteBIT availableWithoutBorrow', {
         tracked,
       });

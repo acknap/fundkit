@@ -190,6 +190,9 @@ export async function transferStatus({ journal, transferId, adapterFor, scrub = 
       transferId,
       journaledState: record.state,
       message: `${resolved.needed.message}. The transfer is journaled; its state is read once the ${exchangeLabel(record.exchange)} keys are connected. ${NEVER_AGAIN}.`,
+      next:
+        'Show choiceStep now (one question, two options, Doppler Service Token first); once connected, call ' +
+        'resume.tool with resume.arguments. This status call sends nothing.',
     };
   }
   const { adapter } = resolved;
