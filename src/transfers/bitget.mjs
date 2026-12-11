@@ -61,8 +61,9 @@ export function createBitgetTransfers(client) {
   const tracked = tracksWireTypes(client);
 
   function dataOf(answer, what) {
-    if (answer?.code !== '00000')
-      {throw hold('BAD_RESPONSE', `Bitget ${what} answered code ${JSON.stringify(answer?.code ?? null)}`);}
+    if (answer?.code !== '00000') {
+      throw hold('BAD_RESPONSE', `Bitget ${what} answered code ${JSON.stringify(answer?.code ?? null)}`);
+    }
     return answer.data;
   }
 
@@ -81,12 +82,13 @@ export function createBitgetTransfers(client) {
     const exchangeId = typeof row.transferId === 'string' ? row.transferId : record.outcome?.exchangeId;
     const problem = typeProblem(row, 'status', 'string', { tracked });
     const known = !problem && Object.hasOwn(STATUS, row.status) ? STATUS[row.status] : null;
-    if (!known)
-      {return {
+    if (!known) {
+      return {
         state: 'unknown',
         exchangeId,
         exchangeText: `Bitget transfer status ${problem ?? JSON.stringify(row.status)}`,
-      };}
+      };
+    }
     return { state: known.state, exchangeId, exchangeCode: row.status, exchangeText: known.text };
   }
 
@@ -182,11 +184,12 @@ export function createBitgetTransfers(client) {
         dataOf(await client.privateSpotGetV2SpotAccountAssets({ coin: COIN }), 'spot assets'),
         'the Bitget spot assets',
       ).filter((row) => row.coin === COIN);
-      if (rows.length !== 1)
-        {throw hold(
+      if (rows.length !== 1) {
+        throw hold(
           'TRANSFER_AVAILABLE_UNREADABLE',
           `Bitget lists ${rows.length} USDT spot assets. Nothing was moved.`,
-        );}
+        );
+      }
       return {
         amount: decimalField(rows[0], 'available', 'Bitget spot available', { tracked }),
         field: 'spot assets available',

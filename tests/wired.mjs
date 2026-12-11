@@ -38,6 +38,8 @@ export async function wiredVenue(exchange, routes, { password = 'p'.repeat(12) }
       path: parsed.pathname,
       query: Object.fromEntries(parsed.searchParams),
       body: typeof options.body === 'string' && options.body ? parseBody(options.body) : null,
+      rawBody: typeof options.body === 'string' ? options.body : null,
+      headers: { ...(options.headers ?? {}) },
     };
     requests.push(request);
     const handler = routes[`${method} ${parsed.pathname}`];

@@ -6,6 +6,7 @@ import { createBitgetTransfers } from './bitget.mjs';
 import { createBybitTransfers } from './bybit.mjs';
 import { createGateTransfers } from './gate.mjs';
 import { recordHttpStatus } from './http.mjs';
+import { createKucoinTransfers } from './kucoin.mjs';
 import { createOkxTransfers } from './okx.mjs';
 
 const FACTORIES = Object.freeze({
@@ -14,6 +15,7 @@ const FACTORIES = Object.freeze({
   okx: createOkxTransfers,
   gate: createGateTransfers,
   bitget: createBitgetTransfers,
+  kucoin: createKucoinTransfers,
 });
 
 export function createTransferAdapter(exchange, client) {
