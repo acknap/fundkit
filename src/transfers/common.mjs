@@ -120,12 +120,27 @@ export function isZero(amount) {
   return /^0+(?:\.0+)?$/.test(amount);
 }
 
+/** `text` parsed as a JSON object, or null. */
+function jsonObject(text) {
+  try {
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * The JSON body an exchange answered with, from a ccxt error (ccxt puts the response text into the
- * message: "<id> <body>" or "<id> <method> <url> <status> <statusText> <body>"), or null when there is none.
+ * The JSON body an exchange answered with, from a ccxt error, or null when there is none: the raw response body
+ * http.mjs keeps (`error.responseBody`; ccxt drops it from the message when it matches an error by its text),
+ * else the body ccxt put into the message ("<id> <body>" or "<id> <method> <url> <status> <statusText> <body>").
  * Parsed with JSON.parse, so the JSON types are as sent.
  */
 export function errorBody(error) {
+  if (typeof error?.responseBody === 'string') {
+    const raw = jsonObject(error.responseBody);
+    if (raw) return raw;
+  }
   const message = typeof error?.message === 'string' ? error.message : '';
   for (let start = message.indexOf('{'); start !== -1; start = message.indexOf('{', start + 1)) {
     try {

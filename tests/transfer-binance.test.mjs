@@ -498,3 +498,43 @@ test('H2: more than one page of history: the tranId on page 2 is found (current/
     ['1', '2'],
   );
 });
+
+// Repair round 3, H3 (owner's live check on 652e2fa): with "Permits Universal Transfer" off, the transfer was
+// answered unknown "no documented answer from Binance (PermissionDenied)". Binance answers -1002 UNAUTHORIZED "You
+// are not authorized to execute this request." (developers.binance.com/docs/wallet/error-code); ccxt 4.5.95 maps
+// that message to PermissionDenied and throws "binance <msg>" without the body (binance.js handleErrors,
+// exceptions.exact), so fundkit lost Binance's code. The raw body decides.
+test('H3: -1002 on the transfer POST (ccxt: PermissionDenied, no body): refused, TRANSFER_PERMISSION_MISSING, code -1002 in the text', async () => {
+  const rig = await transferRig('binance', routes().table);
+  rig.routes['POST /sapi/v1/asset/transfer'] = answer(401, {
+    code: -1002,
+    msg: 'You are not authorized to execute this request.',
+  });
+  // The cause, pinned: ccxt's error carries neither the code nor the body.
+  let raw = null;
+  try {
+    await rig.client.sapiPostAssetTransfer({ type: 'MAIN_UMFUTURE', asset: 'USDT', amount: '1' });
+  } catch (error) {
+    raw = error;
+  }
+  assert.equal(raw?.name, 'PermissionDenied');
+  assert.equal(raw.message, 'binance You are not authorized to execute this request.');
+  const refused = await rig.transfer('to_trading', '1');
+  assert.equal(refused.status, 'refused', JSON.stringify(refused));
+  assert.equal(refused.error, 'TRANSFER_PERMISSION_MISSING');
+  assert.equal(refused.permission, 'Permits Universal Transfer');
+  assert.equal(refused.exchangeCode, '-1002');
+  assert.equal(refused.nothingMoved, true);
+  assert.match(refused.message, /-1002: UNAUTHORIZED: You are not authorized to execute this request\./);
+  assert.match(refused.message, /"Permits Universal Transfer"/);
+  assert.equal(rig.journal.readTransfer(refused.transferId).record.state, 'refused');
+  // -2015 (the key, its IP whitelist or its permissions) keeps Binance's code and names every cause.
+  rig.routes['POST /sapi/v1/asset/transfer'] = answer(401, {
+    code: -2015,
+    msg: 'Invalid API-key, IP, or permissions for action.',
+  });
+  const generic = await rig.transfer('to_trading', '1');
+  assert.equal(generic.status, 'refused', JSON.stringify(generic));
+  assert.equal(generic.error, 'TRANSFER_PERMISSION_MISSING');
+  assert.match(generic.message, /-2015: REJECTED_MBX_KEY: Invalid API-key, IP, or permissions for action\./);
+});
