@@ -78,8 +78,9 @@ export function createKucoinTransfers(client) {
   const tracked = tracksWireTypes(client);
 
   function dataOf(answer, what) {
-    if (answer?.code !== '200000')
-      {throw hold('BAD_RESPONSE', `KuCoin ${what} answered code ${JSON.stringify(answer?.code ?? null)}`);}
+    if (answer?.code !== '200000') {
+      throw hold('BAD_RESPONSE', `KuCoin ${what} answered code ${JSON.stringify(answer?.code ?? null)}`);
+    }
     return answer.data;
   }
 
@@ -136,8 +137,9 @@ export function createKucoinTransfers(client) {
       .map(({ row }) => row);
     const { row, reason } = oneCandidate(matches, (entry) => entry.id);
     const id = exchangeId ? { exchangeId } : {};
-    if (row)
-      {return { state: 'done', ...id, exchangeText: `the KuCoin ${record.from} ledger lists it (${row.id})` };}
+    if (row) {
+      return { state: 'done', ...id, exchangeText: `the KuCoin ${record.from} ledger lists it (${row.id})` };
+    }
     return {
       state: 'unknown',
       ...id,
@@ -185,11 +187,12 @@ export function createKucoinTransfers(client) {
         dataOf(await client.privateGetAccounts({ currency: COIN, type: 'main' }), 'accounts'),
         'the KuCoin accounts',
       ).filter((row) => row.currency === COIN && row.type === 'main');
-      if (rows.length !== 1)
-        {throw hold(
+      if (rows.length !== 1) {
+        throw hold(
           'TRANSFER_AVAILABLE_UNREADABLE',
           `KuCoin lists ${rows.length} USDT Funding accounts. Nothing was moved.`,
-        );}
+        );
+      }
       return {
         amount: decimalField(rows[0], 'available', 'KuCoin Funding account available', { tracked }),
         field: 'Funding account available',

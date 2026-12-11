@@ -17,8 +17,9 @@ export async function uaRequest(client, method, path, params = {}) {
   let endpoint = `/api/ua/v2/${path}`;
   let body = '';
   if (method === 'GET') {
-    if (entries.length > 0)
-      {endpoint += `?${new URLSearchParams(entries.map(([k, v]) => [k, String(v)])).toString()}`;}
+    if (entries.length > 0) {
+      endpoint += `?${new URLSearchParams(entries.map(([k, v]) => [k, String(v)])).toString()}`;
+    }
   } else {
     body = JSON.stringify(Object.fromEntries(entries));
   }
