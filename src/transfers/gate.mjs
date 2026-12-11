@@ -65,12 +65,13 @@ export function createGateTransfers(client) {
     const row = await client.privateWalletGetOrderStatus({ tx_id: txId });
     const problem = typeProblem(row, 'status', 'string', { tracked });
     const known = !problem && Object.hasOwn(STATUS, row.status) ? STATUS[row.status] : null;
-    if (!known)
-      {return {
+    if (!known) {
+      return {
         state: 'unknown',
         exchangeId: txId,
         exchangeText: `Gate transfer status ${problem ?? JSON.stringify(row.status)}`,
-      };}
+      };
+    }
     return { state: known.state, exchangeId: txId, exchangeCode: row.status, exchangeText: known.text };
   }
 
@@ -95,8 +96,9 @@ export function createGateTransfers(client) {
       return sign === want && DECIMAL.test(size) && compareDecimal(size, record.amount) === 0;
     });
     const { row, reason } = oneCandidate(matches, (entry) => entry.id);
-    if (row)
-      {return { state: 'done', exchangeText: `the Gate futures account book lists it (record ${row.id})` };}
+    if (row) {
+      return { state: 'done', exchangeText: `the Gate futures account book lists it (record ${row.id})` };
+    }
     return { state: 'unknown', exchangeText: `the Gate futures account book shows ${reason}` };
   }
 
@@ -145,11 +147,12 @@ export function createGateTransfers(client) {
         await client.privateSpotGetAccounts({ currency: COIN }),
         'the Gate spot accounts',
       ).filter((row) => row.currency === COIN);
-      if (rows.length !== 1)
-        {throw hold(
+      if (rows.length !== 1) {
+        throw hold(
           'TRANSFER_AVAILABLE_UNREADABLE',
           `Gate lists ${rows.length} USDT spot accounts. Nothing was moved.`,
-        );}
+        );
+      }
       return {
         amount: decimalField(rows[0], 'available', 'Gate spot USDT available', { tracked }),
         field: 'spot available',
