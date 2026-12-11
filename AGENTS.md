@@ -118,8 +118,11 @@ owner's procedures in [docs/troubleshooting.md](docs/troubleshooting.md), and te
   fsynced write) before its one exchange call, under the exchange's transfer lock, and is never sent again;
   `exchange_transfer_status` only reads. Transfer and plan records never appear in each other's `journalWarning`.
   The amount never exceeds the figure read just before the call (`TRANSFER_EXCEEDS_AVAILABLE`); amounts only from
-  decimal JSON strings, except KuCoin's futures `maxWithdrawAmount`, read exactly from its JSON-number text on the
-  wire (`exactWireDecimal`, `wireNumberText`). An unreadable or unlisted account mode is `ACCOUNT_MODE_UNKNOWN`.
+  decimal JSON strings, except KuCoin's futures `maxWithdrawAmount` and MEXC's futures `availableBalance` and
+  `cashBalance` (MEXC's transferable figure is the smaller of the two), each read exactly from its JSON-number text
+  on the wire in plain decimal syntax, never through a JS number (`exactWireDecimal`, `wireNumberText`); when that
+  cannot be done for any of them, the answer is a hold and nothing is moved. An unreadable or unlisted account mode
+  is `ACCOUNT_MODE_UNKNOWN`.
   Outcomes: `done` only on documented evidence, `pending` only on a documented pending status, `refused` only on a
   documented refusal code (and only then "nothing was moved"); anything else is `unknown` and never says that
   nothing moved. A plan with `thenToTrading` gets at most one transfer, `tr-` + the plan id's hex, created under the

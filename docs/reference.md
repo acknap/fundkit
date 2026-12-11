@@ -394,7 +394,7 @@ Every call goes to the exchange's own endpoint (ccxt `transfer()` is never used)
 | Bitget | UTA (`accountMode` `unified`; anything else is `ACCOUNT_MODE_UNKNOWN`) | `spot` (funding) | `uta` | `/api/v3/account/transfer`, `allowBorrow=no`, `clientOid`; `sub-transfer-record` | `/api/v3/account/max-transferable` `maxTransfer` | not live-verified |
 | KuCoin | Classic (`/api/ua/v2/account/mode` `selfAccountMode` `CLASSIC`) | `MAIN` | `CONTRACT` | `/api/v3/accounts/universal-transfer` with `clientOid`; the ledger | futures `account-overview` `maxWithdrawAmount` (a JSON number, read from its wire text) | not live-verified |
 | KuCoin | UTA (`UNIFIED`) | `FUNDING` | `UNIFIED` | `/api/ua/v2/account/transfer` with `clientOid`, signed by fundkit; the UA ledger | `/api/ua/v2/account/transfer-quota` `transferable` | not live-verified |
-| MEXC | — | `SPOT` | `FUTURES` | `POST /api/v3/capital/transfer` (no client id) | `/api/v1/private/account/asset/USDT` `availableCash` (see below) | not live-verified |
+| MEXC | — | `SPOT` | `FUTURES` | `POST /api/v3/capital/transfer` (no client id) | the smaller of `availableBalance` and `cashBalance` from `/api/v1/private/account/asset/USDT` (JSON numbers, read from their wire text) | not live-verified |
 | WhiteBIT | — | `main` | `collateral` | `/api/v4/main-account/transfer` (no client id) | the smaller of `availableWithoutBorrow` and `freeMargin` | not live-verified |
 
 A mode that cannot be read, or is not in this table, is `ACCOUNT_MODE_UNKNOWN` and nothing is moved. Bitget and
@@ -406,11 +406,12 @@ and `/history`). Top-ups in these UTA modes are not live-verified either.
 less `pending_deposit_amount`, which cannot move to collateral), `to_deposit` never for more than the transferable
 figure read just before the call; `"max"` is that figure cut to the exchange's precision (8 decimals: none of the
 eight documents another, WhiteBIT documents 8). A larger amount is `TRANSFER_EXCEEDS_AVAILABLE`, an amount with
-more decimals `AMOUNT_TOO_PRECISE`; nothing is moved. Amounts come only from decimal JSON strings, with one
-exception: KuCoin's `maxWithdrawAmount` is a JSON number, read exactly from its text on the wire in plain decimal
-syntax, never through a JS number; anything else holds (`TRANSFER_AVAILABLE_UNREADABLE`). MEXC documents its futures
-asset fields as JSON numbers and does not list `availableCash`, so a MEXC `to_deposit` holds unless `availableCash`
-arrives as a decimal string.
+more decimals `AMOUNT_TOO_PRECISE`; nothing is moved. Amounts come only from decimal JSON strings, with these
+exceptions: KuCoin's futures `maxWithdrawAmount`, and MEXC's futures `availableBalance` and `cashBalance`, are JSON
+numbers on the wire. Each is read exactly from its text on the wire in plain decimal syntax, never through a JS
+number; when that cannot be done for any of them (missing, an exponent, a sign, another type; for MEXC also a JSON
+string), the answer is a hold (`TRANSFER_AVAILABLE_UNREADABLE`) and nothing is moved. MEXC's transferable figure is
+the smaller of `availableBalance` and `cashBalance`.
 
 **Journal, no resend.** Before the call every transfer is journaled in `$FUNDKIT_STATE_DIR/transfers/` (one file
 `tr-<32 hex>.json`, the same atomic, fsynced write as plans): id, exchange, mode, accounts, amount, client id and
@@ -500,7 +501,7 @@ sent.
 | `TOKEN_FORMAT`, `TOKEN_REJECTED`, `TOKEN_DROPPED`, `MISSING_SECRETS`, `KEY_MALFORMED`, `DOPPLER_UNAVAILABLE`, `DOPPLER_TIMEOUT`, `DOPPLER_RATE_LIMITED`, `DOPPLER_BAD_RESPONSE`, `DOPPLER_UNEXPECTED_SECRETS`, `DOPPLER_API_REFUSED`, `DOPPLER_VALUE_REFUSED`, `DOPPLER_ERROR` | the Doppler Service Token or a Doppler secret could not be used: the token is malformed, rejected or no longer held; a secret is missing, malformed, unexpected or refused (`DOPPLER_VALUE_REFUSED`: a value that does not have an exchange key's format, named, never its value; the other exchanges' keys are kept, and only a refusal of the request's own exchange is the answer); Doppler is unreachable, slow, rate-limited or answered something unusable; `FUNDKIT_DOPPLER_API` is not a loopback test server; or another Doppler failure |
 | `ACCOUNT_MODE_UNKNOWN` | the exchange's account mode could not be read, or is not one in [Transfers between accounts](#transfers-between-accounts): no transfer, and for a Bitget or KuCoin top-up (or a plan with `thenToTrading`) no plan; nothing moved or sent |
 | `TRANSFER_EXCEEDS_AVAILABLE`, `TRANSFER_NOTHING_AVAILABLE` | the amount is more than the deposit account's available USDT (`to_trading`) or the transferable figure (`to_deposit`), read just before the call; or `"max"` is zero. Nothing moved |
-| `TRANSFER_AVAILABLE_UNREADABLE` | the available or transferable figure is not an exact decimal (a JSON number, missing, malformed; KuCoin's `maxWithdrawAmount` not in plain decimal syntax). Nothing moved |
+| `TRANSFER_AVAILABLE_UNREADABLE` | the available or transferable figure is not an exact decimal (a JSON number, missing, malformed; KuCoin's `maxWithdrawAmount`, MEXC's `availableBalance` or `cashBalance` not a JSON number in plain decimal syntax). Nothing moved |
 | `TRANSFER_BORROWED` | Binance Portfolio Margin: USDT is borrowed, so nothing is moved out of the trading account |
 | `TRANSFER_DIRECTION_INVALID` | `direction` is not `to_trading` or `to_deposit` |
 | `TRANSFER_BUSY`, `TRANSFER_EXISTS` | another transfer on that exchange holds the transfer lock; or the transfer id is already journaled (never sent again). Nothing moved |

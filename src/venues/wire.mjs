@@ -20,7 +20,8 @@
 // reviver's source-text context (JSON.parse source text access, Node.js >= 21).
 // wireIntegerSyntax(holder, key) then says whether an integer-documented field was sent as one.
 // The source text of every number token is kept as well: wireNumberText(holder, key) gives it, for the
-// one amount fundkit reads from a JSON number (KuCoin futures `maxWithdrawAmount`, Phase B decision 4).
+// amounts fundkit reads from a JSON number (KuCoin futures `maxWithdrawAmount`, MEXC futures `availableBalance`
+// and `cashBalance`, Phase B decision 4).
 
 const WIRE = new WeakMap();
 const INTEGER_SYNTAX = new WeakMap();
