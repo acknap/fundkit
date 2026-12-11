@@ -4,10 +4,12 @@
 import { createBinanceTransfers } from './binance.mjs';
 import { createBybitTransfers } from './bybit.mjs';
 import { recordHttpStatus } from './http.mjs';
+import { createOkxTransfers } from './okx.mjs';
 
 const FACTORIES = Object.freeze({
   binance: createBinanceTransfers,
   bybit: createBybitTransfers,
+  okx: createOkxTransfers,
 });
 
 export function createTransferAdapter(exchange, client) {

@@ -66,8 +66,9 @@ export function createBybitTransfers(client) {
   /** The `result` of a Bybit answer with retCode 0. */
   function resultOf(answer, what) {
     requireType(answer, 'retCode', 'integer', { tracked, what });
-    if (integerOf(answer.retCode) !== 0)
-      {throw hold('BAD_RESPONSE', `${what} answered retCode ${answer.retCode}`);}
+    if (integerOf(answer.retCode) !== 0) {
+      throw hold('BAD_RESPONSE', `${what} answered retCode ${answer.retCode}`);
+    }
     if (answer.result === null || typeof answer.result !== 'object') {
       throw hold('BAD_RESPONSE', `${what} has no result object`);
     }
@@ -76,8 +77,9 @@ export function createBybitTransfers(client) {
 
   function statusOutcome(row, exchangeId) {
     const problem = typeProblem(row, 'status', 'string', { tracked });
-    if (problem)
-      {return { state: 'unknown', exchangeId, exchangeText: `the Bybit transfer status is ${problem}` };}
+    if (problem) {
+      return { state: 'unknown', exchangeId, exchangeText: `the Bybit transfer status is ${problem}` };
+    }
     const known = Object.hasOwn(STATUS, row.status) ? STATUS[row.status] : null;
     if (!known) {
       return {
