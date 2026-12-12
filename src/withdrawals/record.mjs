@@ -45,8 +45,9 @@ function planDamage(plan, id, exchange) {
   if (!isObject(plan)) return ['the plan is not a JSON object'];
   const damage = [];
   const fail = (field, why) => damage.push(`plan.${field} ${why}`);
-  if (plan.withdrawalId !== id)
+  if (plan.withdrawalId !== id) {
     fail('withdrawalId', `is ${JSON.stringify(plan.withdrawalId ?? null)}, not ${id}`);
+  }
   if (typeof plan.hash !== 'string' || plan.hash !== planHash(plan)) {
     fail('hash', 'does not match the plan fields (the plan was changed after it was prepared)');
   }
@@ -54,8 +55,9 @@ function planDamage(plan, id, exchange) {
   for (const key of ['amount', 'fee', 'debit']) {
     if (typeof plan[key] !== 'string' || !DECIMAL.test(plan[key])) fail(key, 'is not a decimal');
   }
-  if (typeof plan.hotWallet !== 'string' || !ADDRESS.test(plan.hotWallet))
+  if (typeof plan.hotWallet !== 'string' || !ADDRESS.test(plan.hotWallet)) {
     fail('hotWallet', 'is not an address');
+  }
   const network =
     isObject(plan.network) && Object.hasOwn(NETWORKS, plan.network.key) ? NETWORKS[plan.network.key] : null;
   if (!network) {
@@ -97,8 +99,9 @@ export function inspectWithdrawal(entry) {
     if (typeof record.exchange !== 'string' || !Object.hasOwn(EXCHANGES, record.exchange)) {
       fail('exchange', 'names no supported exchange');
     }
-    if (!WITHDRAWAL_STATES.includes(record.state))
+    if (!WITHDRAWAL_STATES.includes(record.state)) {
       fail('state', `is ${JSON.stringify(record.state ?? null)}`);
+    }
     if (!readableTime(record.createdAt)) fail('createdAt', 'is not a readable time');
     if (WITHDRAWAL_STATES.includes(record.state) && !UNSENT_STATES.includes(record.state)) {
       if (!readableTime(record.journaledAt)) fail('journaledAt', 'is not a readable time');

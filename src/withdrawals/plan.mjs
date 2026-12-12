@@ -1,0 +1,109 @@
+// A withdrawal plan (Phase C, decision 6): every field the owner approves, a canonical hash over them, a
+// 15-minute expiry, and the text of its confirmation card.
+
+import { formatUnits, subtractDecimal } from '../amount.mjs';
+import { PLAN_TTL_MS, planHash } from '../plan.mjs';
+import { newWithdrawalId } from './record.mjs';
+
+/** `a` plus `b` for exact nonnegative decimal strings, as the shortest exact decimal string. */
+export function addDecimal(a, b) {
+  const [aWhole, aFraction = ''] = a.split('.');
+  const [bWhole, bFraction = ''] = b.split('.');
+  const scale = Math.max(aFraction.length, bFraction.length);
+  const sum = BigInt(aWhole + aFraction.padEnd(scale, '0')) + BigInt(bWhole + bFraction.padEnd(scale, '0'));
+  return formatUnits(sum, scale);
+}
+
+/**
+ * The plan. `config` is the exchange's network configuration read for it ({chain, fee, feeField, minimum,
+ * minimumField, precision, readAt}); `available` the source account's USDT ({amount, field, readAt}); `feeMode`
+ * 'on_top' (the exchange documents or lets fundkit choose that the fee comes on top) or 'unverified'.
+ */
+export function buildWithdrawalPlan({
+  withdrawalId = newWithdrawalId(),
+  exchange,
+  exchangeLabel,
+  context,
+  source,
+  network,
+  config,
+  feeMode,
+  feeModeText,
+  hotWallet,
+  amount,
+  available,
+  now,
+}) {
+  const plan = {
+    withdrawalId,
+    createdAt: new Date(now).toISOString(),
+    expiresAt: new Date(now + PLAN_TTL_MS).toISOString(),
+    exchange,
+    exchangeLabel,
+    mode: context.mode,
+    modeText: context.modeText,
+    sourceAccount: source.account,
+    sourceAccountLabel: source.label,
+    network: {
+      key: network.key,
+      label: network.label,
+      chainId: network.chainId,
+      exchangeChain: config.chain,
+    },
+    token: { symbol: 'USDT', contract: network.usdt, decimals: network.decimals },
+    hotWallet,
+    amount,
+    fee: config.fee,
+    feeField: config.feeField,
+    feeMode,
+    feeModeText,
+    // What the exchange debits when the fee comes on top; the available USDT must cover it in either fee mode.
+    debit: addDecimal(amount, config.fee),
+    available,
+    minimum: { value: config.minimum, field: config.minimumField },
+    precision: config.precision,
+    feeReadAt: config.readAt,
+  };
+  plan.hash = planHash(plan);
+  return plan;
+}
+
+/** Decision 6: the three summary lines of the card. */
+function summaryLines(plan) {
+  const { hotWallet: address } = plan;
+  const label = plan.exchangeLabel;
+  const feeLine =
+    plan.feeMode === 'on_top'
+      ? `${label} fee: ${plan.fee} USDT on top (debits ${plan.debit} USDT)`
+      : `${label} fee: ${plan.fee} USDT; its documentation does not say whether it is added or taken from the ` +
+        `amount, so ${plan.amount} or ${subtractDecimal(plan.amount, plan.fee)} USDT arrives`;
+  return [
+    `Withdraw ${plan.amount} USDT from your ${label} ${plan.sourceAccountLabel} account to your hot wallet`,
+    `Network: ${plan.network.label} · to ${address.slice(0, 8)}…${address.slice(-4)} (your hot wallet)`,
+    feeLine,
+  ];
+}
+
+function detailsLines(plan) {
+  return [
+    `Confirm withdrawal ${plan.withdrawalId} (valid until ${plan.expiresAt})`,
+    `From: your ${plan.exchangeLabel} ${plan.sourceAccountLabel} account (${plan.sourceAccount}; account mode ${plan.modeText})`,
+    `To: your hot wallet ${plan.hotWallet}`,
+    `Network: ${plan.network.label}, chain id ${plan.network.chainId} (${plan.exchangeLabel} chain ${plan.network.exchangeChain})`,
+    `Token: ${plan.token.symbol} contract ${plan.token.contract} (${plan.token.decimals} decimals)`,
+    `Amount: ${plan.amount} USDT`,
+    `${plan.exchangeLabel} fee: ${plan.fee} USDT (${plan.feeField}, read ${plan.feeReadAt}); ${plan.feeModeText}`,
+    `Available in the ${plan.sourceAccountLabel} account: ${plan.available.amount} USDT (${plan.available.field}, read ${plan.available.readAt})`,
+    `Minimum withdrawal: ${plan.minimum.value} USDT (${plan.minimum.field})`,
+    `Created: ${plan.createdAt}; expires: ${plan.expiresAt}`,
+    `Plan hash: ${plan.hash}`,
+    'One withdrawal only. Declining or closing this card sends nothing.',
+  ];
+}
+
+/** The card text: the summary, an empty line, `Details:`, then every plan field, ending with the closing sentence. */
+export function withdrawalCardText(plan) {
+  return [...summaryLines(plan), '', 'Details:', ...detailsLines(plan)].join('\n');
+}
+
+export const WITHDRAW_APPROVE_LABEL = 'Approve this exact withdrawal';

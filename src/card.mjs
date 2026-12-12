@@ -87,11 +87,11 @@ function gasLine(plan) {
   );
 }
 
-export function cardSchema() {
+export function cardSchema(label = APPROVE_LABEL) {
   return {
     type: 'object',
     properties: {
-      decision: { type: 'string', title: APPROVE_LABEL, enum: ['approve'], enumNames: [APPROVE_LABEL] },
+      decision: { type: 'string', title: label, enum: ['approve'], enumNames: [label] },
     },
     required: ['decision'],
   };
@@ -118,11 +118,14 @@ const MIN_CARD_MS = 1000;
  * Spec v3, D-C2: `log` gets one line when the card request is sent and one when the wait ends
  * (its outcome), each with the plan id and the time on `clock` (the server clock, ms). Neither
  * line holds anything but the plan id, the times and the outcome.
+ *
+ * Phase C: `text` and `approveLabel` show another kind of plan (a withdrawal, whose id is `withdrawalId`);
+ * without them the card is the top-up card, unchanged.
  */
 export async function askApproval(
   server,
   plan,
-  { now = Date.now(), signal, log = () => {}, clock = Date.now } = {},
+  { now = Date.now(), signal, log = () => {}, clock = Date.now, text, approveLabel } = {},
 ) {
   if (!canElicit(server)) {
     throw hold(
@@ -133,15 +136,16 @@ export async function askApproval(
   if (signal?.aborted) return 'no-answer';
   const timeout = Math.max(MIN_CARD_MS, Date.parse(plan.expiresAt) - now);
   const at = () => new Date(clock()).toISOString();
+  const id = plan.planId ?? plan.withdrawalId;
   const ended = (result, outcome = result) => {
-    log(`card for plan ${plan.planId}: wait ended at ${at()}: ${outcome}`);
+    log(`card for plan ${id}: wait ended at ${at()}: ${outcome}`);
     return result;
   };
-  log(`card for plan ${plan.planId} sent at ${at()}; it stays open until ${plan.expiresAt}`);
+  log(`card for plan ${id} sent at ${at()}; it stays open until ${plan.expiresAt}`);
   let answer;
   try {
     answer = await server.server.elicitInput(
-      { message: cardText(plan), requestedSchema: cardSchema() },
+      { message: text ?? cardText(plan), requestedSchema: cardSchema(approveLabel) },
       { timeout, ...(signal ? { signal } : {}) },
     );
   } catch (error) {
