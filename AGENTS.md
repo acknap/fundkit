@@ -1,8 +1,9 @@
 # AGENTS.md
 
 fundkit: an MCP server (Node.js >= 22, ES modules) that tops up the owner's Binance, Bybit, OKX, Gate, Bitget,
-KuCoin, MEXC and WhiteBIT accounts with USDT from one EVM hot wallet, and moves USDT between each exchange's
-deposit and trading accounts (Phase B). README.md is the short overview; behaviour,
+KuCoin, MEXC and WhiteBIT accounts with USDT from one EVM hot wallet, moves USDT between each exchange's
+deposit and trading accounts (Phase B), and withdraws USDT from each exchange to the hot wallet (Phase C).
+README.md is the short overview; behaviour,
 tools and codes are in [docs/reference.md](docs/reference.md), secrets in [docs/secrets.md](docs/secrets.md), the
 owner's procedures in [docs/troubleshooting.md](docs/troubleshooting.md), and tests and dependencies in
 [docs/development.md](docs/development.md).
@@ -13,13 +14,13 @@ owner's procedures in [docs/troubleshooting.md](docs/troubleshooting.md), and te
 - Test: `npm test` (`node --test`; integration tests need `anvil` from Foundry 1.10.1 on `PATH` or `ANVIL_BIN`;
   they fail, never skip, without it)
 - Lint: `npx eslint .`; format: `npx prettier --check .` (Markdown is hand-wrapped, not formatted)
-- Run: `node bin/fundkit.mjs mcp` (MCP over stdio); `node bin/fundkit.mjs inspect <planId | transferId>` (read-only record report)
+- Run: `node bin/fundkit.mjs mcp` (MCP over stdio); `node bin/fundkit.mjs inspect <planId | transferId | withdrawalId>` (read-only record report)
 
 ## Module boundaries
 
 - `bin/fundkit.mjs`: CLI entry; `inspect <planId>` prints `src/inspect.mjs`'s report; `mcp` starts the stdio server and, on stdin end-of-file, closes the server
   (stopping the signer) and exits.
-- `src/server.mjs`: creates the McpServer and registers the nine tools; every dependency is injectable for tests.
+- `src/server.mjs`: creates the McpServer and registers the twelve tools; every dependency is injectable for tests.
 - `src/transfers/`: Phase B. One adapter per exchange (`<exchange>.mjs`: mode detection, the deposit account's
   available USDT, the trading account's transferable USDT, send, resolve) over the same signed ccxt client as the
   venue, calling the exchange's raw endpoints (never ccxt `transfer()`), each with its doc sources in a header
@@ -29,6 +30,15 @@ owner's procedures in [docs/troubleshooting.md](docs/troubleshooting.md), and te
   first: ccxt drops it when it matches an error by its message).
 - `src/tools/transfer.mjs`: `exchange_balances`, `exchange_transfer`, `exchange_transfer_status`, and the hooks
   `topup_prepare` (`planThen`, for `thenToTrading`) and `topup_status` (`afterCredit`, the automatic transfer) call.
+- `src/withdrawals/`: Phase C. One adapter per exchange (`<exchange>.mjs`: the network configuration read (enabled
+  flag, fee, minimum, precision), the one withdraw call, the lookup by fundkit's id or a history match), each with
+  its doc sources in a header comment, over the same signed ccxt client, reusing the transfer adapter's mode
+  detection and deposit-account figure; `run.mjs` the shared order (prepare; after the card: expiry, fresh reads,
+  address check, journal, one call) and the outcome answers, with the arrival read on chain; `common.mjs` the fee,
+  precision and outcome rules and the history match without an id; `plan.mjs` the plan, its hash and the card text;
+  `record.mjs` withdrawal ids and record checks; `index.mjs` the factory.
+- `src/tools/withdraw.mjs`: `withdraw_prepare`, `withdraw_confirm`, `withdraw_status`, and the withdrawal
+  `journalWarning`.
 - `src/networks.mjs`: the network table (bsc, arbitrum) and RPC defaults. `src/amount.mjs`: exact decimals.
   `src/address.mjs`: recipient checks.
 - `src/credentials/`: Doppler client, private-card steps, the in-memory credential session, the three
@@ -55,7 +65,7 @@ owner's procedures in [docs/troubleshooting.md](docs/troubleshooting.md), and te
 - `src/signer/child.mjs`: the only process that holds the hot-wallet key (`WALLET_PRIVATE_KEY` from Doppler,
   with the optional `WALLET_EVM_ADDRESS`); signs only ERC-20 `transfer` on a configured chain id and token, and
   nothing while `WALLET_EVM_ADDRESS` is set and differs from the key's address (`WALLET_ADDRESS_MISMATCH`). `src/signer/client.mjs` spawns and talks to it.
-- `src/inspect.mjs`: `fundkit inspect <planId>`, a read-only report of one record for the owner (opens the
+- `src/inspect.mjs`: `fundkit inspect <planId>` (and a transfer or withdrawal id), a read-only report of one record for the owner (opens the
   journal with `readOnly`: creates no directory; signed bytes only for an intact record; for a damaged one the
   same `possiblySent`, `verified`, damage and journaled hash as `topup_status`).
 - `src/plan.mjs` (plan, canonical hash, expiry), `src/record.mjs` (whether a journal record is intact; for a
@@ -132,6 +142,33 @@ owner's procedures in [docs/troubleshooting.md](docs/troubleshooting.md), and te
   documented refusal code (and only then "nothing was moved"); anything else is `unknown` and never says that
   nothing moved. A plan with `thenToTrading` gets at most one transfer, `tr-` + the plan id's hex, created under the
   plan lock on the final credit only. Every new tool or path is added to `tests/leak.test.mjs`.
+- Withdrawals (Phase C): no tool takes an address; the destination is the signer's address (EIP-55), recorded in the
+  plan and compared with the signer's current address just before the send (`HOT_WALLET_CHANGED`). The amount is
+  what arrives. Three fee modes (`feeMode`): `on_top`, Bybit `feeType=0`, OKX `amt`, KuCoin `feeDeductType=EXTERNAL`,
+  WhiteBIT `/withdraw-pay` put the fee on top and fundkit sends `amount`; `deducted`, Binance and MEXC take the fee
+  from the amount sent (observed live 2026-12-12), so fundkit sends `amount + fee` (the plan's `debit`, `amountSent`
+  in `src/withdrawals/plan.mjs`), decides the minimum and the precision on that figure (the amount itself keeps at
+  most the token's decimals) and holds on any fee change after the card; `unverified`, Gate and Bitget document no
+  fee mode, so the amount is sent unchanged and the plan and the card say so. A record journaled with `unverified` by
+  an earlier build (Binance, MEXC) sends its amount unchanged; never add, rename or reformat a plan field (the plan
+  hash covers every field). The available USDT must cover `amount + fee`. The fee is one fixed readable figure
+  (every percentage or extra part absent, empty or zero), else `WITHDRAW_FEE_UNREADABLE`. After the card's approval,
+  in this order: the expiry check; a fresh read of the enabled flag, the fee (`WITHDRAW_FEE_CHANGED` above the
+  plan's, or any change in fee mode `deducted`) and the available USDT; the address check; the journal write (`Journal#saveWithdrawal`, `withdrawals/`);
+  one call to the exchange, under the exchange's withdrawal lock. A journaled withdrawal is never sent again;
+  `withdraw_status` only reads. `refused` only on a documented refusal code (and only then, or on a hold, "Nothing
+  was withdrawn"); `pending` only on a documented in-progress status, or on the exchange's success before the arrival
+  is confirmed on chain (a pending record stays pending while the exchange's read fails or its history does not list
+  the withdrawal yet, and the answer then names that latest check's redacted reason: `lastCheck`, `lastCheckResult`);
+  `failed` only on a documented final failure; `arrived` only on the exchange's success and a
+  succeeded transaction with that hash holding a USDT `Transfer` from the plan's contract to the hot wallet (amount
+  from the chain); everything else is `unknown`. A transaction id that is not a 32-byte hash is no hash. Every
+  exchange text in a result or a record passes the session's redaction (`safely` in `src/withdrawals/run.mjs`).
+  WhiteBIT's history id field is `unique_id` or `uniqueId` (its own sources disagree; docs/reference.md, section
+  "Withdrawals to the hot wallet"): a row matches by either; the read with the documented `unique_id` filter is
+  followed, when it lists no row with the id, by one read without an id filter; no request carries `uniqueId`.
+  Withdrawal and plan or transfer records never appear in each other's `journalWarning`. Every new withdrawal path is
+  added to `tests/leak.test.mjs`.
 - Pin dependencies exactly.
 - README.md stays at most 150 lines; reference material goes to `docs/`. Code points to a documentation section as
   `docs/<file>.md, section "<heading>"`; `tests/docs-links.test.mjs` checks those pointers and every relative link

@@ -10,6 +10,10 @@
 // Phase B (decision 5): transfers between an exchange's own accounts are journaled the same way, one
 // JSON file per transfer under FUNDKIT_STATE_DIR/transfers, kept fully apart from plans/; one transfer
 // at a time per exchange (Journal#transferLock).
+//
+// Phase C (decision 7): withdrawals to the hot wallet are journaled the same way, one JSON file per withdrawal
+// under FUNDKIT_STATE_DIR/withdrawals, kept apart from plans/ and transfers/; one withdrawal at a time per
+// exchange (Journal#withdrawalExchangeLock) and one call at a time per withdrawal (Journal#withdrawalLock).
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -19,6 +23,7 @@ import { codedError } from './errors.mjs';
 import { EXCHANGES } from './credentials/exchanges.mjs';
 import { isPlanId } from './plan.mjs';
 import { isTransferId } from './transfers/record.mjs';
+import { isWithdrawalId } from './withdrawals/record.mjs';
 
 /** FUNDKIT_STATE_DIR, else ${XDG_STATE_HOME:-$HOME/.local/state}/fundkit/v2. */
 export function defaultStateDir(env = process.env) {
@@ -178,6 +183,9 @@ const MISNAMED = 'is in the plans directory but is not named as a fundkit plan (
 const TRANSFER_FILE = /^(tr-[0-9a-f]{32})\.json$/;
 const TRANSFER_MISNAMED =
   'is in the transfers directory but is not named as a fundkit transfer (tr-<32 hex digits>.json)';
+const WITHDRAWAL_FILE = /^(wd-[0-9a-f]{32})\.json$/;
+const WITHDRAWAL_MISNAMED =
+  'is in the withdrawals directory but is not named as a fundkit withdrawal (wd-<32 hex digits>.json)';
 
 /** Whether a directory entry exists at `file` (a dangling symlink included). */
 function exists(file) {
@@ -202,6 +210,7 @@ export class Journal {
   #dir;
   #locks;
   #transfers;
+  #withdrawals;
   #readOnly;
 
   /**
@@ -212,11 +221,13 @@ export class Journal {
     this.#dir = path.join(stateDir, 'plans');
     this.#locks = path.join(stateDir, 'locks');
     this.#transfers = path.join(stateDir, 'transfers');
+    this.#withdrawals = path.join(stateDir, 'withdrawals');
     this.#readOnly = readOnly;
     if (readOnly) return;
     fs.mkdirSync(this.#dir, { recursive: true, mode: 0o700 });
     fs.mkdirSync(this.#locks, { recursive: true, mode: 0o700 });
     fs.mkdirSync(this.#transfers, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(this.#withdrawals, { recursive: true, mode: 0o700 });
   }
 
   /**
@@ -241,6 +252,14 @@ export class Journal {
     return this.#listIn(this.#transfers, TRANSFER_FILE, TRANSFER_MISNAMED);
   }
 
+  /**
+   * Every withdrawal record (Phase C), as Journal#list gives plans: [{id, file, record, text, problem,
+   * misnamed}] from the withdrawals directory only.
+   */
+  listWithdrawals() {
+    return this.#listIn(this.#withdrawals, WITHDRAWAL_FILE, WITHDRAWAL_MISNAMED);
+  }
+
   #listIn(dir, pattern, misnamed) {
     const entries = [];
     if (this.#readOnly && !fs.existsSync(dir)) return entries;
@@ -260,6 +279,11 @@ export class Journal {
     return this.#transfers;
   }
 
+  /** The withdrawals directory (for messages that tell the owner where a record is). */
+  get withdrawalsDir() {
+    return this.#withdrawals;
+  }
+
   /** The plans directory (for messages that tell the owner where a record is). */
   get plansDir() {
     return this.#dir;
@@ -277,6 +301,43 @@ export class Journal {
   #transferFile(id) {
     if (!isTransferId(id)) throw codedError('TRANSFER_UNKNOWN', 'that is not a fundkit transfer id');
     return path.join(this.#transfers, `${id}.json`);
+  }
+
+  #withdrawalFile(id) {
+    if (!isWithdrawalId(id)) throw codedError('WITHDRAWAL_UNKNOWN', 'that is not a fundkit withdrawal id');
+    return path.join(this.#withdrawals, `${id}.json`);
+  }
+
+  /** One withdrawal's journal file, as Journal#read gives a plan's: null when there is none. */
+  readWithdrawal(id) {
+    return this.#entry(id, path.basename(this.#withdrawalFile(id)), {
+      listed: false,
+      dir: this.#withdrawals,
+    });
+  }
+
+  /** Write a withdrawal record atomically and durably (as Journal#save), and return the text written. */
+  saveWithdrawal(record) {
+    this.#writable();
+    return writeRecord(this.#withdrawals, this.#withdrawalFile(record.withdrawalId), record);
+  }
+
+  /**
+   * Take the exchange's withdrawal lock (one withdrawal at a time per exchange, decision 7), or null when
+   * another call holds it. Same guarantees as `lock`.
+   */
+  withdrawalExchangeLock(exchange) {
+    this.#writable();
+    if (typeof exchange !== 'string' || !Object.hasOwn(EXCHANGES, exchange)) {
+      throw codedError('UNKNOWN_EXCHANGE', 'a withdrawal lock needs a supported exchange');
+    }
+    return acquire(path.join(this.#locks, `withdraw-${exchange}.lock`));
+  }
+
+  /** Take one withdrawal's lock (one confirm or status at a time), or null when another call holds it. */
+  withdrawalLock(id) {
+    this.#writable();
+    return acquire(`${this.#withdrawalFile(id)}.lock`);
   }
 
   /** One transfer's journal file, as Journal#read gives a plan's: null when there is none. */

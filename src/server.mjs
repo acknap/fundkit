@@ -1,4 +1,4 @@
-// The MCP server: one McpServer with fundkit's nine tools, and the in-memory state behind them.
+// The MCP server: one McpServer with fundkit's twelve tools, and the in-memory state behind them.
 
 import crypto from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -11,10 +11,12 @@ import { startSigner } from './signer/client.mjs';
 import { registerTopupTools } from './tools/register.mjs';
 import { createTransferTools, registerTransferTools } from './tools/transfer.mjs';
 import { createTopupTools } from './tools/topup.mjs';
+import { createWithdrawTools, registerWithdrawTools } from './tools/withdraw.mjs';
 import { createTransferAdapter } from './transfers/index.mjs';
+import { createWithdrawalAdapter } from './withdrawals/index.mjs';
 import { ccxtClient, createVenue } from './venues/index.mjs';
 
-export const SERVER_INFO = Object.freeze({ name: 'fundkit', version: '0.1.0' });
+export const SERVER_INFO = Object.freeze({ name: 'fundkit', version: '0.2.0' });
 
 export const TOOL_NAMES = Object.freeze([
   'topup_prepare',
@@ -26,6 +28,9 @@ export const TOOL_NAMES = Object.freeze([
   'exchange_balances',
   'exchange_transfer',
   'exchange_transfer_status',
+  'withdraw_prepare',
+  'withdraw_confirm',
+  'withdraw_status',
 ]);
 
 /**
@@ -85,6 +90,16 @@ export function createFundkitServer(options = {}) {
   registerTopupTools(server, tools);
   registerCredentialTools(server, credentials);
   registerTransferTools(server, transfers);
+  const withdrawals = createWithdrawTools({
+    server,
+    credentials,
+    journal,
+    adapterFor: async (exchange, keys) => createWithdrawalAdapter(exchange, await clientFor(exchange, keys)),
+    makeChain: (network) => createChain(network, { env }),
+    log,
+    now: options.now ?? Date.now,
+  });
+  registerWithdrawTools(server, withdrawals);
   const close = server.close.bind(server);
   server.close = async () => {
     exchangeClients.clear();

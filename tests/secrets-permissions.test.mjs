@@ -1,6 +1,7 @@
 // Spec v4, decision 8: docs/secrets.md holds one table for all eight exchanges with the API-key permissions for the
-// balance and account-mode reads, transfers, top-up reads and withdrawals (not used), and whether the IP whitelist
-// applies; each cell cites the official documentation; a note records the owner's live checks.
+// balance and account-mode reads, transfers, top-up reads and withdrawals (used since Phase C, decision 9), and
+// whether the IP whitelist applies; each cell cites the official documentation; a note records the owner's live
+// checks.
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -13,7 +14,7 @@ const COLUMNS = [
   'Balance and account-mode reads',
   'Transfers',
   'Top-up reads (deposit address, deposit history)',
-  'Withdrawals (not used by fundkit)',
+  'Withdrawals (Phase C)',
   'IP whitelist',
 ];
 const cells = (line) =>
