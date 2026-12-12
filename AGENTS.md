@@ -144,19 +144,29 @@ owner's procedures in [docs/troubleshooting.md](docs/troubleshooting.md), and te
   plan lock on the final credit only. Every new tool or path is added to `tests/leak.test.mjs`.
 - Withdrawals (Phase C): no tool takes an address; the destination is the signer's address (EIP-55), recorded in the
   plan and compared with the signer's current address just before the send (`HOT_WALLET_CHANGED`). The amount is
-  what arrives: Bybit `feeType=0`, OKX `amt`, KuCoin `feeDeductType=EXTERNAL`, WhiteBIT `/withdraw-pay` put the fee on
-  top; Binance, Gate, Bitget and MEXC document no fee mode, so the amount is sent unchanged and the plan and the card
-  say the fee mode is unverified; the available USDT must cover `amount + fee`. The fee is one fixed readable figure
+  what arrives. Three fee modes (`feeMode`): `on_top`, Bybit `feeType=0`, OKX `amt`, KuCoin `feeDeductType=EXTERNAL`,
+  WhiteBIT `/withdraw-pay` put the fee on top and fundkit sends `amount`; `deducted`, Binance and MEXC take the fee
+  from the amount sent (observed live 2026-12-12), so fundkit sends `amount + fee` (the plan's `debit`, `amountSent`
+  in `src/withdrawals/plan.mjs`), decides the minimum and the precision on that figure (the amount itself keeps at
+  most the token's decimals) and holds on any fee change after the card; `unverified`, Gate and Bitget document no
+  fee mode, so the amount is sent unchanged and the plan and the card say so. A record journaled with `unverified` by
+  an earlier build (Binance, MEXC) sends its amount unchanged; never add, rename or reformat a plan field (the plan
+  hash covers every field). The available USDT must cover `amount + fee`. The fee is one fixed readable figure
   (every percentage or extra part absent, empty or zero), else `WITHDRAW_FEE_UNREADABLE`. After the card's approval,
   in this order: the expiry check; a fresh read of the enabled flag, the fee (`WITHDRAW_FEE_CHANGED` above the
-  plan's) and the available USDT; the address check; the journal write (`Journal#saveWithdrawal`, `withdrawals/`);
+  plan's, or any change in fee mode `deducted`) and the available USDT; the address check; the journal write (`Journal#saveWithdrawal`, `withdrawals/`);
   one call to the exchange, under the exchange's withdrawal lock. A journaled withdrawal is never sent again;
   `withdraw_status` only reads. `refused` only on a documented refusal code (and only then, or on a hold, "Nothing
   was withdrawn"); `pending` only on a documented in-progress status, or on the exchange's success before the arrival
-  is confirmed on chain; `failed` only on a documented final failure; `arrived` only on the exchange's success and a
+  is confirmed on chain (a pending record stays pending while the exchange's read fails or its history does not list
+  the withdrawal yet, and the answer then names that latest check's redacted reason: `lastCheck`, `lastCheckResult`);
+  `failed` only on a documented final failure; `arrived` only on the exchange's success and a
   succeeded transaction with that hash holding a USDT `Transfer` from the plan's contract to the hot wallet (amount
   from the chain); everything else is `unknown`. A transaction id that is not a 32-byte hash is no hash. Every
   exchange text in a result or a record passes the session's redaction (`safely` in `src/withdrawals/run.mjs`).
+  WhiteBIT's history id field is `unique_id` or `uniqueId` (its own sources disagree; docs/reference.md, section
+  "Withdrawals to the hot wallet"): a row matches by either; the read with the documented `unique_id` filter is
+  followed, when it lists no row with the id, by one read without an id filter; no request carries `uniqueId`.
   Withdrawal and plan or transfer records never appear in each other's `journalWarning`. Every new withdrawal path is
   added to `tests/leak.test.mjs`.
 - Pin dependencies exactly.

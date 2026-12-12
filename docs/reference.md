@@ -491,19 +491,31 @@ permissions and the hot-wallet address](secrets.md#withdrawal-permissions-and-th
 the EIP-55 form; the plan records it, and `withdraw_confirm` compares it with the signer's current address just
 before the send (`HOT_WALLET_CHANGED`: nothing is sent).
 
-**Amount and fee.** `amount` is what must arrive on the hot wallet; the exchange's fee comes on top. Where the
-exchange documents or lets fundkit choose that mode (Bybit `feeType=0`, OKX `amt`, KuCoin `feeDeductType=EXTERNAL`,
-WhiteBIT `/withdraw-pay`), the plan's `feeMode` is `on_top` and the exchange debits `amount + fee`. Binance, Gate,
-Bitget and MEXC document no fee mode: fundkit sends the amount unchanged, `feeMode` is `unverified`, and the card says
-that `amount` or `amount − fee` arrives. Either way the available USDT must cover `amount + fee`. The fee must be one
+**Amount and fee.** `amount` is what must arrive on the hot wallet; the exchange's fee comes on top. The plan's
+`feeMode` is one of three:
+
+- `on_top`: the exchange documents or lets fundkit choose that the fee comes on top (Bybit `feeType=0`, OKX `amt`,
+  KuCoin `feeDeductType=EXTERNAL`, WhiteBIT `/withdraw-pay`). fundkit sends `amount`; the exchange debits
+  `amount + fee`.
+- `deducted`: the exchange takes the fee from the amount sent, observed live on 2026-12-12 (Binance, MEXC; see "Fee
+  mode observed live" below). fundkit sends `amount + fee` with the plan's fee (the plan's `debit`), so the exchange
+  debits `amount + fee` and `amount` arrives. The minimum (`WITHDRAW_BELOW_MINIMUM`) and the precision
+  (`AMOUNT_TOO_PRECISE`) are decided on that figure, and the hold texts name both the amount and the figure sent.
+  After the card, a fresh fee that differs from the plan's in either direction is `WITHDRAW_FEE_CHANGED` (nothing
+  sent). A Binance or MEXC record journaled with `feeMode` `unverified` by the build at commit `9c5b37f` stays intact
+  and, if still confirmed, sends its amount unchanged.
+- `unverified`: the fee mode is neither documented nor observed (Gate, Bitget). fundkit sends the amount unchanged,
+  and the card says that `amount` or `amount − fee` arrives.
+
+In every mode the available USDT must cover `amount + fee`. The fee must be one
 fixed readable figure: the fixed fee, a decimal string, with every percentage or extra part absent, empty or zero
 (Bybit `withdrawPercentageFee`, OKX `burningFeeRate`, Gate `withdraw_percent_on_chains`, Bitget `extraWithdrawFee`,
-KuCoin `withdrawFeeRate`, WhiteBIT `flex`); anything else is `WITHDRAW_FEE_UNREADABLE`. The amount keeps at most the
-exchange's documented withdrawal precision for the network (Binance `withdrawIntegerMultiple`, Bybit `minAccuracy`,
+KuCoin `withdrawFeeRate`, WhiteBIT `flex`); anything else is `WITHDRAW_FEE_UNREADABLE`. The figure sent (the amount, or `amount + fee` in fee mode `deducted`)
+keeps at most the exchange's documented withdrawal precision for the network (Binance `withdrawIntegerMultiple`, Bybit `minAccuracy`,
 OKX `wdTickSz`, Gate `decimal`, Bitget `withdrawMinScale` and `withdrawStep`, KuCoin `precision`, WhiteBIT
-`currency_precision`, MEXC `withdrawIntegerMultiple`) and at most the token's decimals (`AMOUNT_TOO_PRECISE`). On MEXC,
-`withdrawIntegerMultiple` is a count of decimal places, not a step (Binance's is a step): the amount keeps at most that
-many decimal places, and at most the token's decimals; when it is absent or null only the token's decimals apply, and
+`currency_precision`, MEXC `withdrawIntegerMultiple`) and at most the token's decimals, and so does the amount itself
+(`AMOUNT_TOO_PRECISE`). On MEXC, `withdrawIntegerMultiple` is a count of decimal places, not a step (Binance's is a
+step, and the figure sent must be a multiple of it): the figure sent keeps at most that many decimal places, and at most the token's decimals; when it is absent or null only the token's decimals apply, and
 anything but a JSON string of decimal digits is `WITHDRAW_CONFIG_UNREADABLE`. The plan's `precision` is the number of
 decimal places that applies. MEXC's documentation calls the field "Withdraw amount increment" and shows it as the
 string `"18"` ([Query the currency
@@ -519,8 +531,8 @@ one).
 
 | Exchange | Mode | Source account | Withdraw call | On chain | Fee mode | fundkit's id | Found again by | Configuration read | Live-verified |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Binance | every mode | `MAIN` (Spot, `walletType=0`) | `POST /sapi/v1/capital/withdraw/apply` | — | unverified | `withdrawOrderId` | `withdrawOrderId` in `GET /sapi/v1/capital/withdraw/history` | `GET /sapi/v1/capital/config/getall` | not live-verified |
-| Bybit | UTA 1.0/2.0 (classic: `ACCOUNT_MODE_UNKNOWN`) | `FUND` (`accountType=FUND`) | `POST /v5/asset/withdraw/create` | `forceChain=1` | on top (`feeType=0`) | `requestId` (not searchable) | the answer's `withdrawID`; after a lost answer, address, chain, amount and time in `GET /v5/asset/withdraw/query-record` | `GET /v5/asset/coin/query-info` | not live-verified |
+| Binance | every mode | `MAIN` (Spot, `walletType=0`) | `POST /sapi/v1/capital/withdraw/apply` | — | deducted (sends `amount + fee`) | `withdrawOrderId` | `withdrawOrderId` in `GET /sapi/v1/capital/withdraw/history` | `GET /sapi/v1/capital/config/getall` | classic, BSC: live-verified 2026-12-12 at `aaf68cc` with the amount sent unchanged; sending `amount + fee`: not live-verified; other modes and Arbitrum One: not live-verified |
+| Bybit | UTA 1.0/2.0 (classic: `ACCOUNT_MODE_UNKNOWN`) | `FUND` (`accountType=FUND`) | `POST /v5/asset/withdraw/create` | `forceChain=1` | on top (`feeType=0`) | `requestId` (not searchable) | the answer's `withdrawID`; after a lost answer, address, chain, amount and time in `GET /v5/asset/withdraw/query-record` | `GET /v5/asset/coin/query-info` | UTA 2.0: the 131002 refusal reported `refused`, nothing withdrawn, live 2026-12-12 at `9c5b37f`; a completed withdrawal: not live-verified |
 | OKX | any `acctLv` | funding (`6`) | `POST /api/v5/asset/withdrawal` | `dest=4` | on top (`amt`) | `clientId` | `clientId` in `GET /api/v5/asset/withdrawal-history` | `GET /api/v5/asset/currencies` | `acctLv` 2: live-verified 2026-12-12; 1, 3, 4: not live-verified |
 | Gate | classic | `spot` | `POST /withdrawals` | — | unverified | `withdraw_order_id` | the answer's `id`, else `withdraw_order_id`, in `GET /wallet/withdrawals` | `GET /wallet/currency_chains`, `GET /wallet/withdraw_status` | not live-verified |
 | Gate | `single_currency`, `multi_currency`, `portfolio` | unified account | `POST /withdrawals` | — | unverified | `withdraw_order_id` | as classic | as classic | not live-verified |
@@ -528,13 +540,27 @@ one).
 | Bitget | UTA | funding (`accountType=funding`) | `POST /api/v3/account/withdrawal` | `transferType=on_chain` | unverified | `clientOid` | `clientOid` in `GET /api/v3/account/withdrawal-records` | `GET /api/v2/spot/public/coins` | not live-verified |
 | KuCoin | Classic | `MAIN` (Funding) | `POST /api/v3/withdrawals` | `withdrawType=ADDRESS`, `isInner=false` | on top (`feeDeductType=EXTERNAL`) | `remark` = the withdrawal id | the answer's `withdrawalId`; else `remark`; else address, chain, amount and time, in `GET /api/v1/withdrawals` | `GET /api/v1/withdrawals/quotas`, `GET /api/v3/currencies/USDT` | BSC: live-verified 2026-12-12; Arbitrum One: not live-verified |
 | KuCoin | UTA | `FUNDING` | `POST /api/ua/v2/asset/withdrawal` | `withdrawType=ADDRESS`, `isInner=false` | on top (`feeDeductType=EXTERNAL`) | `remark` | as Classic, in `GET /api/ua/v2/asset/withdrawal/history` | `GET /api/ua/v2/withdrawals/quotas`, `GET /api/v3/currencies/USDT` | not live-verified |
-| MEXC | — | `SPOT` | `POST /api/v3/capital/withdraw` (query string) | — | unverified | `withdrawOrderId` | `withdrawOrderId` in the rows of `GET /api/v3/capital/withdraw/history` | `GET /api/v3/capital/config/getall` | Arbitrum One, BSC: live-verified 2026-12-12 |
-| WhiteBIT | — | `main` | `POST /api/v4/main-account/withdraw-pay` | — | on top (`/withdraw-pay`) | `uniqueId` = the withdrawal id | `unique_id` in `POST /api/v4/main-account/history` | `GET /api/v4/public/assets`, `GET /api/v4/public/fee` | not live-verified |
+| MEXC | — | `SPOT` | `POST /api/v3/capital/withdraw` (query string) | — | deducted (sends `amount + fee`) | `withdrawOrderId` | `withdrawOrderId` in the rows of `GET /api/v3/capital/withdraw/history` | `GET /api/v3/capital/config/getall` | Arbitrum One, BSC: live-verified 2026-12-12 with the amount sent unchanged; sending `amount + fee`: not live-verified |
+| WhiteBIT | — | `main` | `POST /api/v4/main-account/withdraw-pay` | — | on top (`/withdraw-pay`) | `uniqueId` = the withdrawal id | `unique_id` or `uniqueId` in the rows of `POST /api/v4/main-account/history`: the read filtered by `unique_id`, then, if it lists none, the newest 100 USDT withdrawals without an id filter | `GET /api/v4/public/assets`, `GET /api/v4/public/fee` | standard, BSC: sent and arrived on chain 2026-12-12; following it to `arrived`: not live-verified |
 
 Mode detection and the source account's available USDT are those of [Transfers between
 accounts](#transfers-between-accounts) (Phase B), and fail closed (`ACCOUNT_MODE_UNKNOWN`). WhiteBIT's fee is read
 from the public fee list, whose entries are keyed `USDT (<network>)`: the private `POST /api/v4/main-account/fee`
 does not document how it tells the networks of one ticker apart.
+
+**WhiteBIT's history id field.** WhiteBIT's own sources disagree on the name of the history's id field, as a filter
+and in the rows: `unique_id` on its documentation site ([Get deposit/withdraw
+history](https://docs.whitebit.com/api-reference/account-wallet/get-deposit-withdraw-history), its OpenAPI document
+`openapi/private/main_api_v4.yaml`, read 2026-12-12, last modified 2026-12-11, and the SDKs generated from it; the
+name came from a bulk rename in its `docs` repository on 2026-03-18 that was partly reverted for other endpoints);
+`uniqueId` in the repository `whitebit-exchange/api-docs` at commit `fc217867a35de12118319c1ced7b1ae126b328e8`
+(`pages/private/http-main-v4.mdx` lines 1092 and 1152: `"uniqueId": null, // unique Id of deposit`), in WhiteBIT's Go
+SDK (`module/account/main_account/history.go:20` and `:47`) and in ccxt 4.5.95 (`ts/src/whitebit.ts:3228`: `'id':
+this.safeString (transaction, 'uniqueId')`). No source says what WhiteBIT does with a request field it does not know,
+so no request carries `uniqueId`. fundkit reads the history with the documented `unique_id` filter; a row is the
+withdrawal's when `unique_id` or `uniqueId` equals its id. When that answer lists no such row, fundkit reads the
+history once more without an id filter (`transactionMethod` 2, `ticker` USDT, `limit` 100, `offset` 0: the newest 100
+USDT withdrawals) and looks for the id there. More than one matching row in the read that found them is `unknown`.
 
 **Live-verified.** The owner's live check (spec Phase C, criterion 8) on 2026-12-12 followed these withdrawals to
 `arrived` (on commit `aa87c83`, unless another commit is named):
@@ -545,20 +571,39 @@ does not document how it tells the networks of one ticker apart.
 - MEXC standard, `SPOT`, Arbitrum One (network named): 6 USDT requested, 6 debited, 5.95 arrived, fee 0.05.
 - MEXC standard, `SPOT`, BNB Smart Chain (network not named), on commit `aaf68cc`: 1 USDT requested, 1 debited, 0.99
   arrived, fee 0.01.
+- Binance classic, `MAIN`, BNB Smart Chain, on commit `aaf68cc`, with the amount sent unchanged: 5 USDT requested, 5
+  debited, 4.99 arrived, fee 0.01.
 
-Still not live-verified: Bybit, Bitget, WhiteBIT, Gate and Binance in every mode, and the other modes of OKX and
-KuCoin.
+The MEXC and Binance withdrawals above were sent before the fee mode `deducted` existed: they sent the amount
+unchanged. Sending `amount + fee` on Binance and MEXC is not live-verified yet.
 
-**Fee mode observed live.** MEXC: the fee is taken from the amount, on both networks (Arbitrum One and BNB Smart
-Chain); the owner receives `amount − fee`, and MEXC debits `amount`. fundkit still sends the amount unchanged and keeps MEXC's `feeMode` `unverified` (spec Phase C,
-decision 3). Binance, Gate and Bitget: not observed yet.
+Other observations in the same live check (2026-12-12):
 
-**Plan and card.** `withdraw_prepare` holds with nothing planned when the amount is below the exchange's minimum
-(`WITHDRAW_BELOW_MINIMUM`), the available USDT is less than `amount + fee` (`WITHDRAW_EXCEEDS_AVAILABLE`), or a read is
+- WhiteBIT standard, `main`, BNB Smart Chain: the withdrawal was accepted (HTTP 201) and arrived on chain (10 requested,
+  11 debited, 10 arrived: the fee on top observed), but `withdraw_status` at commit `9c5b37f` did not find it: over
+  12 reads in 58 minutes the history read filtered by `unique_id` was answered without an error and no row matched
+  `unique_id`, so the withdrawal stayed `pending`. The cause is not proven; fundkit now also matches `uniqueId` and
+  reads a second time without the filter ("WhiteBIT's history id field" above). Following a WhiteBIT withdrawal to
+  `arrived` is not live-verified.
+- Bybit UTA 2.0, `FUND`: the 131002 refusal at the send was reported `refused` with nothing withdrawn at commit
+  `9c5b37f`. A completed Bybit withdrawal is not live-verified.
+
+Still not live-verified: Bybit (a completed withdrawal), Bitget and Gate in every mode; following a WhiteBIT
+withdrawal to `arrived`; sending `amount + fee` on Binance and MEXC; Binance in modes other than classic and on
+Arbitrum One; and the other modes of OKX and KuCoin.
+
+**Fee mode observed live.** Binance and MEXC take the fee from the amount sent: MEXC on both networks (Arbitrum One
+and BNB Smart Chain), Binance on BNB Smart Chain; the owner received `amount − fee`, and the exchange debited
+`amount`. So their fee mode is `deducted`: fundkit sends `amount + fee` so that `amount` arrives (spec Phase C version
+2, decision 3); sending `amount + fee` is not live-verified yet. WhiteBIT: the fee on top, as documented. Gate and
+Bitget: not observed yet (`unverified`).
+
+**Plan and card.** `withdraw_prepare` holds with nothing planned when the figure sent (the amount, or `amount + fee`
+in fee mode `deducted`) is below the exchange's minimum (`WITHDRAW_BELOW_MINIMUM`), the available USDT is less than `amount + fee` (`WITHDRAW_EXCEEDS_AVAILABLE`), or a read is
 unreadable (`WITHDRAW_CONFIG_UNREADABLE`, `WITHDRAW_FEE_UNREADABLE`, `EXCHANGE_ERROR`, …). The card's first lines are
 `Withdraw <amount> USDT from your <Exchange> <account> account to your hot wallet`, `Network: <label> · to <first
-8>…<last 4> (your hot wallet)` and `<Exchange> fee: <fee> USDT on top (debits <amount + fee> USDT)` (for an
-unverified fee mode: `<Exchange> fee: <fee> USDT; its documentation does not say whether it is added or taken from
+8>…<last 4> (your hot wallet)` and `<Exchange> fee: <fee> USDT on top (debits <amount + fee> USDT)` (the same in
+fee mode `deducted`; for an unverified fee mode, Gate and Bitget only: `<Exchange> fee: <fee> USDT; its documentation does not say whether it is added or taken from
 the amount, so <amount> or <amount − fee> USDT arrives`). The details show the full address, the chain id, the token
 contract, the plan id, the hash and the expiry, and end with `One withdrawal only. Declining or closing this card
 sends nothing.` A declined or closed card makes the plan final (`declined`); a card without an answer leaves it
@@ -566,7 +611,7 @@ confirmable until it expires (`unanswered`); an expired plan opens no card (`exp
 
 **Send.** After the approval, in this order: the expiry check (`PLAN_EXPIRED`); a fresh read of the mode
 (`ACCOUNT_MODE_CHANGED`), the enabled flag (`WITHDRAW_DISABLED`), the chain (`WITHDRAW_CONFIG_CHANGED`), the fee (a fee
-above the plan's: `WITHDRAW_FEE_CHANGED`) and the available USDT (`WITHDRAW_EXCEEDS_AVAILABLE`); the hot-wallet address
+above the plan's, or in fee mode `deducted` any other fee than the plan's: `WITHDRAW_FEE_CHANGED`) and the available USDT (`WITHDRAW_EXCEEDS_AVAILABLE`); the hot-wallet address
 check (`HOT_WALLET_CHANGED`, `HOT_WALLET_LOCKED`); the expiry again; the journal write; one call to the exchange. A
 hold after the approval is final for the plan (`held`, nothing withdrawn). Records live in `withdrawals/`
 (`wd-<32 hex>.json`), written with the same atomic, fsynced write as plans and transfers; one withdrawal at a time
@@ -587,7 +632,13 @@ theirs never in a withdrawal's.
   Bybit's address book for that chain, as an entry for USDT on that network.
 - `pending`: the exchange accepted the withdrawal and its documented status is in progress; or it reports success
   while the arrival is not confirmed on chain: no hash yet, a transaction id that is not a 32-byte hash (an internal
-  transfer text, quoted in the `note`), a transaction not mined yet, or a chain that could not be read.
+  transfer text, quoted in the `note`), a transaction not mined yet, or a chain that could not be read. A pending
+  withdrawal stays pending while the exchange cannot be read or does not list it yet; such an answer rests on no
+  status read from the exchange and says why: its `message` names the latest check's reason (the exchange's history
+  does not list the withdrawal yet, or the read failed, with the redacted reason), and the answer carries it as
+  `lastCheck`, with `lastCheckResult` (`not_listed` or `read_failed`) and `lastCheckAt`; the earlier exchange text
+  moves to `earlierExchangeText`. A later check that reads a status from the exchange replaces it. A record written
+  by the build at commit `9c5b37f` holds `outcome.lastCheck` without `lastCheckResult`; its answer names that text.
 - `failed`: a documented final failure status; the answer quotes the exchange's status and reason, and says the funds
   return only where the exchange documents it (WhiteBIT status 4).
 - `arrived`: a documented final success status, and the transaction with the exchange's hash, read on the plan's
@@ -596,8 +647,7 @@ theirs never in a withdrawal's.
 - `unknown`: anything else: a lost answer, an HTTP 5XX, an undocumented code or status, no history row or more than
   one, a reverted transaction, or a hash that does not pay the hot wallet. It says where to check and never says
   that nothing was withdrawn. A row without the withdrawal's own id (Bybit, KuCoin) is evidence only when it cannot
-  belong to another open withdrawal of the same exchange, network and amount. A pending withdrawal stays pending
-  while the exchange cannot be read or does not list it yet.
+  belong to another open withdrawal of the same exchange, network and amount.
 
 Observed in the owner's live check (2026-12-12): Gate classic answered `ADDRESS_NOT_USED` ("Address never being used
 in web console") before any send, and fundkit reported `WITHDRAW_ADDRESS_NOT_ALLOWED`; Binance accepted a withdrawal,

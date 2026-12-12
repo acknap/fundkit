@@ -127,8 +127,13 @@ undocumented code or status, no history row or more than one, a row another open
 transaction, or a hash that does not pay the hot wallet. `unknown` never means that nothing was withdrawn. The owner:
 
 1. Calls `withdraw_status` with the `withdrawalId` again later: it reads the exchange by the withdrawal's own id
-   (or, on Bybit and KuCoin without a match by `remark`, by address, chain, amount and time) and, on the exchange's
-   success, the transaction on chain. It sends nothing.
+   (or, on Bybit and KuCoin without a match by `remark`, by address, chain, amount and time; on WhiteBIT by
+   `unique_id` or `uniqueId`, with a second read of the newest 100 USDT withdrawals when the filtered read lists
+   none) and, on the exchange's success, the transaction on chain. It sends nothing. A `pending` answer whose latest
+   check read no status from the exchange says why in its `message` and in `lastCheck` (`lastCheckResult`
+   `not_listed`: the exchange's history does not list the withdrawal yet; `read_failed`: the read failed, with the
+   reason). If it stays `not_listed` long after the exchange's site shows the withdrawal, or the hot wallet received
+   it, the history lookup does not find it: check the exchange's history and the hot wallet as in step 2.
 2. If it stays `unknown`, checks the exchange's withdrawal history (the answer names where) for the amount, the
    network and the hot-wallet address, and the hot wallet on the network's explorer.
 3. Never repeats the withdrawal with a new plan until the first one is settled: a second plan is a second

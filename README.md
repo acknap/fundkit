@@ -132,10 +132,10 @@ rules: [Transfers between accounts](docs/reference.md#transfers-between-accounts
 ## Withdrawals to the hot wallet
 
 Ask Claude "withdraw 20 USDT from Bybit to my hot wallet". The only destination is the hot wallet the signer reports;
-the amount is what arrives, the fee comes on top (Binance, Gate, Bitget and MEXC do not document their fee mode; the
-card says so), and only your approval on the card sends, once. Prepare the address on each exchange first:
-[Withdrawal permissions](docs/secrets.md#withdrawal-permissions-and-the-hot-wallet-address); rules and codes:
-[Withdrawals to the hot wallet](docs/reference.md#withdrawals-to-the-hot-wallet).
+the amount is what arrives: the fee comes on top (Binance and MEXC take it from the amount sent, so fundkit sends
+amount + fee; Gate and Bitget document no fee mode, and the card says so). Only your approval on the card sends, once.
+Prepare the address first: [Withdrawal permissions](docs/secrets.md#withdrawal-permissions-and-the-hot-wallet-address);
+rules and codes: [Withdrawals to the hot wallet](docs/reference.md#withdrawals-to-the-hot-wallet).
 
 ## Learn more
 
