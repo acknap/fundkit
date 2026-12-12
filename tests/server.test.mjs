@@ -1,5 +1,6 @@
-// Criterion 9 (automated part): `bin/fundkit.mjs mcp` serves exactly the nine tools over stdio (six until
-// Phase B added exchange_balances, exchange_transfer and exchange_transfer_status).
+// Criterion 9 (automated part): `bin/fundkit.mjs mcp` serves exactly the twelve tools over stdio (six until
+// Phase B added exchange_balances, exchange_transfer and exchange_transfer_status; nine until Phase C added
+// withdraw_prepare, withdraw_confirm and withdraw_status).
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -23,7 +24,7 @@ import {
 
 const BIN = fileURLToPath(new URL('../bin/fundkit.mjs', import.meta.url));
 
-test('fundkit mcp over stdio lists exactly the nine tools', async (t) => {
+test('fundkit mcp over stdio lists exactly the twelve tools', async (t) => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fundkit-server-'));
   const transport = new StdioClientTransport({
     command: process.execPath,
@@ -45,6 +46,9 @@ test('fundkit mcp over stdio lists exactly the nine tools', async (t) => {
     'topup_confirm',
     'topup_prepare',
     'topup_status',
+    'withdraw_confirm',
+    'withdraw_prepare',
+    'withdraw_status',
   ]);
   for (const tool of tools) assert.ok(tool.description.length > 20, `${tool.name} has a description`);
   assert.equal(client.getServerVersion().name, 'fundkit');

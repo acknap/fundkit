@@ -1,20 +1,25 @@
 #!/usr/bin/env node
 // fundkit command line: `fundkit mcp` starts the MCP server over stdio; `fundkit inspect <planId>`
 // prints a read-only report of one journal record (src/inspect.mjs); `fundkit inspect <transferId>`
-// does the same for a transfer record (Phase B).
+// does the same for a transfer record (Phase B), and `fundkit inspect <withdrawalId>` for a withdrawal
+// record (Phase C).
 
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { inspectPlan, inspectTransferId } from '../src/inspect.mjs';
+import { inspectPlan, inspectTransferId, inspectWithdrawalId } from '../src/inspect.mjs';
 import { defaultStateDir } from '../src/journal.mjs';
 import { createFundkitServer } from '../src/server.mjs';
 
-const USAGE = 'usage: fundkit mcp | fundkit inspect <planId | transferId>';
+const USAGE = 'usage: fundkit mcp | fundkit inspect <planId | transferId | withdrawalId>';
 /** How long a shutdown may take before the process exits regardless. */
 const SHUTDOWN_MS = 4000;
 
 async function main(argv) {
   if (argv[0] === 'inspect' && argv.length === 2) {
-    const inspect = argv[1].startsWith('tr-') ? inspectTransferId : inspectPlan;
+    const inspect = argv[1].startsWith('tr-')
+      ? inspectTransferId
+      : argv[1].startsWith('wd-')
+        ? inspectWithdrawalId
+        : inspectPlan;
     const { code, report } = await inspect(defaultStateDir(), argv[1]);
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
     return code;

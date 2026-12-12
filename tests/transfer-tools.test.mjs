@@ -65,8 +65,8 @@ async function mexcClient() {
 const posts = (requests, pathname) =>
   requests.filter((request) => request.method === 'POST' && request.path === pathname);
 
-test('nine tools are registered', () => {
-  assert.equal(TOOL_NAMES.length, 9);
+test('twelve tools are registered (nine since Phase B, three more in Phase C)', () => {
+  assert.equal(TOOL_NAMES.length, 12);
   for (const name of ['exchange_balances', 'exchange_transfer', 'exchange_transfer_status']) {
     assert.ok(TOOL_NAMES.includes(name));
   }

@@ -9,6 +9,8 @@ here by section name (`unblock`). Every hold and refusal code is listed in
 - [A wallet lock that will not clear](#a-wallet-lock-that-will-not-clear)
 - [A damaged journal record](#a-damaged-journal-record)
 - [A damaged transfer record](#a-damaged-transfer-record)
+- [A withdrawal that is unknown or pending](#a-withdrawal-that-is-unknown-or-pending)
+- [A damaged withdrawal record](#a-damaged-withdrawal-record)
 - [Credentials asked for again](#credentials-asked-for-again)
 
 ## Too little BNB or ETH for the network fee
@@ -113,6 +115,45 @@ deletes or rewrites the file. It may have moved funds, so the owner:
 3. Moves the file out of `transfers/` and keeps it, for example
    `mkdir -p "$FUNDKIT_STATE_DIR/set-aside" && mv "$FUNDKIT_STATE_DIR/transfers/<file>" "$FUNDKIT_STATE_DIR/set-aside/"`.
 
+
+## A withdrawal that is unknown or pending
+
+A withdrawal that `withdraw_confirm` journaled is never sent again, whatever its state. `pending` means the exchange
+accepted it and reports it in progress, or reports it done while its arrival on chain is not confirmed yet (no
+transaction hash yet, a transaction id that is not a 32-byte hash such as an internal transfer text, a transaction
+not mined yet, or the chain could not be read; the answer's `note` says which). `unknown` means fundkit cannot tell
+from the exchange's documented answers or the chain: a lost answer to the withdraw call, an HTTP 5XX, an
+undocumented code or status, no history row or more than one, a row another open withdrawal may own, a reverted
+transaction, or a hash that does not pay the hot wallet. `unknown` never means that nothing was withdrawn. The owner:
+
+1. Calls `withdraw_status` with the `withdrawalId` again later: it reads the exchange by the withdrawal's own id
+   (or, on Bybit and KuCoin without a match by `remark`, by address, chain, amount and time; on WhiteBIT by
+   `unique_id` or `uniqueId`, with a second read of the newest 100 USDT withdrawals when the filtered read lists
+   none) and, on the exchange's success, the transaction on chain. It sends nothing. A `pending` answer whose latest
+   check read no status from the exchange says why in its `message` and in `lastCheck` (`lastCheckResult`
+   `not_listed`: the exchange's history does not list the withdrawal yet; `read_failed`: the read failed, with the
+   reason). If it stays `not_listed` long after the exchange's site shows the withdrawal, or the hot wallet received
+   it, the history lookup does not find it: check the exchange's history and the hot wallet as in step 2.
+2. If it stays `unknown`, checks the exchange's withdrawal history (the answer names where) for the amount, the
+   network and the hot-wallet address, and the hot wallet on the network's explorer.
+3. Never repeats the withdrawal with a new plan until the first one is settled: a second plan is a second
+   withdrawal.
+
+`fundkit inspect <withdrawalId>` prints the journaled record (read-only).
+
+## A damaged withdrawal record
+
+A damaged record in `$FUNDKIT_STATE_DIR/withdrawals/` (unreadable, a field of the wrong form, a plan that no longer
+matches its hash, or a file not named `wd-<32 hex digits>.json`) is listed in the `journalWarning` of every
+withdrawal result (`withdraw_prepare`, `withdraw_confirm`, `withdraw_status`), never in a top-up's or a transfer's.
+fundkit never sends that withdrawal and never deletes or rewrites the file. It may have been sent, so the owner:
+
+1. Runs `node bin/fundkit.mjs inspect <withdrawalId>` (or reads the entry in `journalWarning`): it shows the damage
+   and the fields as written (unverified: exchange, state, amount, fee, hot wallet, network, times).
+2. Checks the exchange's withdrawal history for that amount, network and address, and the hot wallet on chain.
+3. Moves the file out of `withdrawals/` and keeps it, for example
+   `mkdir -p "$FUNDKIT_STATE_DIR/set-aside" && mv "$FUNDKIT_STATE_DIR/withdrawals/<file>" "$FUNDKIT_STATE_DIR/set-aside/"`.
+
 ## Credentials asked for again
 
 fundkit keeps the exchange API keys and the Doppler session in the memory of its MCP process only, never on
@@ -124,7 +165,7 @@ The owner:
 
 1. Chooses the Doppler Service Token (or manual entry) in the question the answer carries, and pastes the
    token into the private card, never in the chat.
-2. Lets the agent repeat the call (`resume`); a journaled transfer is never sent again.
+2. Lets the agent repeat the call (`resume`); a journaled transfer or withdrawal is never sent again.
 
 The same answer comes when the hot-wallet signer stopped and could not be started again: its message names the
 exchanges whose Doppler keys were dropped and says to connect the Doppler Service Token again.

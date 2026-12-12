@@ -174,3 +174,86 @@ test('the OKX, Bitget and KuCoin passphrases never appear in any tool result, MC
   }
   assert.ok(w.logs.length > 0 && results.length > 10);
 });
+
+// Phase C, step 7: the withdrawal tools on Bitget (a send and a records read that echo the passphrase) and KuCoin (a
+// mode read that echoes it) never leak a passphrase.
+test('Phase C: the Bitget and KuCoin passphrases never leak from the withdrawal tools', async (t) => {
+  const output = captureProcessOutput(t);
+  const bitgetOk = (data) => JSON.stringify({ code: '00000', msg: 'success', requestTime: 1, data });
+  const bitgetEcho = (status) => ({
+    status,
+    text: JSON.stringify({ code: '40099', msg: `bad passphrase ${FAKE_KEYS.BITGET_PASSWORD}`, data: null }),
+  });
+  const routes = {
+    'GET /api/v3/account/settings': {
+      status: 400,
+      text: JSON.stringify({ code: '25245', msg: 'classic', data: null }),
+    },
+    'GET /api/v2/spot/account/assets': bitgetOk([
+      { coin: 'USDT', available: '50', frozen: '0', locked: '0' },
+    ]),
+    'GET /api/v2/spot/public/coins': bitgetOk([
+      {
+        coin: 'USDT',
+        chains: [
+          {
+            chain: 'ArbitrumOne',
+            withdrawable: 'true',
+            withdrawFee: '0.1',
+            extraWithdrawFee: '0',
+            minWithdrawAmount: '1',
+            contractAddress: arbitrum.usdt,
+            withdrawMinScale: '6',
+          },
+        ],
+      },
+    ]),
+    'POST /api/v2/spot/wallet/withdrawal': bitgetEcho(500),
+    'GET /api/v2/spot/wallet/withdrawal-records': bitgetEcho(401),
+  };
+  const bitget = await wiredVenue('bitget', routes, { password: FAKE_KEYS.BITGET_PASSWORD });
+  const kucoin = await wiredVenue(
+    'kucoin',
+    {
+      'GET /api/ua/v2/account/mode': {
+        status: 401,
+        text: JSON.stringify({
+          code: '400004',
+          msg: `Invalid KC-API-PASSPHRASE ${FAKE_KEYS.KUCOIN_PASSWORD}`,
+        }),
+      },
+    },
+    { password: FAKE_KEYS.KUCOIN_PASSWORD },
+  );
+  for (const venue of [bitget, kucoin]) venue.client.enableRateLimit = false;
+  const w = await world(t, {
+    elicit: APPROVE,
+    exchangeClients: { bitget: bitget.client, kucoin: kucoin.client },
+  });
+  const results = [];
+  const session = await w.open();
+  const call = async (name, args) => {
+    const result = await session.call(name, args);
+    results.push(JSON.stringify(result));
+    return body(result);
+  };
+  const planned = await call('withdraw_prepare', { exchange: 'bitget', amount: '2' });
+  assert.equal(planned.status, 'planned', JSON.stringify(planned));
+  const unknown = await call('withdraw_confirm', { withdrawalId: planned.withdrawalId });
+  assert.equal(unknown.status, 'unknown', JSON.stringify(unknown));
+  const status = await call('withdraw_status', { withdrawalId: planned.withdrawalId });
+  assert.equal(status.status, 'unknown', JSON.stringify(status));
+  const held = await call('withdraw_prepare', { exchange: 'kucoin', amount: '2' });
+  assert.equal(held.error, 'ACCOUNT_MODE_UNKNOWN', JSON.stringify(held));
+  await session.close();
+
+  assertClean(results, 'a tool result');
+  assertClean(session.messages, 'an MCP message');
+  assertClean(w.logs, 'a log line');
+  assertClean(output, 'process output');
+  for (const name of fs.readdirSync(w.stateDir, { recursive: true })) {
+    const file = path.join(w.stateDir, String(name));
+    if (fs.statSync(file).isFile()) assertClean([fs.readFileSync(file, 'utf8')], `journal file ${name}`);
+  }
+  assert.ok(fs.readdirSync(path.join(w.stateDir, 'withdrawals')).some((name) => name.endsWith('.json')));
+});

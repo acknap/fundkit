@@ -5,6 +5,7 @@ import {
   createPublicClient,
   encodeFunctionData,
   erc20Abi,
+  getAddress,
   http,
   TransactionNotFoundError,
   TransactionReceiptNotFoundError,
@@ -58,6 +59,33 @@ export function gasLimitFor(estimate) {
  */
 export function maxNetworkFee(gasLimit, fees) {
   return gasLimit * (fees.maxFeePerGas ?? fees.gasPrice);
+}
+
+/** topic0 of the ERC-20 event Transfer(address indexed from, address indexed to, uint256 value). */
+export const TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+
+/** The 20-byte address in a 32-byte log topic, checksummed, or null when the topic is not one. */
+function topicAddress(topic) {
+  if (typeof topic !== 'string' || !/^0x0{24}[0-9a-fA-F]{40}$/.test(topic)) return null;
+  return getAddress(`0x${topic.slice(26)}`);
+}
+
+/**
+ * Phase C, decision 8: the ERC-20 Transfer events of `token` in a receipt's logs, as {from, to, value (bigint)};
+ * a log of another contract, another event, or a malformed one is not a transfer of the token.
+ */
+export function tokenTransfers(receipt, token) {
+  const transfers = [];
+  for (const log of Array.isArray(receipt?.logs) ? receipt.logs : []) {
+    if (typeof log?.address !== 'string' || log.address.toLowerCase() !== token.toLowerCase()) continue;
+    const topics = Array.isArray(log.topics) ? log.topics : [];
+    if (topics.length !== 3 || String(topics[0]).toLowerCase() !== TRANSFER_TOPIC) continue;
+    const from = topicAddress(topics[1]);
+    const to = topicAddress(topics[2]);
+    if (!from || !to || typeof log.data !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(log.data)) continue;
+    transfers.push({ from, to, value: BigInt(log.data) });
+  }
+  return transfers;
 }
 
 export function createChain(network, { env = process.env } = {}) {

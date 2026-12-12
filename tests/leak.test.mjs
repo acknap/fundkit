@@ -683,6 +683,229 @@ test('Phase B follow-ups: a Gate error quoting the key and the secret, from the 
   }
 });
 
+// Phase C, step 7: withdraw_prepare, withdraw_confirm and withdraw_status on the success, hold, refusal and unknown
+// paths, with OKX answers that echo the API key, the secret and the passphrase (a configuration read, the send, the
+// history lookup): no secret reaches a result, an MCP message, a log line, the process output or a withdrawals/
+// record.
+test('Phase C: the withdrawal tools never leak a secret, also when an exchange error echoes the key', async (t) => {
+  const { wiredVenue } = await import('./wired.mjs');
+  const output = captureProcessOutput(t);
+  const SECRETS = [TEST_KEY, BARE, ...Object.values(FAKE_KEYS)];
+  const echo = (status, code) => ({
+    status,
+    text: JSON.stringify({
+      code: String(code),
+      msg: `rejected ${FAKE_KEYS.OKX_APIKEY} ${FAKE_KEYS.OKX_SECRET} ${FAKE_KEYS.OKX_PASSWORD}`,
+      data: [],
+    }),
+  });
+  const history = [];
+  const ok = (data) => ({ code: '0', msg: '', data });
+  const routes = {
+    'GET /api/v5/account/config': ok([{ acctLv: '2' }]),
+    'GET /api/v5/asset/balances': ok([{ ccy: 'USDT', availBal: '50', bal: '50' }]),
+    'GET /api/v5/asset/currencies': ok([
+      {
+        ccy: 'USDT',
+        chain: 'USDT-Arbitrum One',
+        canWd: true,
+        fee: '0.1',
+        minWd: '1',
+        wdTickSz: '6',
+        ctAddr: '',
+      },
+    ]),
+    'POST /api/v5/asset/withdrawal': (request) => {
+      history.push({
+        wdId: '7',
+        clientId: request.body.clientId,
+        to: request.body.toAddr,
+        state: '0',
+        txId: '',
+      });
+      return ok([{ wdId: '7', clientId: request.body.clientId }]);
+    },
+    'GET /api/v5/asset/withdrawal-history': () => ok(history),
+  };
+  const okx = await wiredVenue('okx', routes, { password: FAKE_KEYS.OKX_PASSWORD });
+  okx.client.enableRateLimit = false;
+  const w = await world(t, { exchangeClients: { okx: okx.client } });
+  const results = [];
+  const session = await w.open();
+  const call = async (name, args) => {
+    const result = await session.call(name, args);
+    results.push(JSON.stringify(result));
+    return body(result);
+  };
+
+  // Success: plan, card, send, status.
+  const planned = await call('withdraw_prepare', { exchange: 'okx', amount: '2' });
+  assert.equal(planned.status, 'planned', JSON.stringify(planned));
+  const sent = await call('withdraw_confirm', { withdrawalId: planned.withdrawalId });
+  assert.equal(sent.status, 'pending', JSON.stringify(sent));
+  history[0].state = '2';
+  history[0].txId = `0x${'34'.repeat(32)}`;
+  await call('withdraw_status', { withdrawalId: planned.withdrawalId });
+  // Holds: below the minimum; a configuration read whose error echoes the credentials.
+  assert.equal(
+    (await call('withdraw_prepare', { exchange: 'okx', amount: '0.5' })).error,
+    'WITHDRAW_BELOW_MINIMUM',
+  );
+  routes['GET /api/v5/asset/currencies'] = echo(401, 50113);
+  const readHeld = await call('withdraw_prepare', { exchange: 'okx', amount: '2' });
+  assert.equal(readHeld.hold, true, JSON.stringify(readHeld));
+  routes['GET /api/v5/asset/currencies'] = ok([
+    {
+      ccy: 'USDT',
+      chain: 'USDT-Arbitrum One',
+      canWd: true,
+      fee: '0.1',
+      minWd: '1',
+      wdTickSz: '6',
+      ctAddr: '',
+    },
+  ]);
+  // Pending, then a history read whose error echoes the credentials: the pending answer names the failed read with
+  // its redacted reason (spec version 2, decision 8).
+  const pendingPlan = await call('withdraw_prepare', { exchange: 'okx', amount: '2' });
+  const pendingSent = await call('withdraw_confirm', { withdrawalId: pendingPlan.withdrawalId });
+  assert.equal(pendingSent.status, 'pending', JSON.stringify(pendingSent));
+  routes['GET /api/v5/asset/withdrawal-history'] = echo(401, 50113);
+  const unread = await call('withdraw_status', { withdrawalId: pendingPlan.withdrawalId });
+  assert.equal(unread.status, 'pending', JSON.stringify(unread));
+  assert.equal(unread.lastCheckResult, 'read_failed');
+  assert.match(unread.lastCheck, /\[redacted\]/);
+  assert.match(unread.message, /\[redacted\]/);
+  routes['GET /api/v5/asset/withdrawal-history'] = () => ok(history);
+  // Refusal whose message echoes the credentials.
+  routes['POST /api/v5/asset/withdrawal'] = echo(200, 58207);
+  const refusedPlan = await call('withdraw_prepare', { exchange: 'okx', amount: '2' });
+  const refused = await call('withdraw_confirm', { withdrawalId: refusedPlan.withdrawalId });
+  assert.equal(refused.status, 'refused', JSON.stringify(refused));
+  // Unknown: an undocumented code and an HTTP 5XX, each echoing the credentials; then the history lookup echoes too.
+  for (const answer of [echo(200, 59999), echo(503, 50001)]) {
+    routes['POST /api/v5/asset/withdrawal'] = answer;
+    const plan = await call('withdraw_prepare', { exchange: 'okx', amount: '2' });
+    const unknown = await call('withdraw_confirm', { withdrawalId: plan.withdrawalId });
+    assert.equal(unknown.status, 'unknown', JSON.stringify(unknown));
+    routes['GET /api/v5/asset/withdrawal-history'] = echo(401, 50113);
+    const status = await call('withdraw_status', { withdrawalId: plan.withdrawalId });
+    assert.equal(status.status, 'unknown', JSON.stringify(status));
+    assert.match(status.exchangeText, /\[redacted\]/);
+    routes['GET /api/v5/asset/withdrawal-history'] = () => ok(history);
+  }
+  await session.close();
+
+  const sweep = (texts, where) => {
+    for (const text of texts) {
+      const value = String(text);
+      for (const secret of SECRETS) {
+        const at = value.indexOf(secret);
+        assert.ok(at < 0, `${where} contains ${secret}: …${value.slice(Math.max(0, at - 160), at + 80)}…`);
+        assert.ok(!value.includes(encodeURIComponent(secret)), `${where} contains a secret (URL-encoded)`);
+      }
+      assert.ok(!value.toLowerCase().includes(BARE), `${where} contains the hot-wallet key`);
+    }
+  };
+  sweep(results, 'a tool result');
+  sweep(session.messages, 'an MCP message');
+  sweep(w.logs, 'a log line');
+  sweep(output, 'process output');
+  const withdrawals = path.join(w.stateDir, 'withdrawals');
+  assert.ok(fs.readdirSync(withdrawals).filter((name) => name.endsWith('.json')).length >= 4);
+  for (const file of filesUnder(w.stateDir)) {
+    if (fs.statSync(file).isFile()) sweep([fs.readFileSync(file, 'utf8')], `journal file ${file}`);
+  }
+});
+
+// Phase C, repair round 2: a Bybit refusal quotes Bybit's retMsg in exchangeText. A retMsg that echoes the Bybit
+// API key and secret (131002 at the send) is redacted in the withdraw_confirm and withdraw_status results, the MCP
+// messages, the log, the process output and the withdrawals/ record.
+test("Phase C: a Bybit refusal's retMsg that echoes the key and the secret is redacted", async (t) => {
+  const { wiredVenue } = await import('./wired.mjs');
+  const { NETWORKS } = await import('../src/networks.mjs');
+  const output = captureProcessOutput(t);
+  const SECRETS = [TEST_KEY, BARE, ...Object.values(FAKE_KEYS)];
+  const ok = (result) => ({ retCode: 0, retMsg: 'OK', result, retExtInfo: {}, time: 1 });
+  const chain = (network) => ({
+    chain: network.ids.bybit,
+    chainWithdraw: '1',
+    withdrawFee: '0.8',
+    withdrawMin: '1',
+    minAccuracy: '6',
+    withdrawPercentageFee: '0',
+    contractAddress: network.usdt.toLowerCase(),
+  });
+  const routes = {
+    'GET /v5/account/info': ok({ unifiedMarginStatus: 5, marginMode: 'REGULAR_MARGIN' }),
+    'GET /v5/asset/transfer/query-account-coin-balance': ok({
+      accountType: 'FUND',
+      balance: { coin: 'USDT', walletBalance: '50', transferBalance: '50' },
+    }),
+    'GET /v5/asset/coin/query-info': ok({
+      rows: [{ coin: 'USDT', chains: [chain(NETWORKS.bsc), chain(NETWORKS.arbitrum)] }],
+    }),
+    'POST /v5/asset/withdraw/create': {
+      status: 200,
+      text: JSON.stringify({
+        retCode: 131002,
+        retMsg: `Parameter error: apiKey ${FAKE_KEYS.BYBIT_APIKEY} sign ${FAKE_KEYS.BYBIT_SECRET}`,
+        result: {},
+        retExtInfo: {},
+        time: 1,
+      }),
+    },
+    'GET /v5/asset/withdraw/query-record': ok({ rows: [], nextPageCursor: '' }),
+  };
+  const bybit = await wiredVenue('bybit', routes);
+  bybit.client.enableRateLimit = false;
+  const w = await world(t, { exchangeClients: { bybit: bybit.client } });
+  const results = [];
+  const session = await w.open();
+  const call = async (name, args) => {
+    const result = await session.call(name, args);
+    results.push(JSON.stringify(result));
+    return body(result);
+  };
+
+  const planned = await call('withdraw_prepare', { exchange: 'bybit', amount: '2' });
+  assert.equal(planned.status, 'planned', JSON.stringify(planned));
+  const refused = await call('withdraw_confirm', { withdrawalId: planned.withdrawalId });
+  assert.equal(refused.status, 'refused', JSON.stringify(refused));
+  assert.equal(refused.error, 'WITHDRAW_REFUSED');
+  assert.match(refused.exchangeText, /"Parameter error: apiKey \[redacted\] sign \[redacted\]"/);
+  assert.match(refused.message, /apiKey \[redacted\] sign \[redacted\]/);
+  const status = await call('withdraw_status', { withdrawalId: planned.withdrawalId });
+  assert.equal(status.status, 'refused', JSON.stringify(status));
+  assert.match(status.exchangeText, /apiKey \[redacted\] sign \[redacted\]/);
+  assert.equal(bybit.requests.filter((request) => request.path === '/v5/asset/withdraw/create').length, 1);
+  await session.close();
+
+  const sweep = (texts, where) => {
+    for (const text of texts) {
+      const value = String(text);
+      for (const secret of SECRETS) {
+        const at = value.indexOf(secret);
+        assert.ok(at < 0, `${where} contains ${secret}: …${value.slice(Math.max(0, at - 160), at + 80)}…`);
+        assert.ok(!value.includes(encodeURIComponent(secret)), `${where} contains a secret (URL-encoded)`);
+      }
+      assert.ok(!value.toLowerCase().includes(BARE), `${where} contains the hot-wallet key`);
+    }
+  };
+  sweep(results, 'a tool result');
+  sweep(session.messages, 'an MCP message');
+  sweep(w.logs, 'a log line');
+  sweep(output, 'process output');
+  const record = fs.readFileSync(
+    path.join(w.stateDir, 'withdrawals', `${planned.withdrawalId}.json`),
+    'utf8',
+  );
+  assert.match(record, /apiKey \[redacted\] sign \[redacted\]/);
+  for (const file of filesUnder(w.stateDir)) {
+    if (fs.statSync(file).isFile()) sweep([fs.readFileSync(file, 'utf8')], `journal file ${file}`);
+  }
+});
+
 // Redact exchangeCode, decision 2: Gate answers the transfer itself (POST /wallet/transfers) with HTTP 401 and
 // a label that is the API key or the secret. failedOutcome takes that label as the exchange's code; it reaches
 // no result of exchange_transfer or exchange_transfer_status, no MCP message, no transfers/ record and no log
