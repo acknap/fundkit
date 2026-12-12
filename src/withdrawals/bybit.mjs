@@ -110,8 +110,9 @@ export function createBybitWithdrawals(client, transfers) {
 
   function rowOutcome(row) {
     const problem = typeProblem(row, 'status', 'string', { tracked });
-    if (problem)
-      {return { state: 'unknown', exchangeText: `the Bybit withdrawal record status is ${problem}` };}
+    if (problem) {
+      return { state: 'unknown', exchangeText: `the Bybit withdrawal record status is ${problem}` };
+    }
     const outcome = statusOutcome(LABEL, STATUS, row.status, { exchangeId: String(row.withdrawId) });
     if (outcome.state === 'success') {
       outcome.txId = typeof row.txID === 'string' ? row.txID : null;
