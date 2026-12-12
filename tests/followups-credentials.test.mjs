@@ -178,7 +178,7 @@ test("decision 5: the request's own exchange refused is the answer, over MCP too
   const token = testToken();
   const doppler = await startFakeDoppler({
     token,
-    secrets: { ...FAKE_KEYS, WALLET_PRIVATE_KEY: TEST_KEY, GATE_SECRET: NOT_A_KEY },
+    secrets: { ...FAKE_KEYS, HOT_WALLET_PRIVATE_KEY: TEST_KEY, GATE_SECRET: NOT_A_KEY },
   });
   t.after(() => doppler.close());
   const session = await connect({ env: { PATH: process.env.PATH, FUNDKIT_DOPPLER_API: doppler.url } });

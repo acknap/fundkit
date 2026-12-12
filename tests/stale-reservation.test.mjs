@@ -55,7 +55,7 @@ function readRecord(w, planId) {
 
 test("reviewer's sequence: A refused by the signer, restart, B sent, A retried -> distinct reservations throughout, each plan sent once, 2 transfers", async (t) => {
   const w = await world(t);
-  w.doppler.secrets.WALLET_EVM_ADDRESS = OTHER;
+  w.doppler.secrets.HOT_WALLET_EVM_ADDRESS = OTHER;
   const first = await w.open();
   const a = (await prepare(first, { exchange: 'binance', amount: '1' })).answer.plan.planId;
   const refused = (await confirm(first, a)).answer;
@@ -67,7 +67,7 @@ test("reviewer's sequence: A refused by the signer, restart, B sent, A retried -
   await first.close();
 
   // Restart with the address fixed.
-  w.doppler.secrets.WALLET_EVM_ADDRESS = TEST_KEY_ADDRESS;
+  w.doppler.secrets.HOT_WALLET_EVM_ADDRESS = TEST_KEY_ADDRESS;
   const restarted = await w.open();
   const b = (await prepare(restarted, { exchange: 'binance', amount: '1' })).answer.plan.planId;
   const sentB = (await confirm(restarted, b)).answer;

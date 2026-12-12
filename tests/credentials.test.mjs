@@ -10,6 +10,8 @@ import {
   pastTokenCard,
   privateDir,
   startFakeDoppler,
+  TEST_KEY,
+  TEST_KEY_ADDRESS,
   testToken,
 } from './helpers.mjs';
 
@@ -45,17 +47,17 @@ test('Doppler option and token card name every exchange secret fundkit reads, wh
     assert.match(option.description, all, exchanges.join(','));
     assert.match(option.description, /reads only the exchange API credentials/);
     assert.match(option.description, /an exchange's pair when a request needs that exchange/);
-    assert.match(option.description, /WALLET_PRIVATE_KEY/);
+    assert.match(option.description, /HOT_WALLET_PRIVATE_KEY/);
     const card = tokenSecretStep({ id: 'step', expiresAt: Date.now() + 60_000, exchanges });
     assert.match(card.request.reason, all, exchanges.join(','));
     assert.match(card.request.reason, /reads from it only/);
-    assert.match(card.request.reason, /WALLET_PRIVATE_KEY/);
+    assert.match(card.request.reason, /HOT_WALLET_PRIVATE_KEY/);
   }
 });
 
 test('Doppler: one token card; the fetch names only the exchange secrets; the file is read once and deleted', async (t) => {
   const token = testToken();
-  const doppler = await startFakeDoppler({ token, secrets: { ...FAKE_KEYS, WALLET_PRIVATE_KEY: 'x' } });
+  const doppler = await startFakeDoppler({ token, secrets: { ...FAKE_KEYS, HOT_WALLET_PRIVATE_KEY: 'x' } });
   const signerStarts = [];
   const session = await connect({
     env: { FUNDKIT_DOPPLER_API: doppler.url },
@@ -96,7 +98,7 @@ test('Doppler: one token card; the fetch names only the exchange secrets; the fi
     'BYBIT_APIKEY',
     'BYBIT_SECRET',
   ]);
-  assert.ok(!doppler.requests[0].names.includes('WALLET_PRIVATE_KEY'));
+  assert.ok(!doppler.requests[0].names.includes('HOT_WALLET_PRIVATE_KEY'));
 
   const again = body(
     await session.call('fundkit_secret_submit', { stepId: started.secretStep.stepId, file }),
@@ -204,4 +206,40 @@ test('a file that is not a private host delivery is refused and left in place', 
   assert.equal(answer.error, 'FILE_UNSAFE');
   assert.equal(fs.existsSync(file), true);
   fs.unlinkSync(file);
+});
+
+// Follow-up spec v1, decision 3: the Doppler connect step starts the signer, which reads HOT_WALLET_PRIVATE_KEY (and
+// the optional HOT_WALLET_EVM_ADDRESS). A config that holds only the old names WALLET_PRIVATE_KEY and
+// WALLET_EVM_ADDRESS answers MISSING_SECRETS naming HOT_WALLET_PRIVATE_KEY; with the new names it connects.
+test('Doppler connect: only the old wallet secret names is MISSING_SECRETS naming HOT_WALLET_PRIVATE_KEY; the new names connect', async (t) => {
+  const token = testToken();
+  const doppler = await startFakeDoppler({
+    token,
+    secrets: { ...FAKE_KEYS, WALLET_PRIVATE_KEY: TEST_KEY, WALLET_EVM_ADDRESS: TEST_KEY_ADDRESS },
+  });
+  const session = await connect({ env: { FUNDKIT_DOPPLER_API: doppler.url } });
+  t.after(async () => {
+    await session.close();
+    await doppler.close();
+  });
+  const dir = privateDir();
+  const submit = async () => {
+    const started = body(
+      await session.call('fundkit_credentials', { provider: 'doppler', exchanges: ['binance'] }),
+    );
+    assert.equal(started.status, 'secret-needed', JSON.stringify(started));
+    const file = deliverSecret(dir, token);
+    return body(await session.call('fundkit_secret_submit', { stepId: started.secretStep.stepId, file }));
+  };
+  const old = await submit();
+  assert.equal(old.error, 'MISSING_SECRETS', JSON.stringify(old));
+  assert.match(old.message, /HOT_WALLET_PRIVATE_KEY/);
+  assert.doesNotMatch(JSON.stringify(old), /(^|[^_A-Z])WALLET_(PRIVATE_KEY|EVM_ADDRESS)/);
+  assert.ok(!JSON.stringify(old).toLowerCase().includes(TEST_KEY.slice(2).toLowerCase()));
+
+  doppler.secrets.HOT_WALLET_PRIVATE_KEY = TEST_KEY;
+  doppler.secrets.HOT_WALLET_EVM_ADDRESS = TEST_KEY_ADDRESS;
+  const ready = await submit();
+  assert.equal(ready.status, 'ready', JSON.stringify(ready));
+  assert.ok(JSON.stringify(ready).includes(TEST_KEY_ADDRESS), JSON.stringify(ready));
 });

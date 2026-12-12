@@ -19,12 +19,12 @@ export const EXCHANGES = Object.freeze({
 export const EXCHANGE_CHOICES = `${Object.keys(EXCHANGES).slice(0, -1).join(', ')} or ${Object.keys(EXCHANGES).at(-1)}`;
 
 /** The Doppler name of the hot-wallet key. Only the signer process ever requests it. */
-export const WALLET_KEY_SECRET = 'WALLET_PRIVATE_KEY';
+export const WALLET_KEY_SECRET = 'HOT_WALLET_PRIVATE_KEY';
 /**
  * The Doppler name of the hot wallet's 0x address (optional). Only the signer requests it, with the
  * key, and refuses to sign when it is present (even empty) and differs from the address derived from the key.
  */
-export const WALLET_ADDRESS_SECRET = 'WALLET_EVM_ADDRESS';
+export const WALLET_ADDRESS_SECRET = 'HOT_WALLET_EVM_ADDRESS';
 
 /** The ccxt id for a user-supplied exchange name ("Binance", "binance.com"), or null. */
 export function normalizeExchange(name) {
