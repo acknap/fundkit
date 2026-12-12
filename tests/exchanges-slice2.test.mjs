@@ -1,4 +1,5 @@
-// Slice 2, criterion 7: exactly the fundkit tools (nine since Phase B), and `exchange` accepts all 8 exchanges.
+// Slice 2, criterion 7: exactly the fundkit tools (nine since Phase B, twelve since Phase C), and `exchange`
+// accepts all 8 exchanges.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -6,12 +7,12 @@ import { body, connect } from './helpers.mjs';
 
 const ALL = ['binance', 'bybit', 'okx', 'gate', 'bitget', 'kucoin', 'mexc', 'whitebit'];
 
-test('slice 2: exactly nine tools (Phase B); topup_prepare and the transfer tools name all 8 exchanges', async (t) => {
+test('slice 2: exactly twelve tools (Phase C); topup_prepare and the transfer tools name all 8 exchanges', async (t) => {
   const session = await connect({ env: {} });
   t.after(() => session.close());
   const { tools } = await session.client.listTools();
-  assert.equal(tools.length, 9);
-  for (const name of ['topup_prepare', 'exchange_balances', 'exchange_transfer']) {
+  assert.equal(tools.length, 12);
+  for (const name of ['topup_prepare', 'exchange_balances', 'exchange_transfer', 'withdraw_prepare']) {
     const tool = tools.find((entry) => entry.name === name);
     for (const exchange of ALL) {
       assert.match(tool.inputSchema.properties.exchange.description, new RegExp(exchange));
