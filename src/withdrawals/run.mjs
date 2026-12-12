@@ -20,6 +20,7 @@ import { inspectWithdrawal, UNSENT_STATES } from './record.mjs';
 const NEVER_AGAIN = 'fundkit never sends this withdrawal again';
 const PERMISSIONS_DOC = 'docs/secrets.md, section "Withdrawal permissions and the hot-wallet address"';
 const UNKNOWN_DOC = 'docs/troubleshooting.md, section "A withdrawal that is unknown or pending"';
+const DAMAGED_DOC = 'docs/troubleshooting.md, section "A damaged withdrawal record"';
 
 /** A hold answer: nothing was journaled or sent. */
 export function holdAnswer(error, scrub = String) {
@@ -435,8 +436,7 @@ function corruptAnswer(journal, withdrawalId, info) {
     unverified: info.unverified,
     message:
       `the journal record of withdrawal ${withdrawalId} in ${journal.withdrawalsDir} fails its checks, so fundkit does ` +
-      "not use it; it may have been sent. Check the exchange's withdrawal history (docs/troubleshooting.md, section " +
-      `"A damaged withdrawal record"); ${NEVER_AGAIN}.`,
+      `not use it; it may have been sent. Check the exchange's withdrawal history (${DAMAGED_DOC}); ${NEVER_AGAIN}.`,
   };
 }
 

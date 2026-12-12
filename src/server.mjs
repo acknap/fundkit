@@ -16,7 +16,7 @@ import { createTransferAdapter } from './transfers/index.mjs';
 import { createWithdrawalAdapter } from './withdrawals/index.mjs';
 import { ccxtClient, createVenue } from './venues/index.mjs';
 
-export const SERVER_INFO = Object.freeze({ name: 'fundkit', version: '0.1.0' });
+export const SERVER_INFO = Object.freeze({ name: 'fundkit', version: '0.2.0' });
 
 export const TOOL_NAMES = Object.freeze([
   'topup_prepare',

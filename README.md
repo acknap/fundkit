@@ -7,13 +7,13 @@ A lightweight toolkit for moving funds between crypto wallets and exchanges.
 fundkit is an MCP server for Claude Code. You ask the assistant for a top-up; fundkit reads the deposit address
 from your exchange account, shows you one confirmation card, sends the on-chain transfer only after you approve
 it, and reports when the exchange credits it. Nothing is ever sent without your approval on the card. It also
-moves USDT between each exchange's deposit account and its trading account, on request or right after a top-up.
+moves USDT between each exchange's deposit account and its trading account, and withdraws USDT from an exchange to
+the hot wallet after a card of its own.
 
 - **Phase A:** hot wallet → Binance, Bybit, OKX, Gate, Bitget, KuCoin, MEXC and WhiteBIT, USDT on BNB Smart Chain
   and Arbitrum One (OKX: Arbitrum One only).
-- **Phase B (this release, 0.1.0):** transfers between each exchange's deposit and trading accounts, in every
-  account mode, without a card.
-- **Phase C (planned):** exchange withdrawals (exchange → wallet → exchange).
+- **Phase B (0.1.0):** transfers between each exchange's deposit and trading accounts, without a card.
+- **Phase C (this release, 0.2.0):** withdrawals from each exchange to the hot wallet (not live-verified yet).
 
 ## Support
 
@@ -29,10 +29,10 @@ full table, the networks and their contracts are in the [reference](docs/referen
 ## Requirements
 
 - Node.js 22 or later, on the machine whose IP address your exchange API keys are bound to.
-- Claude Code in T3 Code: the confirmation card is an MCP elicitation form, and the private secret cards are T3
-  Code's `request_secret` with file delivery.
-- A [Doppler](https://www.doppler.com/) config holding the hot wallet's key and your exchange API keys (reading and
-  transfer between your own accounts; no withdrawal permission), see [Secrets](#secrets).
+- Claude Code in T3 Code: the confirmation card is an MCP elicitation form, the private secret cards T3 Code's
+  `request_secret` with file delivery.
+- A [Doppler](https://www.doppler.com/) config holding the hot wallet's key and your exchange API keys (reading,
+  transfer and, to withdraw, the withdrawal permission), see [Secrets](#secrets).
 - A hot wallet holding the USDT to send and some BNB or ETH for the network fee.
 
 ## Install
@@ -44,13 +44,13 @@ npm ci
 claude mcp add fundkit -- node "$PWD/bin/fundkit.mjs" mcp
 ```
 
-In Claude Code, `/mcp` then lists the `fundkit` server with nine tools: `topup_prepare`, `topup_confirm`,
-`topup_status`, `exchange_balances`, `exchange_transfer`, `exchange_transfer_status`, `fundkit_credentials`,
-`fundkit_secret_submit`, `fundkit_secret_cancel`.
+In Claude Code, `/mcp` then lists the `fundkit` server with twelve tools: `topup_prepare`, `topup_confirm`,
+`topup_status`, `exchange_balances`, `exchange_transfer`, `exchange_transfer_status`, `withdraw_prepare`,
+`withdraw_confirm`, `withdraw_status`, `fundkit_credentials`, `fundkit_secret_submit`, `fundkit_secret_cancel`.
 
 The RPC endpoints default to `https://bsc-dataseed.bnbchain.org` and `https://arb1.arbitrum.io/rpc`; set
-`FUNDKIT_RPC_BSC` or `FUNDKIT_RPC_ARBITRUM` to use your own, and `FUNDKIT_STATE_DIR` to move the plan journal
-(see [Environment](docs/reference.md#environment)).
+`FUNDKIT_RPC_BSC` or `FUNDKIT_RPC_ARBITRUM` to use your own, and `FUNDKIT_STATE_DIR` to move the journal
+([Environment](docs/reference.md#environment)).
 
 ## Secrets
 
@@ -58,7 +58,7 @@ One Doppler config holds:
 
 | Name | What |
 | --- | --- |
-| `<EXCHANGE>_APIKEY`, `<EXCHANGE>_SECRET` | an API key of each exchange you use (`BINANCE_`, `BYBIT_`, `OKX_`, `GATE_`, `BITGET_`, `KUCOIN_`, `MEXC_`, `WHITEBIT_`) with reading and its [transfer permission](docs/secrets.md#transfer-permissions), IP-bound to this server |
+| `<EXCHANGE>_APIKEY`, `<EXCHANGE>_SECRET` | an API key of each exchange you use (`BINANCE_`, `BYBIT_`, `OKX_`, `GATE_`, `BITGET_`, `KUCOIN_`, `MEXC_`, `WHITEBIT_`) with reading, its [transfer permission](docs/secrets.md#transfer-permissions) and, to withdraw, its [withdrawal permission](docs/secrets.md#withdrawal-permissions-and-the-hot-wallet-address), IP-bound to this server |
 | `OKX_PASSWORD`, `BITGET_PASSWORD`, `KUCOIN_PASSWORD` | the API passphrase of those exchanges |
 | `WALLET_PRIVATE_KEY` | the hot wallet's EVM private key, read only by fundkit's signer process |
 | `WALLET_EVM_ADDRESS` | optional: the hot wallet's address; the signer signs nothing while it differs from the key's |
@@ -84,6 +84,9 @@ process (T3 Code stops the process of an idle thread), the next call asks for th
 | `exchange_balances` | the account mode, the deposit and trading accounts, the USDT available in the one and transferable out of the other, and whether a transfer is needed. Moves nothing |
 | `exchange_transfer` | moves USDT at once (`to_trading` or `to_deposit`, an exact `amount` or `"max"`), no card: `done`, `pending`, `refused` (nothing moved) or `unknown` |
 | `exchange_transfer_status` | the state of a transfer (`tr-…`) from the exchange; never sends |
+| `withdraw_prepare` | plans a withdrawal to the hot wallet (`exchange`, the exact `amount` that must arrive, optional `network`; no address input): the fee, its mode, the available USDT; sends nothing |
+| `withdraw_confirm` | opens the one card for a withdrawal plan; only if you approve it, checks again and sends it to the exchange exactly once |
+| `withdraw_status` | `pending`, `failed`, `arrived` (the exchange's success and the USDT on chain) or `unknown`; never sends |
 | `fundkit_credentials` | opens the next private card to connect Doppler or enter exchange keys by hand |
 | `fundkit_secret_submit` | hands fundkit the file a private card delivered |
 | `fundkit_secret_cancel` | cancels a private card; a manual entry in progress keeps nothing |
@@ -95,11 +98,10 @@ Every field of every result, and every hold and refusal code: [Reference](docs/r
 1. Ask Claude: "Top up my Binance account with 2 USDT."
 2. The first time in a session, fundkit asks for the Doppler Service Token on a private card. Paste it there,
    never in the chat.
-3. `topup_prepare` returns a plan. Read it: the exchange, network, deposit address (with where and when it was
-   read), amount, the hot wallet's USDT on that network, the deposit minimum and the fee line
-   `Hot-wallet BNB on BNB Smart Chain: <balance> BNB; network fee up to <fee> BNB`.
-4. Claude calls `topup_confirm` in a tool call of its own. A card with every plan field opens and stays open until the plan
-   expires. Approve it to send, decline or close it to send nothing.
+3. `topup_prepare` returns a plan: the exchange, network, deposit address (where and when it was read), amount,
+   the hot wallet's USDT, the deposit minimum and `Hot-wallet BNB on BNB Smart Chain: <balance> BNB; network fee up to <fee> BNB`.
+4. Claude calls `topup_confirm` in a tool call of its own. A card with every plan field opens and stays open until the
+   plan expires. Approve it to send, decline or close it to send nothing.
 5. Ask for the status: `topup_status` follows the transfer until the exchange credits it.
 
 If fundkit holds instead, its answer says why in plain words and nothing is sent. For example:
@@ -107,28 +109,33 @@ If fundkit holds instead, its answer says why in plain words and nothing is sent
 - `INSUFFICIENT_BALANCE` or `INSUFFICIENT_GAS`: the hot wallet holds too little USDT, or too little BNB/ETH for
   the network fee. Top it up and prepare the plan again.
 - `CARD_NO_ANSWER`: the card got no answer. The plan stays valid until it expires; call `topup_confirm` again.
-- `EARLIER_TRANSFER_UNRESOLVED`, `WALLET_BUSY` or `PLAN_CORRUPT`: an earlier transfer, a lock or a damaged journal
-  record holds the wallet or the plan; the answer's `unblock` names the procedure in
-  [Troubleshooting](docs/troubleshooting.md).
+- `EARLIER_TRANSFER_UNRESOLVED`, `WALLET_BUSY` or `PLAN_CORRUPT`: an earlier transfer, a lock or a damaged record
+  holds the wallet or the plan; `unblock` names the procedure in [Troubleshooting](docs/troubleshooting.md).
 
 ## How it keeps your funds safe
 
 - One card per confirm, and only your approval on it sends; the plan's hash covers every field you saw.
 - After the approval the deposit address is read again and must be identical, and the USDT balance is checked
   again; the BNB/ETH for the fee and the plan's expiry are checked once more immediately before signing.
-- The signed transaction is journaled (fsynced and read back) before its single broadcast, and a plan is never
-  signed or sent twice, across repeated calls, restarts and timeouts.
-- An outcome fundkit cannot prove is reported as `unknown` with the transaction hash, never as "nothing sent".
+- The signed transaction (or the withdrawal) is journaled before its single send, and never sent twice, across
+  repeated calls, restarts and timeouts. An outcome fundkit cannot prove is `unknown`, never "nothing sent".
 
 Details: [Exactly once](docs/reference.md#exactly-once) and the sections after it.
 
 ## Transfers between accounts
 
-Ask Claude "move 5 USDT to my OKX trading account", or prepare a top-up with `thenToTrading` to move the credited
-USDT once the exchange credits it (the card says so). A transfer never asks for more than the account holds or the
-exchange reports as transferable, is journaled before the call and sent at most once, and is `done` only on the
-exchange's own evidence; anything uncertain is `unknown` with where to check. The account pairs per exchange and
-mode, and the rules: [Transfers between accounts](docs/reference.md#transfers-between-accounts).
+Ask Claude "move 5 USDT to my OKX trading account", or prepare a top-up with `thenToTrading` (the card says so). A
+transfer never asks for more than the account holds or the exchange reports as transferable, is journaled and sent
+at most once, and is `done` only on the exchange's own evidence; anything uncertain is `unknown`. Account pairs and
+rules: [Transfers between accounts](docs/reference.md#transfers-between-accounts).
+
+## Withdrawals to the hot wallet
+
+Ask Claude "withdraw 20 USDT from Bybit to my hot wallet". The only destination is the hot wallet the signer reports;
+the amount is what arrives, the fee comes on top (Binance, Gate, Bitget and MEXC do not document their fee mode; the
+card says so), and only your approval on the card sends, once. Prepare the address on each exchange first:
+[Withdrawal permissions](docs/secrets.md#withdrawal-permissions-and-the-hot-wallet-address); rules and codes:
+[Withdrawals to the hot wallet](docs/reference.md#withdrawals-to-the-hot-wallet).
 
 ## Learn more
 
@@ -138,6 +145,6 @@ mode, and the rules: [Transfers between accounts](docs/reference.md#transfers-be
 - [Secrets](docs/secrets.md): the Doppler config, each exchange's key permission, private cards and the intake
   process, and which values fundkit refuses.
 - [Troubleshooting](docs/troubleshooting.md): too little BNB or ETH, unblocking a held wallet, a wallet lock that
-  will not clear, and a damaged journal or transfer record.
+  will not clear, a damaged journal, transfer or withdrawal record, and an unknown withdrawal.
 - [Development](docs/development.md): tests (with anvil from Foundry 1.10.1), lint, format and pinned
   dependencies.
