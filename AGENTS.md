@@ -62,9 +62,9 @@ owner's procedures in [docs/troubleshooting.md](docs/troubleshooting.md), and te
 - `src/chain.mjs`: viem public client per network (reads, including the native-coin balance, one broadcast,
   receipts), no retries; `gasLimitFor` and `maxNetworkFee` are the fee strategy (estimate × 1.2, × maxFeePerGas or
   gasPrice).
-- `src/signer/child.mjs`: the only process that holds the hot-wallet key (`WALLET_PRIVATE_KEY` from Doppler,
-  with the optional `WALLET_EVM_ADDRESS`); signs only ERC-20 `transfer` on a configured chain id and token, and
-  nothing while `WALLET_EVM_ADDRESS` is set and differs from the key's address (`WALLET_ADDRESS_MISMATCH`). `src/signer/client.mjs` spawns and talks to it.
+- `src/signer/child.mjs`: the only process that holds the hot-wallet key (`HOT_WALLET_PRIVATE_KEY` from Doppler,
+  with the optional `HOT_WALLET_EVM_ADDRESS`); signs only ERC-20 `transfer` on a configured chain id and token, and
+  nothing while `HOT_WALLET_EVM_ADDRESS` is set and differs from the key's address (`WALLET_ADDRESS_MISMATCH`). `src/signer/client.mjs` spawns and talks to it.
 - `src/inspect.mjs`: `fundkit inspect <planId>` (and a transfer or withdrawal id), a read-only report of one record for the owner (opens the
   journal with `readOnly`: creates no directory; signed bytes only for an intact record; for a damaged one the
   same `possiblySent`, `verified`, damage and journaled hash as `topup_status`).
@@ -145,14 +145,15 @@ owner's procedures in [docs/troubleshooting.md](docs/troubleshooting.md), and te
 - Withdrawals (Phase C): no tool takes an address; the destination is the signer's address (EIP-55), recorded in the
   plan and compared with the signer's current address just before the send (`HOT_WALLET_CHANGED`). The amount is
   what arrives. Three fee modes (`feeMode`): `on_top`, Bybit `feeType=0`, OKX `amt`, KuCoin `feeDeductType=EXTERNAL`,
-  WhiteBIT `/withdraw-pay` put the fee on top and fundkit sends `amount`; `deducted`, Binance and MEXC take the fee
-  from the amount sent (observed live 2026-12-12), so fundkit sends `amount + fee` (the plan's `debit`, `amountSent`
-  in `src/withdrawals/plan.mjs`), decides the minimum and the precision on that figure (the amount itself keeps at
-  most the token's decimals) and holds on any fee change after the card; `unverified`, Gate and Bitget document no
-  fee mode, so the amount is sent unchanged and the plan and the card say so. A record journaled with `unverified` by
-  an earlier build (Binance, MEXC) sends its amount unchanged; never add, rename or reformat a plan field (the plan
-  hash covers every field). The available USDT must cover `amount + fee`. The fee is one fixed readable figure
-  (every percentage or extra part absent, empty or zero), else `WITHDRAW_FEE_UNREADABLE`. After the card's approval,
+  WhiteBIT `/withdraw-pay` put the fee on top and fundkit sends `amount`; `deducted`, Binance, MEXC and Bitget take
+  the fee from the amount sent (observed live 2026-12-12), so fundkit sends `amount + fee` (the plan's `debit`,
+  `amountSent` in `src/withdrawals/plan.mjs`), decides the minimum and the precision on that figure (the amount itself
+  keeps at most the token's decimals) and holds on any fee change after the card; `unverified`, Gate documents no fee
+  mode, so the amount is sent unchanged and the plan and the card say so. A record journaled with `unverified` by an
+  earlier build (Binance, MEXC, Bitget) keeps its own fee mode and sends its amount unchanged; Bitget's record fee
+  (`"-0.01"`) is reported without its leading minus, by string handling only; never add, rename or reformat a plan
+  field (the plan hash covers every field). The available USDT must cover `amount + fee`. The fee is one fixed
+  readable figure (every percentage or extra part absent, empty or zero), else `WITHDRAW_FEE_UNREADABLE`. After the card's approval,
   in this order: the expiry check; a fresh read of the enabled flag, the fee (`WITHDRAW_FEE_CHANGED` above the
   plan's, or any change in fee mode `deducted`) and the available USDT; the address check; the journal write (`Journal#saveWithdrawal`, `withdrawals/`);
   one call to the exchange, under the exchange's withdrawal lock. A journaled withdrawal is never sent again;
@@ -164,11 +165,23 @@ owner's procedures in [docs/troubleshooting.md](docs/troubleshooting.md), and te
   succeeded transaction with that hash holding a USDT `Transfer` from the plan's contract to the hot wallet (amount
   from the chain); everything else is `unknown`. A transaction id that is not a 32-byte hash is no hash. Every
   exchange text in a result or a record passes the session's redaction (`safely` in `src/withdrawals/run.mjs`).
+  Bybit's record read by `withdrawID` is one request (its `nextPageCursor` is not followed); the history read ends on
+  an empty or repeated cursor or a page with no new row; rows with one `withdrawId` count once, and two that differ in
+  status, amount, chain, address or transaction id are `unknown`. Gate's parameter labels (`INVALID_PARAM_VALUE`,
+  `INVALID_ARGUMENT`, `INVALID_REQUEST_BODY`, `MISSING_REQUIRED_PARAM`, `BAD_REQUEST`, `INVALID_PROTOCOL`) with HTTP
+  400 (`error.httpStatus`) are `refused` and quote Gate's `message`; with another status they stay `unknown`.
   WhiteBIT's history id field is `unique_id` or `uniqueId` (its own sources disagree; docs/reference.md, section
   "Withdrawals to the hot wallet"): a row matches by either; the read with the documented `unique_id` filter is
   followed, when it lists no row with the id, by one read without an id filter; no request carries `uniqueId`.
   Withdrawal and plan or transfer records never appear in each other's `journalWarning`. Every new withdrawal path is
-  added to `tests/leak.test.mjs`.
+  added to `tests/leak.test.mjs`. The owner's live check of 2026-12-12
+  (docs/reference.md, section "Withdrawals to the hot wallet"): verified live to `arrived` on OKX and KuCoin
+  (earlier builds), WhiteBIT (fee on top), MEXC and Binance (`deducted`) and Bitget (Classic, spot, BEP20, with the amount sent unchanged: 5 debited, 4.99 arrived;
+  `deducted` and a UTA account not verified live); Bybit (unified, `FUND`, BSC) accepted, fee on top (10 requested,
+  10.15 debited), its status reading to `arrived` not verified live; Gate (spot, BSC) not verified live
+  (`ADDRESS_NOT_USED`, then `INVALID_PARAM_VALUE`, nothing debited). Bybit and Bitget refused while the address-book
+  entry was lowercase and accepted the mixed-case (EIP-55) form fundkit sends (Bybit documents the address as case
+  sensitive; for Bitget observed, not documented); the owner saves the address exactly as fundkit reports it.
 - Pin dependencies exactly.
 - README.md stays at most 150 lines; reference material goes to `docs/`. Code points to a documentation section as
   `docs/<file>.md, section "<heading>"`; `tests/docs-links.test.mjs` checks those pointers and every relative link

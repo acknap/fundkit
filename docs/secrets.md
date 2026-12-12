@@ -15,8 +15,8 @@ One Doppler config holds:
 | `KUCOIN_APIKEY`, `KUCOIN_SECRET`, `KUCOIN_PASSWORD` | KuCoin API key with the **General**, **Unified Account**, **Futures Trading** and **Universal/Flex Transfer** permissions and, for withdrawals, **Withdrawal**, and its API passphrase | the intake process, which hands accepted values to the MCP process |
 | `MEXC_APIKEY`, `MEXC_SECRET` | MEXC API key with **SPOT_WITHDRAW_READ** (MEXC requires this read permission for the deposit address and deposit history reads, and for the withdrawal configuration and history), **SPOT_TRANSFER_WRITE**/**SPOT_TRANSFER_READ** and, for withdrawals, **SPOT_WITHDRAW_WRITE** | the intake process, which hands accepted values to the MCP process |
 | `WHITEBIT_APIKEY`, `WHITEBIT_SECRET` | WhiteBIT API key with `/api/v4/main-account/address` and `/api/v4/main-account/history` enabled, **Balance transfer** and, for withdrawals, `/api/v4/main-account/withdraw-pay` | the intake process, which hands accepted values to the MCP process |
-| `WALLET_PRIVATE_KEY` | the hot wallet's EVM private key (64 hex characters, with or without `0x`) | only the signer process |
-| `WALLET_EVM_ADDRESS` | optional: the hot wallet's `0x` address. When the config holds the name (even with an empty or whitespace-only value, or one that is not a string), the signer checks it against the address derived from `WALLET_PRIVATE_KEY` (letter case ignored) and signs nothing while they differ (`WALLET_ADDRESS_MISMATCH`) | only the signer process |
+| `HOT_WALLET_PRIVATE_KEY` | the hot wallet's EVM private key (64 hex characters, with or without `0x`); fundkit reads it under this name only, and a config without it answers `MISSING_SECRETS` naming it | only the signer process |
+| `HOT_WALLET_EVM_ADDRESS` | optional: the hot wallet's `0x` address. When the config holds the name (even with an empty or whitespace-only value, or one that is not a string), the signer checks it against the address derived from `HOT_WALLET_PRIVATE_KEY` (letter case ignored) and signs nothing while they differ (`WALLET_ADDRESS_MISMATCH`) | only the signer process |
 
 The exchange keys need the reads of a top-up, the balance and account-mode reads, the transfer permission of
 [Key permissions](#key-permissions) (Phase B moves USDT between each exchange's own accounts) and, to withdraw to
@@ -43,7 +43,7 @@ are kept and the session is ready with them; the refused exchange keeps nothing 
 (`refused`). When the request's own exchange is refused, that refusal is the answer; the Doppler Service Token
 stays connected, and the next request for that exchange reads Doppler again, so a corrected value is taken
 then. The MCP process starts a separate **signer** process,
-hands it the token over stdin, and the signer alone requests `WALLET_PRIVATE_KEY` (with `WALLET_EVM_ADDRESS`). The MCP process never
+hands it the token over stdin, and the signer alone requests `HOT_WALLET_PRIVATE_KEY` (with `HOT_WALLET_EVM_ADDRESS`). The MCP process never
 holds the key; tools only show the wallet address. When the MCP client goes away (stdin reaches end-of-file),
 fundkit stops the signer, forgets the credentials and exits.
 
@@ -60,7 +60,7 @@ signer reads the hot-wallet key from Doppler, so manual entry without a Doppler 
 the Doppler Service Token, then the exchange key cards; on that path fundkit does not read the exchange keys
 from Doppler.
 
-Only the signer process ever fetches `WALLET_PRIVATE_KEY`; nobody is ever asked to paste it. fundkit does not
+Only the signer process ever fetches `HOT_WALLET_PRIVATE_KEY`; nobody is ever asked to paste it. fundkit does not
 look for wallet secrets in a value: the intake checks only the format of each card. A key or secret on a card
 is one word of 8 to 512 visible ASCII characters, a passphrase one of 4 to 512, and the Doppler Service Token
 card takes only a value of the Doppler Service Token shape (`dp.st.…`). A Binance Ed25519/RSA or Bybit RSA
@@ -152,14 +152,39 @@ address it does not accept, `WITHDRAW_ADDRESS_NOT_ALLOWED` with what to do. Noth
 | Exchange | Withdrawal permission | IP whitelist | Preparing the hot-wallet address |
 | --- | --- | --- | --- |
 | Binance | **Enable Withdrawals** | required: "You must apply the IP Access Restriction filter in order to enable withdrawals" ([Get API Key Permission](https://developers.binance.com/docs/wallet/account/api-key-permission)) | When the withdrawal whitelist is on, add the hot wallet to it; a new address may have to wait (-4035 "This address is not on the whitelist", -4036 "The new address needs to be withdrawn in {0} hours", [error codes](https://developers.binance.com/docs/wallet/error-code)). Accounts under the Travel Rule withdraw through another endpoint (`/sapi/v1/localentity/withdraw/apply`, [Withdraw](https://developers.binance.com/docs/wallet/capital/withdraw)), which fundkit does not use |
-| Bybit | Wallet **Withdraw**, master account only ([Withdraw](https://bybit-exchange.github.io/docs/v5/asset/withdraw)) | applies to the key's bound IPs (10010) | Save the hot wallet in the address book for the chain: the address "must be saved in the address book" ([Withdraw](https://bybit-exchange.github.io/docs/v5/asset/withdraw)); 131083 "Withdraw only allowed from address book", 131098 "Withdrawal currently is not availble from new address" ([error codes](https://bybit-exchange.github.io/docs/v5/error)). One withdrawal per 10 s per coin and chain |
+| Bybit | Wallet **Withdraw**, master account only ([Withdraw](https://bybit-exchange.github.io/docs/v5/asset/withdraw)) | applies to the key's bound IPs (10010) | Save the hot wallet in the address book for the chain: the address "must be saved in the address book" ([Withdraw](https://bybit-exchange.github.io/docs/v5/asset/withdraw)); 131083 "Withdraw only allowed from address book", 131098 "Withdrawal currently is not availble from new address" ([error codes](https://bybit-exchange.github.io/docs/v5/error)). Bybit documents that the withdrawal address is case sensitive and must equal the address-book entry: in the owner's live check (2026-12-12) four requests were refused with retCode 131002 while the entry was lowercase, and the fifth was accepted after the entry was saved in the mixed-case (EIP-55) form fundkit sends. One withdrawal per 10 s per coin and chain |
 | OKX | **Withdraw** ([API key permissions](https://www.okx.com/docs-v5/en/)) | recommended; a key with the withdraw permission and no IP binding expires after 14 days unused ([API key](https://www.okx.com/docs-v5/en/)) | Verify the hot wallet as a withdrawal address on the website or app: "The API can only make withdrawal to verified addresses/account" ([Withdrawal](https://www.okx.com/docs-v5/en/#funding-account-rest-api-withdrawal)). Verified addresses expire after 30 days, and "Withdrawal to expired verified addresses cannot be made via API" ([changelog 2024-07-04](https://www.okx.com/docs-v5/log_en/)). In some regions OKX answers 58239 "You can't withdraw to a private wallet via API" or 58254 (a digital signature or satoshi test first); whether an API withdrawal to a private wallet can be enabled there is not settled by OKX's documents |
-| Gate | **Withdrawal** read-write ([APIv4 Permissions](https://www.gate.com/docs/developers/apiv4/en/)) | applies when set | Under Security Center > Advanced Security Settings > Withdrawal Settings, "API withdrawal mode": with "Address Book Addresses Only", add the hot wallet to the address book and "first complete an on-chain withdrawal to that regular address through the Web or App"; with "Verification-Exempt Addresses Only", wait "a cooling-off period of up to 48 hours" after adding it ([Gate help, 2026-12-08](https://www.gate.com/help/guide/deposit-withdrawa/103193)). Otherwise Gate answers `ADDRESS_NOT_USED` "Address never being used in web console" |
-| Bitget | **Withdraw** (Classic), **UTA withdrawal** (unified account) ([Classic withdraw](https://www.bitget.com/docs/catalog/classic-spot-account/classic-spot-account), [UTA withdrawal](https://www.bitget.com/docs/catalog/account/deposit-withdrawal)) | required: "only through a whitelisted IP address" ([Classic REST API](https://www.bitget.com/docs/classic/rest-api)) | Add the hot wallet to the address book on the website: "the address needs to be added in the address book on web" ([Classic withdraw](https://www.bitget.com/docs/catalog/classic-spot-account/classic-spot-account)); 70217 "The whitelist is turned on, withdraw address is not in addressBook". Bitget documents no waiting period for a new address |
+| Gate | **Withdrawal** read-write ([APIv4 Permissions](https://www.gate.com/docs/developers/apiv4/en/)) | applies when set | Under Security Center > Advanced Security Settings > Withdrawal Settings, "API withdrawal mode": with "Address Book Addresses Only", add the hot wallet to the address book and "first complete an on-chain withdrawal to that regular address through the Web or App"; with "Verification-Exempt Addresses Only", wait "a cooling-off period of up to 48 hours" after adding it ([Gate help, 2026-12-08](https://www.gate.com/help/guide/deposit-withdrawa/103193)). Otherwise Gate answers `ADDRESS_NOT_USED` "Address never being used in web console". In the owner's live check (2026-12-12, spot, BSC; not verified live) Gate refused with `ADDRESS_NOT_USED`, then with `INVALID_PARAM_VALUE`, and nothing was debited; fundkit now answers that label with HTTP 400 as `WITHDRAW_REFUSED` with Gate's own text |
+| Bitget | **Withdraw** (Classic), **UTA withdrawal** (unified account) ([Classic withdraw](https://www.bitget.com/docs/catalog/classic-spot-account/classic-spot-account), [UTA withdrawal](https://www.bitget.com/docs/catalog/account/deposit-withdrawal)) | required: "only through a whitelisted IP address" ([Classic REST API](https://www.bitget.com/docs/classic/rest-api)) | Add the hot wallet to the address book on the website: "the address needs to be added in the address book on web" ([Classic withdraw](https://www.bitget.com/docs/catalog/classic-spot-account/classic-spot-account)); 70217 "The whitelist is turned on, withdraw address is not in addressBook". Bitget documents no waiting period for a new address. Observed in the owner's live check (2026-12-12), not documented by Bitget: three requests were refused with code 40938 while the address-book entry held the address in lowercase, and the request was accepted after the entry was saved in the mixed-case (EIP-55) form fundkit sends |
 | KuCoin | **Withdrawal** (`x-api-permission`, [API specification](https://github.com/Kucoin/kucoin-universal-sdk/tree/main/spec/rest/api); [UTA withdraw](https://www.kucoin.com/docs-new/v2/rest/ua/withdrawal)) | applies when set (400006) | When the withdrawal address whitelist is on, "the address and blockchain network must match a saved favorite address, and address matching is case-sensitive" ([UTA withdraw](https://www.kucoin.com/docs-new/v2/rest/ua/withdrawal)); 331020 "New withdrawal addresses cannot be used within 24 hours of being added" ([UTA error codes](https://www.kucoin.com/docs-new/v2/error-code/uta-api)) |
 | MEXC | **SPOT_WITHDRAW_WRITE** ([Spot V3](https://mexcdevelop.github.io/apidocs/spot_v3_en/)) | applies to linked IPs (700006) | When MEXC requires it, add the hot wallet to the commonly used address list for the network: 10212 "This withdrawal address is not on the commonly used address list or has been invalidated" ([Spot V3](https://mexcdevelop.github.io/apidocs/spot_v3_en/)) |
 | WhiteBIT | endpoint access to `/api/v4/main-account/withdraw-pay` and `/api/v4/main-account/history`; a missing one answers HTTP 403 ([llms-full.txt](https://docs.whitebit.com/llms-full.txt)) | applies when set ([Authentication](https://docs.whitebit.com/api-reference/authentication)) | WhiteBIT documents no address book for API withdrawals; it refuses a withdrawal to one of the account's own addresses (422 code 9, [withdraw with the fee on top](https://docs.whitebit.com/api-reference/account-wallet/create-withdraw-request-with-specific-amount)). Accounts in the EEA under the Travel Rule need data fundkit does not send ([Travel Rule](https://docs.whitebit.com/concepts/travel-rule)) |
 
+**Save the hot-wallet address exactly as fundkit reports it.** fundkit sends the hot wallet's address in its
+mixed-case (EIP-55) form, as `withdraw_prepare` and the card show it. Save it in each exchange's address book in that
+same form, not in lowercase: Bybit and Bitget refused withdrawals while their entry was lowercase (above).
+
 The withdrawal permissions are only needed on the exchanges you withdraw from; the top-ups and the transfers work
-without them. None of these settings was checked live by fundkit's tests: see [Withdrawals to the hot
-wallet](reference.md#withdrawals-to-the-hot-wallet) for what is live-verified.
+without them. fundkit's tests check none of these settings live.
+
+### Live check (owner, 2026-12-12)
+
+The owner's live check of withdrawals (build `283d137` unless another build is named); the details are in [Withdrawals
+to the hot wallet](reference.md#withdrawals-to-the-hot-wallet):
+
+- **OKX, KuCoin:** verified live to `arrived` (earlier builds of Phase C).
+- **WhiteBIT:** verified live to `arrived`; fee on top (10 requested, 10 arrived, fee 1 debited on top).
+- **MEXC:** verified live to `arrived` with `deducted` (0.5 requested, 0.51 debited, 0.5 arrived).
+- **Binance:** verified live to `arrived` with `deducted` (5 requested, 5.01 debited, 5 arrived).
+- **Bitget** (Classic account, spot, BEP20): verified live to `arrived` with the earlier fee mode: 5 debited, 4.99
+  arrived, so Bitget takes the fee out of the amount sent; its record carries the fee as `-0.01`. The fee mode
+  `deducted` that fundkit now uses for Bitget is not verified live yet; a unified (UTA) Bitget account was not tested.
+  Address book: observed, not documented by Bitget: code 40938 while the entry was lowercase (above).
+- **Bybit** (unified account, `FUND`, BSC): the request was accepted and the fee is on top (10 requested, 10.15
+  debited); address book: retCode 131002 while the entry was lowercase (above). Reading the status up to `arrived`
+  is fixed after the check and not verified live yet.
+- **Gate** (spot, BSC): not verified live: `ADDRESS_NOT_USED`, then `INVALID_PARAM_VALUE`; nothing was debited.
+  Gate's help article 103193 (page dated 2026-12-08) says API withdrawals need the Withdrawal Settings mode "Address
+  Book Addresses Only" (a regular address must first have had one manual on-chain withdrawal) or
+  "Verification-Exempt Addresses Only", and that a verification-exempt (trusted) address has a cooling-off of up to 48
+  hours after it is added.
