@@ -383,7 +383,30 @@ export function withdrawalAnswer(record, adapter = null) {
         message: `${label} refused the withdrawal (${outcome.exchangeCode ?? 'refused'}: ${outcome.exchangeText ?? 'refused'}).${cause} ${NOTHING_WITHDRAWN}`,
       };
     }
-    case 'pending':
+    case 'pending': {
+      if (typeof outcome.lastCheck === 'string') {
+        // Decision 8: the latest check read no status from the exchange (its history does not list the withdrawal
+        // yet, or the read failed). Say why; the earlier answer is not the exchange's current report.
+        const { exchangeText: earlier, ...rest } = base;
+        const why =
+          outcome.lastCheckResult === 'not_listed'
+            ? `${label}'s history does not list the withdrawal yet (${outcome.lastCheck})`
+            : outcome.lastCheckResult === 'read_failed'
+              ? `the ${label} read failed (${outcome.lastCheck})`
+              : `the last check read no status from ${label} (${outcome.lastCheck})`;
+        return {
+          status: 'pending',
+          ...rest,
+          ...(earlier ? { earlierExchangeText: earlier } : {}),
+          lastCheck: outcome.lastCheck,
+          ...(outcome.lastCheckResult ? { lastCheckResult: outcome.lastCheckResult } : {}),
+          ...(outcome.checkedAt ? { lastCheckAt: outcome.checkedAt } : {}),
+          message:
+            `${outcome.exchangeSuccess ? `${label} reported the withdrawal of ${what} as done earlier` : `${label} accepted the withdrawal of ${what}`}, ` +
+            `but the latest check${outcome.checkedAt ? ` (${outcome.checkedAt})` : ''} read no status from ${label}: ${why}. ` +
+            `Call withdraw_status with this withdrawalId later; ${NEVER_AGAIN}.`,
+        };
+      }
       return {
         status: 'pending',
         ...base,
@@ -391,6 +414,7 @@ export function withdrawalAnswer(record, adapter = null) {
           `${outcome.exchangeSuccess ? `${label} reports the withdrawal of ${what} as done; ${outcome.note ?? 'its arrival is not confirmed on chain yet.'}` : `${label} accepted the withdrawal of ${what} and reports it in progress (${outcome.exchangeText ?? 'pending'}).`} ` +
           `Call withdraw_status with this withdrawalId later; ${NEVER_AGAIN}.`,
       };
+    }
     case 'failed':
       return {
         status: 'failed',
@@ -492,8 +516,17 @@ async function resolveRecord({ journal, record, adapter, makeChain, scrub, now }
     (outcome.readFailed || outcome.notListed)
   ) {
     // A documented pending state stays pending while the exchange cannot be read or does not list the withdrawal
-    // (yet); an undocumented status, or a hash that does not pay the hot wallet, is unknown.
-    updated = { ...record, outcome: { ...record.outcome, checkedAt, lastCheck: outcome.exchangeText } };
+    // (yet); an undocumented status, or a hash that does not pay the hot wallet, is unknown. The reason of this
+    // check (redacted by `safely`) is kept for the answer (decision 8); a later status read replaces the outcome.
+    updated = {
+      ...record,
+      outcome: {
+        ...record.outcome,
+        checkedAt,
+        lastCheck: outcome.exchangeText,
+        lastCheckResult: outcome.readFailed ? 'read_failed' : 'not_listed',
+      },
+    };
   } else {
     updated = {
       ...record,

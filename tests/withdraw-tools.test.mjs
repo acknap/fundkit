@@ -9,6 +9,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { TOOL_NAMES } from '../src/server.mjs';
+import { withdrawalAnswer } from '../src/withdrawals/run.mjs';
+import { inspectWithdrawal } from '../src/withdrawals/record.mjs';
 import {
   body,
   connect,
@@ -59,7 +61,12 @@ async function okxClient(state) {
       return ok([{ wdId: String(state.history.length), clientId: request.body.clientId }]);
     },
     'GET /api/v5/asset/withdrawal-history': (request) =>
-      ok(state.history.filter((row) => row.clientId === request.query.clientId)),
+      state.historyFails
+        ? {
+            status: 503,
+            text: JSON.stringify({ code: '50001', msg: 'Service temporarily unavailable', data: [] }),
+          }
+        : ok(state.history.filter((row) => row.clientId === request.query.clientId)),
   });
   client.enableRateLimit = false;
   return { client, requests };
@@ -309,4 +316,93 @@ test('credentials missing, a client without cards, unknown ids and exchanges', a
   const refused = await noCards.call('withdraw_confirm', { withdrawalId: planned.withdrawalId });
   assert.equal(refused.error, 'ELICITATION_UNSUPPORTED', JSON.stringify(refused));
   assert.equal(noCards.sends().length, 0);
+});
+
+// Spec version 2, decision 8 (the owner's live check on 9c5b37f, 2026-12-12: every withdraw_status answer repeated
+// the WhiteBIT acceptance text while the record's lastCheck said the history listed no such withdrawal): a pending
+// answer that rests on no status read from the exchange says why, with the reason of the latest check.
+test('a pending answer without an exchange status names why: not listed, a failed read; a status read shows no earlier reason', async (t) => {
+  const state = fresh();
+  const { call, sends } = await session(t, { state, elicit: approve });
+  const planned = await call('withdraw_prepare', { exchange: 'okx', amount: '5' });
+  const id = planned.withdrawalId;
+  const sent = await call('withdraw_confirm', { withdrawalId: id });
+  assert.equal(sent.status, 'pending', JSON.stringify(sent));
+  assert.equal(sent.lastCheck, undefined);
+  const accepted = sent.exchangeText;
+  assert.match(accepted, /accepted/);
+
+  // The history lists no row yet.
+  const rows = state.history.splice(0);
+  const notListed = await call('withdraw_status', { withdrawalId: id });
+  assert.equal(notListed.status, 'pending', JSON.stringify(notListed));
+  assert.equal(notListed.lastCheckResult, 'not_listed');
+  assert.match(notListed.lastCheck, /lists no withdrawal with clientId/);
+  assert.ok(notListed.message.includes(notListed.lastCheck), notListed.message);
+  assert.match(notListed.message, /history does not list the withdrawal yet/);
+  assert.doesNotMatch(notListed.message, /reports it in progress/);
+  assert.notEqual(notListed.exchangeText, accepted);
+
+  // The read fails: the failure's reason, not the earlier one.
+  state.historyFails = true;
+  const failed = await call('withdraw_status', { withdrawalId: id });
+  assert.equal(failed.status, 'pending', JSON.stringify(failed));
+  assert.equal(failed.lastCheckResult, 'read_failed');
+  assert.match(failed.lastCheck, /OKX call failed/);
+  assert.match(failed.message, /read failed/);
+  assert.match(failed.message, /Service temporarily unavailable/);
+  assert.doesNotMatch(failed.message, /lists no withdrawal/);
+  assert.doesNotMatch(failed.message, /reports it in progress/);
+
+  // A status read from the exchange: the answer as before, with no earlier reason.
+  state.historyFails = false;
+  state.history.push(...rows);
+  const progress = await call('withdraw_status', { withdrawalId: id });
+  assert.equal(progress.status, 'pending', JSON.stringify(progress));
+  assert.equal(progress.exchangeStatus, '0');
+  assert.equal(progress.lastCheck, undefined);
+  assert.equal(progress.lastCheckResult, undefined);
+  assert.match(progress.message, /reports it in progress \(0: /);
+  assert.doesNotMatch(progress.message, /OKX call failed|lists no withdrawal/);
+
+  // The exchange's success awaiting the chain (no hash): the note, as before.
+  state.history[0].state = '2';
+  const done = await call('withdraw_status', { withdrawalId: id });
+  assert.equal(done.status, 'pending', JSON.stringify(done));
+  assert.equal(done.lastCheck, undefined);
+  assert.match(done.message, /reports the withdrawal of .* as done; .*no on-chain transaction hash/);
+  // Then a failed read: the answer says that this check read no status.
+  state.historyFails = true;
+  const after = await call('withdraw_status', { withdrawalId: id });
+  assert.equal(after.status, 'pending', JSON.stringify(after));
+  assert.equal(after.lastCheckResult, 'read_failed');
+  assert.match(after.message, /read failed/);
+  assert.equal(sends().length, 1);
+});
+
+test('a pending record written by 9c5b37f with outcome.lastCheck only is intact and answered with that reason', async () => {
+  const old = JSON.parse(
+    fs.readFileSync(new URL('./withdrawals-9c5b37f.json', import.meta.url), 'utf8'),
+  ).binance;
+  const record = {
+    ...old,
+    state: 'pending',
+    journaledAt: '2026-12-12T10:05:00.000Z',
+    clientId: old.withdrawalId.slice(3),
+    outcome: {
+      state: 'pending',
+      exchangeId: 'b1',
+      exchangeText: 'Binance accepted the withdrawal (id b1)',
+      checkedAt: '2026-12-12T10:20:00.000Z',
+      lastCheck: `the Binance withdrawal history lists no withdrawal with withdrawOrderId ${old.withdrawalId.slice(3)} yet`,
+    },
+  };
+  const info = inspectWithdrawal({ id: record.withdrawalId, file: 'x.json', record });
+  assert.equal(info.trusted, true, JSON.stringify(info.damage));
+  const answer = withdrawalAnswer(record);
+  assert.equal(answer.status, 'pending');
+  assert.equal(answer.lastCheck, record.outcome.lastCheck);
+  assert.equal(answer.lastCheckAt, '2026-12-12T10:20:00.000Z');
+  assert.ok(answer.message.includes(record.outcome.lastCheck), answer.message);
+  assert.doesNotMatch(answer.message, /reports it in progress/);
 });

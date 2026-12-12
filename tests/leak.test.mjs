@@ -765,6 +765,18 @@ test('Phase C: the withdrawal tools never leak a secret, also when an exchange e
       ctAddr: '',
     },
   ]);
+  // Pending, then a history read whose error echoes the credentials: the pending answer names the failed read with
+  // its redacted reason (spec version 2, decision 8).
+  const pendingPlan = await call('withdraw_prepare', { exchange: 'okx', amount: '2' });
+  const pendingSent = await call('withdraw_confirm', { withdrawalId: pendingPlan.withdrawalId });
+  assert.equal(pendingSent.status, 'pending', JSON.stringify(pendingSent));
+  routes['GET /api/v5/asset/withdrawal-history'] = echo(401, 50113);
+  const unread = await call('withdraw_status', { withdrawalId: pendingPlan.withdrawalId });
+  assert.equal(unread.status, 'pending', JSON.stringify(unread));
+  assert.equal(unread.lastCheckResult, 'read_failed');
+  assert.match(unread.lastCheck, /\[redacted\]/);
+  assert.match(unread.message, /\[redacted\]/);
+  routes['GET /api/v5/asset/withdrawal-history'] = () => ok(history);
   // Refusal whose message echoes the credentials.
   routes['POST /api/v5/asset/withdrawal'] = echo(200, 58207);
   const refusedPlan = await call('withdraw_prepare', { exchange: 'okx', amount: '2' });
