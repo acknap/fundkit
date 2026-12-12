@@ -30,7 +30,10 @@ function routes(state) {
             withdrawMax: '100000',
             withdrawIntegerMultiple: null,
             contract: NETWORKS[key].usdt,
-          })),
+          }))
+          .map((entry, index) =>
+            multiple(entry, state[['bsc', 'arbitrum'].filter((key) => state[key] !== null)[index]]),
+          ),
       },
     ],
     'POST /api/v3/capital/withdraw': (request) => {
@@ -41,6 +44,15 @@ function routes(state) {
     },
     'GET /api/v3/capital/withdraw/history': () => state.history,
   };
+}
+
+/** The network row with `withdrawIntegerMultiple` as the state names it (`multiple`; ABSENT leaves it out). */
+const ABSENT = Symbol('absent');
+function multiple(entry, network) {
+  if (!Object.hasOwn(network, 'multiple')) return entry;
+  const shaped = { ...entry, withdrawIntegerMultiple: network.multiple };
+  if (network.multiple === ABSENT) delete shaped.withdrawIntegerMultiple;
+  return shaped;
 }
 
 function row(params, id) {
@@ -121,4 +133,72 @@ test('MEXC: the withdraw parameters go in the query string, not in a JSON body',
   assert.equal(request.query.address, HOT_WALLET);
   assert.equal(request.query.amount, '12.5');
   assert.equal(request.body, null);
+});
+
+// Repair round 1 (owner live check on aa87c83, 2026-12-12): MEXC's withdrawIntegerMultiple is a count of decimal
+// places, observed live as the JSON strings "18" on BSC and "6" on Arbitrum One (the token's decimals there), not an
+// amount step. The amount keeps at most that many decimal places and at most the token's decimals.
+const OBSERVED = { bsc: { multiple: '18' }, arbitrum: { multiple: '6' } };
+
+test('MEXC: withdrawIntegerMultiple as observed live (18 on BSC, 6 on Arbitrum) plans amount 1 on either network', async () => {
+  const rig = await withdrawRig('mexc', routes(freshState(OBSERVED)));
+  const bsc = await rig.prepare({ amount: '1' });
+  assert.equal(bsc.status, 'planned', JSON.stringify(bsc));
+  assert.deepEqual([bsc.plan.network.key, bsc.plan.precision], ['bsc', 18]);
+  const arbitrum = await rig.prepare({ amount: '1', network: 'arbitrum' });
+  assert.equal(arbitrum.status, 'planned', JSON.stringify(arbitrum));
+  assert.deepEqual([arbitrum.plan.network.key, arbitrum.plan.precision], ['arbitrum', 6]);
+  const six = await rig.prepare({ amount: '1.000001', network: 'arbitrum' });
+  assert.equal(six.status, 'planned', JSON.stringify(six));
+  const { sent } = await prepareAndSend(rig, { amount: '1', network: 'arbitrum' });
+  assert.equal(sent.status, 'pending', JSON.stringify(sent));
+  const [request] = rig.sent('POST', '/api/v3/capital/withdraw');
+  assert.deepEqual([request.amount, request.netWork], ['1', NETWORKS.arbitrum.ids.mexc]);
+});
+
+test('MEXC: more decimal places than withdrawIntegerMultiple allows is AMOUNT_TOO_PRECISE, naming decimal places', async () => {
+  const rig = await withdrawRig('mexc', routes(freshState(OBSERVED)));
+  const held = await rig.prepare({ amount: '1.0000001', network: 'arbitrum' });
+  assert.equal(held.error, 'AMOUNT_TOO_PRECISE', JSON.stringify(held));
+  assert.match(held.message, /more than the 6 decimals MEXC accepts/);
+  assert.doesNotMatch(held.message, /multiple/);
+  assert.match(held.message, /Nothing was withdrawn/);
+  // A count below the token's decimals limits the amount to that many places.
+  const two = await withdrawRig('mexc', routes(freshState({ arbitrum: { multiple: '2' } })));
+  const tooFine = await two.prepare({ amount: '1.001', network: 'arbitrum' });
+  assert.equal(tooFine.error, 'AMOUNT_TOO_PRECISE', JSON.stringify(tooFine));
+  assert.match(tooFine.message, /more than the 2 decimals MEXC accepts/);
+  const fine = await two.prepare({ amount: '1.01', network: 'arbitrum' });
+  assert.equal(fine.status, 'planned', JSON.stringify(fine));
+  assert.equal(fine.plan.precision, 2);
+  assert.equal(
+    rig.sent('POST', '/api/v3/capital/withdraw').length + two.sent('POST', '/api/v3/capital/withdraw').length,
+    0,
+  );
+});
+
+test('MEXC: withdrawIntegerMultiple absent or null: only the token decimals apply', async () => {
+  for (const value of [ABSENT, null]) {
+    const rig = await withdrawRig('mexc', routes(freshState({ arbitrum: { multiple: value } })));
+    const planned = await rig.prepare({ amount: '1.000001', network: 'arbitrum' });
+    assert.equal(planned.status, 'planned', JSON.stringify(planned));
+    assert.equal(planned.plan.precision, 6);
+    const held = await rig.prepare({ amount: '1.0000001', network: 'arbitrum' });
+    assert.equal(held.error, 'AMOUNT_TOO_PRECISE', JSON.stringify(held));
+  }
+});
+
+test('MEXC: a malformed withdrawIntegerMultiple is WITHDRAW_CONFIG_UNREADABLE; nothing is sent', async () => {
+  for (const value of [6, '6.5', '-1', '', '1e1', ' 6', true]) {
+    const rig = await withdrawRig('mexc', routes(freshState({ arbitrum: { multiple: value } })));
+    const held = await rig.prepare({ amount: '1', network: 'arbitrum' });
+    assert.equal(
+      held.error,
+      'WITHDRAW_CONFIG_UNREADABLE',
+      `${JSON.stringify(value)}: ${JSON.stringify(held)}`,
+    );
+    assert.match(held.message, /withdrawIntegerMultiple/);
+    assert.match(held.message, /Nothing was withdrawn/);
+    assert.equal(rig.sent('POST', '/api/v3/capital/withdraw').length, 0);
+  }
 });

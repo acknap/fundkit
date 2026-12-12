@@ -7,8 +7,13 @@
 // - "Withdraw(new)" POST /api/v3/capital/withdraw (Permission: SPOT_WITHDRAW_WRITE) {coin, withdrawOrderId, netWork
 //   ("Can get netWork via ... /api/v3/capital/config/getall"), address, amount}; answer {id}.
 // - "Query the currency information" GET /api/v3/capital/config/getall: networkList[] {netWork, withdrawEnable,
-//   withdrawFee, withdrawMin, withdrawIntegerMultiple (null in the example), contract}. MEXC documents no withdrawal
-//   precision, so only the token's decimals apply.
+//   withdrawFee, withdrawMin, withdrawIntegerMultiple, contract}. https://www.mexc.com/api-docs/spot-v3/wallet-endpoints/
+//   query-the-currency-information calls withdrawIntegerMultiple "Withdraw amount increment" and shows it as the JSON
+//   string "18" (with withdrawMin "1"); the older page above shows null. Observed live 2026-12-12: "18" on BSC, "6" on
+//   Arbitrum One (USDT's decimals there; amount 6 on Arbitrum was withdrawn and arrived). fundkit reads it as a count
+//   of decimal places, not a step (the lead's decision, repair round 1 of PR #7): the amount keeps at most that many
+//   decimal places and at most the token's decimals; absent or null, only the token's decimals apply; anything but a
+//   JSON string of decimal digits is WITHDRAW_CONFIG_UNREADABLE.
 // - "Withdraw History (supporting network)" GET /api/v3/capital/withdraw/history {coin, startTime, endTime ("can
 //   query 90 days data at most"; "the default timestamp of 'startTime' and 'endTime' does not exceed 7 days"),
 //   limit}; rows {id, withdrawOrderId, address, amount, status ("1:APPLY,2:AUDITING,3:WAIT,4:PROCESSING,
@@ -37,9 +42,9 @@ import {
   errorCode,
   failedSend,
   fixedFee,
+  precisionDigits,
   sameAddress,
   statusOutcome,
-  stepDecimals,
   txHashOf,
 } from './common.mjs';
 
@@ -118,10 +123,12 @@ export function createMexcWithdrawals(client, transfers) {
       ) {
         throw configUnreadable(LABEL, network, 'withdrawEnable', JSON.stringify(row.withdrawEnable ?? null));
       }
-      const step =
+      // withdrawIntegerMultiple is a count of decimal places, not an amount step (header comment); absent or null:
+      // only the token's decimals apply. The plan's precision is the number of decimal places that applies.
+      const places =
         row.withdrawIntegerMultiple === null || row.withdrawIntegerMultiple === undefined
-          ? null
-          : configDecimal(LABEL, network, row, 'withdrawIntegerMultiple', 'withdrawIntegerMultiple', {
+          ? network.decimals
+          : precisionDigits(LABEL, network, row, 'withdrawIntegerMultiple', 'withdrawIntegerMultiple', {
               tracked,
             });
       return {
@@ -132,8 +139,7 @@ export function createMexcWithdrawals(client, transfers) {
         feeField: 'networkList withdrawFee',
         minimum: configDecimal(LABEL, network, row, 'withdrawMin', 'withdrawMin', { tracked }),
         minimumField: 'networkList withdrawMin',
-        precision: step === null ? null : stepDecimals(step),
-        ...(step === null ? {} : { step, stepField: 'withdrawIntegerMultiple' }),
+        precision: Math.min(places, network.decimals),
         readAt: new Date().toISOString(),
       };
     },
