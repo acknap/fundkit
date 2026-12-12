@@ -84,7 +84,9 @@ export function withdrawContract(spec) {
       const numberFee = await make({ bsc: { fee: 1 }, arbitrum: { fee: 1 } });
       assert.equal((await numberFee.rig.prepare()).error, 'WITHDRAW_FEE_UNREADABLE');
       const { rig } = await make({ free: '10.5' });
-      assert.equal((await rig.prepare({ amount: '0.5' })).error, 'WITHDRAW_BELOW_MINIMUM');
+      // A deducted fee is sent with the amount, so the minimum is decided on amount + fee (decision 6).
+      const below = spec.feeMode === 'deducted' ? '0.1' : '0.5';
+      assert.equal((await rig.prepare({ amount: below })).error, 'WITHDRAW_BELOW_MINIMUM');
       assert.equal((await rig.prepare({ amount: '10' })).error, 'WITHDRAW_EXCEEDS_AVAILABLE');
       assert.equal(
         (await rig.prepare({ amount: '1.0000001', network: 'arbitrum' })).error,

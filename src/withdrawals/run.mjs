@@ -95,29 +95,49 @@ async function chooseNetwork(adapter, context, exchange, requested) {
   );
 }
 
-/** Decision 3: at most the exchange's documented precision and at most the token's decimals. */
-function checkPrecision(label, amount, network, config) {
+/**
+ * Decision 3: the amount keeps at most the token's decimals; the figure sent to the exchange (the amount, or
+ * amount + fee in fee mode 'deducted') keeps at most the exchange's documented precision (and step).
+ */
+function checkPrecision(label, amount, network, config, feeMode) {
+  const deducted = feeMode === 'deducted';
+  const sent = deducted ? addDecimal(amount, config.fee) : amount;
+  const what = deducted
+    ? `the amount ${amount} plus ${label}'s fee of ${config.fee} USDT is ${sent} USDT, the figure fundkit sends to ${label}; it`
+    : `the amount ${amount}`;
   const limit = Math.min(config.precision ?? network.decimals, network.decimals);
-  if (decimalPlaces(amount) > limit) {
+  if (decimalPlaces(sent) > limit) {
     throw hold(
       'AMOUNT_TOO_PRECISE',
-      `the amount ${amount} has more than the ${limit} decimals ${label} accepts for a USDT withdrawal on ` +
+      `${what} has more than the ${limit} decimals ${label} accepts for a USDT withdrawal on ` +
         `${network.label}. ${NOTHING_WITHDRAWN}`,
     );
   }
-  if (config.step && !multipleOf(amount, config.step)) {
+  if (config.step && !multipleOf(sent, config.step)) {
     throw hold(
       'AMOUNT_TOO_PRECISE',
-      `the amount ${amount} is not a multiple of ${config.step} USDT (${label} ${config.stepField}). ${NOTHING_WITHDRAWN}`,
+      `${what} is not a multiple of ${config.step} USDT (${label} ${config.stepField}). ${NOTHING_WITHDRAWN}`,
+    );
+  }
+  if (deducted && decimalPlaces(amount) > network.decimals) {
+    throw hold(
+      'AMOUNT_TOO_PRECISE',
+      `the amount ${amount} has more than the ${network.decimals} decimals of USDT on ${network.label}. ${NOTHING_WITHDRAWN}`,
     );
   }
 }
 
-function checkMinimum(label, amount, network, config) {
-  if (compareDecimal(amount, config.minimum) < 0) {
+/** Decisions 3 and 6: the figure sent to the exchange (amount + fee in fee mode 'deducted') at least the minimum. */
+function checkMinimum(label, amount, network, config, feeMode) {
+  const deducted = feeMode === 'deducted';
+  const sent = deducted ? addDecimal(amount, config.fee) : amount;
+  if (compareDecimal(sent, config.minimum) < 0) {
+    const what = deducted
+      ? `${amount} USDT plus ${label}'s fee of ${config.fee} USDT (${sent} USDT, the figure fundkit sends to ${label}) is`
+      : `${amount} USDT is`;
     throw hold(
       'WITHDRAW_BELOW_MINIMUM',
-      `${amount} USDT is below ${label}'s minimum withdrawal of ${config.minimum} USDT on ${network.label} ` +
+      `${what} below ${label}'s minimum withdrawal of ${config.minimum} USDT on ${network.label} ` +
         `(${config.minimumField}). ${NOTHING_WITHDRAWN}`,
     );
   }
@@ -154,8 +174,8 @@ export async function prepareWithdrawal({
     checkAmount(amount);
     const context = await adapter.detect();
     const { network, config } = await chooseNetwork(adapter, context, exchange, requested);
-    checkPrecision(label, amount, network, config);
-    checkMinimum(label, amount, network, config);
+    checkPrecision(label, amount, network, config, adapter.feeMode);
+    checkMinimum(label, amount, network, config, adapter.feeMode);
     const source = adapter.source(context);
     const figure = await adapter.available(context);
     const available = { amount: figure.amount, field: figure.field, readAt: new Date(now()).toISOString() };
@@ -673,10 +693,14 @@ export async function confirmWithdrawal({
             `${label} now names the chain ${JSON.stringify(config.chain)}, not ${JSON.stringify(plan.network.exchangeChain)} as planned. ${NOTHING_WITHDRAWN}`,
           );
         }
-        if (compareDecimal(config.fee, plan.fee) > 0) {
+        // A higher fee holds; in fee mode 'deducted' the fee is part of the figure sent, so any change holds.
+        const feeChange = compareDecimal(config.fee, plan.fee);
+        if (feeChange > 0 || (feeChange < 0 && plan.feeMode === 'deducted')) {
           throw hold(
             'WITHDRAW_FEE_CHANGED',
-            `${label}'s withdrawal fee on ${plan.network.label} is now ${config.fee} USDT, above the ${plan.fee} USDT of the plan. ${NOTHING_WITHDRAWN}`,
+            `${label}'s withdrawal fee on ${plan.network.label} is now ${config.fee} USDT, ` +
+              `${feeChange > 0 ? 'above' : 'below'} the ${plan.fee} USDT of the plan` +
+              `${plan.feeMode === 'deducted' ? ` (fundkit sends the amount plus the plan's fee, ${plan.debit} USDT)` : ''}. ${NOTHING_WITHDRAWN}`,
           );
         }
         figure = await adapter.available(context);

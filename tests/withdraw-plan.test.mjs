@@ -99,18 +99,18 @@ test('the card of a fee-on-top exchange: the three summary lines, then the detai
   assert.equal(lines[4], 'Details:');
 });
 
-test('the card of an unverified-fee exchange names both possible arrivals', () => {
+test('the card of an unverified-fee exchange (Gate) names both possible arrivals', () => {
   const p = plan({
-    exchange: 'binance',
-    exchangeLabel: 'Binance',
-    source: { account: 'MAIN', label: 'Spot' },
+    exchange: 'gate',
+    exchangeLabel: 'Gate',
+    source: { account: 'spot', label: 'Spot' },
     network: NETWORKS.bsc,
     config: {
       chain: 'BSC',
       fee: '0.8',
-      feeField: 'withdrawFee',
+      feeField: 'withdraw_fix_on_chains',
       minimum: '10',
-      minimumField: 'withdrawMin',
+      minimumField: 'withdraw_amount_mini',
       precision: 8,
       readAt: '2026-12-12T09:59:59.000Z',
     },
@@ -121,11 +121,45 @@ test('the card of an unverified-fee exchange names both possible arrivals', () =
   assert.equal(p.debit, '10.800001');
   const lines = withdrawalCardText(p).split('\n');
   assert.deepEqual(lines.slice(0, 3), [
-    'Withdraw 10.000001 USDT from your Binance Spot account to your hot wallet',
+    'Withdraw 10.000001 USDT from your Gate Spot account to your hot wallet',
     'Network: BNB Smart Chain (BEP20) · to 0xf39Fd6…2266 (your hot wallet)',
-    'Binance fee: 0.8 USDT; its documentation does not say whether it is added or taken from the amount, so ' +
+    'Gate fee: 0.8 USDT; its documentation does not say whether it is added or taken from the amount, so ' +
       '10.000001 or 9.200001 USDT arrives',
   ]);
+});
+
+test('the card of a deducted-fee exchange (Binance, MEXC) shows the fee on top: amount + fee is sent', () => {
+  for (const [exchange, exchangeLabel] of [
+    ['binance', 'Binance'],
+    ['mexc', 'MEXC'],
+  ]) {
+    const p = plan({
+      exchange,
+      exchangeLabel,
+      source: { account: exchange === 'binance' ? 'MAIN' : 'SPOT', label: 'Spot' },
+      network: NETWORKS.bsc,
+      config: {
+        chain: 'BSC',
+        fee: '0.8',
+        feeField: 'networkList withdrawFee',
+        minimum: '10',
+        minimumField: 'networkList withdrawMin',
+        precision: 8,
+        readAt: '2026-12-12T09:59:59.000Z',
+      },
+      feeMode: 'deducted',
+      feeModeText: `${exchangeLabel} takes the fee from the amount sent`,
+      amount: '10.000001',
+    });
+    assert.deepEqual([p.feeMode, p.debit], ['deducted', '10.800001']);
+    const lines = withdrawalCardText(p).split('\n');
+    assert.deepEqual(lines.slice(0, 3), [
+      `Withdraw 10.000001 USDT from your ${exchangeLabel} Spot account to your hot wallet`,
+      'Network: BNB Smart Chain (BEP20) · to 0xf39Fd6…2266 (your hot wallet)',
+      `${exchangeLabel} fee: 0.8 USDT on top (debits 10.800001 USDT)`,
+    ]);
+    assert.equal(lines.at(-1), 'One withdrawal only. Declining or closing this card sends nothing.');
+  }
 });
 
 test('decimal arithmetic is exact on strings', () => {

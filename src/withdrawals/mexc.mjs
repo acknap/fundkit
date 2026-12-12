@@ -1,6 +1,10 @@
 // MEXC withdrawals of USDT from the spot account (`SPOT`) to the hot wallet with a withdrawOrderId (spec Phase C,
-// decision 5). MEXC documents no fee mode: fundkit sends the amount unchanged and the plan and the card say the fee
-// mode is unverified. The account has one mode (Phase B).
+// decisions 3 and 5). MEXC documents no fee mode; the owner's live check on 2026-12-12 (6 USDT requested, 6 debited,
+// 5.95 arrived on Arbitrum One; 1 requested, 1 debited, 0.99 arrived on BNB Smart Chain) showed that it takes the fee
+// from the amount sent. So the fee mode is `deducted`: fundkit sends amount + fee (the plan's debit) so that the amount
+// arrives; the minimum and the decimal places are decided on that figure, and any fee change after the card holds
+// (WITHDRAW_FEE_CHANGED). A record journaled with the fee mode `unverified` sends its amount unchanged. The account
+// has one mode (Phase B).
 //
 // Source (read 2026-12-11/12): https://mexcdevelop.github.io/apidocs/spot_v3_en/ (MEXC Spot V3, "Wallet Endpoints";
 // the same documentation is published at https://www.mexc.com/api-docs/spot-v3/):
@@ -47,6 +51,7 @@ import {
   statusOutcome,
   txHashOf,
 } from './common.mjs';
+import { amountSent } from './plan.mjs';
 
 const LABEL = 'MEXC';
 const CODES = Object.freeze({
@@ -93,9 +98,9 @@ export function createMexcWithdrawals(client, transfers) {
   return {
     exchange: 'mexc',
     label: LABEL,
-    feeMode: 'unverified',
+    feeMode: 'deducted',
     feeModeText:
-      'MEXC does not document whether the fee is added to the amount or taken from it; fundkit sends the amount unchanged',
+      'MEXC takes the fee from the amount sent (observed live on 2026-12-12); fundkit sends the amount plus the fee, so that the amount arrives',
     whereToCheck: 'the MEXC withdrawal history (Wallets > Withdrawal history)',
     detect: () => transfers.detect(),
     source: () => ({ account: 'SPOT', label: 'Spot' }),
@@ -151,7 +156,7 @@ export function createMexcWithdrawals(client, transfers) {
         answer = await client.spotPrivatePostCapitalWithdraw({
           coin: COIN,
           address: plan.hotWallet,
-          amount: plan.amount,
+          amount: amountSent(plan),
           netWork: plan.network.exchangeChain,
           withdrawOrderId: record.clientId,
         });

@@ -1,6 +1,9 @@
 // Binance withdrawals of USDT from the Spot wallet (`MAIN`, `walletType=0`) to the hot wallet, in every account
-// mode (spec Phase C, decision 5). Binance documents no fee mode for this endpoint: fundkit sends the amount
-// unchanged and the plan and the card say the fee mode is unverified.
+// mode (spec Phase C, decisions 3 and 5). Binance documents no fee mode for this endpoint; the owner's live check on
+// 2026-12-12 (classic, MAIN, BNB Smart Chain: 5 USDT requested, 5 debited, 4.99 arrived, fee 0.01) showed that it
+// takes the fee from the amount sent. So the fee mode is `deducted`: fundkit sends amount + fee (the plan's debit) so
+// that the amount arrives; the minimum and the precision are decided on that figure, and any fee change after the
+// card holds (WITHDRAW_FEE_CHANGED). A record journaled with the fee mode `unverified` sends its amount unchanged.
 //
 // Sources (read 2026-12-11/12):
 // - https://developers.binance.com/docs/wallet/capital/withdraw: POST /sapi/v1/capital/withdraw/apply {coin,
@@ -47,6 +50,7 @@ import {
   stepDecimals,
   txHashOf,
 } from './common.mjs';
+import { amountSent } from './plan.mjs';
 
 const LABEL = 'Binance';
 const PERMISSION = 'Enable Withdrawals';
@@ -148,9 +152,9 @@ export function createBinanceWithdrawals(client, transfers) {
   return {
     exchange: 'binance',
     label: LABEL,
-    feeMode: 'unverified',
+    feeMode: 'deducted',
     feeModeText:
-      'Binance does not document whether the fee is added to the amount or taken from it; fundkit sends the amount unchanged',
+      'Binance takes the fee from the amount sent (observed live on 2026-12-12); fundkit sends the amount plus the fee, so that the amount arrives',
     whereToCheck: 'the Binance withdrawal history (Wallet > Transaction History > Withdraw)',
     detect: () => transfers.detect(),
     source: () => ({ account: 'MAIN', label: 'Spot' }),
@@ -192,7 +196,7 @@ export function createBinanceWithdrawals(client, transfers) {
         answer = await client.sapiPostCapitalWithdrawApply({
           coin: COIN,
           address: plan.hotWallet,
-          amount: plan.amount,
+          amount: amountSent(plan),
           network: plan.network.exchangeChain,
           withdrawOrderId: record.clientId,
           walletType: 0,

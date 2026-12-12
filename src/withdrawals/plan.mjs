@@ -15,9 +15,20 @@ export function addDecimal(a, b) {
 }
 
 /**
+ * The figure sent to the exchange as the withdrawal amount (decision 3): `amount + fee` (the plan's `debit`) when
+ * the exchange takes the fee from the amount sent (fee mode 'deducted': Binance, MEXC), else `amount`. A record
+ * journaled before the 'deducted' mode existed (Binance and MEXC plans with 'unverified') sends `amount` unchanged.
+ */
+export function amountSent(plan) {
+  return plan.feeMode === 'deducted' ? plan.debit : plan.amount;
+}
+
+/**
  * The plan. `config` is the exchange's network configuration read for it ({chain, fee, feeField, minimum,
  * minimumField, precision, readAt}); `available` the source account's USDT ({amount, field, readAt}); `feeMode`
- * 'on_top' (the exchange documents or lets fundkit choose that the fee comes on top) or 'unverified'.
+ * 'on_top' (the exchange documents or lets fundkit choose that the fee comes on top: fundkit sends `amount`),
+ * 'deducted' (the exchange takes the fee from the amount sent, observed live: fundkit sends `amount + fee`) or
+ * 'unverified' (neither documented nor observed: fundkit sends `amount`).
  */
 export function buildWithdrawalPlan({
   withdrawalId = newWithdrawalId(),
@@ -57,7 +68,8 @@ export function buildWithdrawalPlan({
     feeField: config.feeField,
     feeMode,
     feeModeText,
-    // What the exchange debits when the fee comes on top; the available USDT must cover it in either fee mode.
+    // What the exchange debits when the fee comes on top, and the figure sent in fee mode 'deducted'; the available
+    // USDT must cover it in every fee mode.
     debit: addDecimal(amount, config.fee),
     available,
     minimum: { value: config.minimum, field: config.minimumField },
@@ -73,7 +85,7 @@ function summaryLines(plan) {
   const { hotWallet: address } = plan;
   const label = plan.exchangeLabel;
   const feeLine =
-    plan.feeMode === 'on_top'
+    plan.feeMode === 'on_top' || plan.feeMode === 'deducted'
       ? `${label} fee: ${plan.fee} USDT on top (debits ${plan.debit} USDT)`
       : `${label} fee: ${plan.fee} USDT; its documentation does not say whether it is added or taken from the ` +
         `amount, so ${plan.amount} or ${subtractDecimal(plan.amount, plan.fee)} USDT arrives`;

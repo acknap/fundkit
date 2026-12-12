@@ -72,7 +72,9 @@ function planDamage(plan, id, exchange) {
       fail('token', `is not USDT ${network.usdt} with ${network.decimals} decimals`);
     }
   }
-  if (!['on_top', 'unverified'].includes(plan.feeMode)) fail('feeMode', 'is not on_top or unverified');
+  if (!['on_top', 'deducted', 'unverified'].includes(plan.feeMode)) {
+    fail('feeMode', 'is not on_top, deducted or unverified');
+  }
   if (!readableTime(plan.expiresAt)) fail('expiresAt', 'is not a readable time');
   return damage;
 }

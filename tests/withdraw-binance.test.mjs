@@ -3,8 +3,10 @@
 // request, the refusals, the unknown answers, the statuses and the lookup by withdrawOrderId.
 
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import test from 'node:test';
 import { NETWORKS } from '../src/networks.mjs';
+import { inspectWithdrawal } from '../src/withdrawals/record.mjs';
 import {
   answer,
   fakeChain,
@@ -72,8 +74,8 @@ function routes({ bsc = {}, arbitrum = {}, free = '100', history = [] } = {}) {
   };
 }
 
-test('plan: BSC first, the configuration as read, the unverified fee mode and the Spot (MAIN) source', async () => {
-  const rig = await withdrawRig('binance', routes());
+test('plan: BSC first, the configuration as read, the deducted fee mode (debit amount + fee) and the Spot (MAIN) source', async () => {
+  const rig = await withdrawRig('binance', routes({ bsc: { withdrawFee: '0.8' } }));
   const planned = await rig.prepare({ amount: '10' });
   assert.equal(planned.status, 'planned', JSON.stringify(planned));
   const { plan } = planned;
@@ -83,8 +85,11 @@ test('plan: BSC first, the configuration as read, the unverified fee mode and th
   );
   assert.deepEqual(
     [plan.fee, plan.feeMode, plan.debit, plan.minimum.value, plan.precision],
-    ['0', 'unverified', '10', '10', 8],
+    ['0.8', 'deducted', '10.8', '10', 8],
   );
+  assert.match(plan.feeModeText, /takes the fee from the amount sent/);
+  assert.match(plan.feeModeText, /observed live on 2026-12-12/);
+  assert.match(plan.feeModeText, /sends the amount plus the fee/);
   assert.equal(plan.available.amount, '100');
   assert.equal(plan.hotWallet, HOT_WALLET);
   assert.equal(rig.sent('POST', '/sapi/v1/capital/withdraw/apply').length, 0);
@@ -124,11 +129,12 @@ test('holds: unreadable flag or fee, below minimum, above available (amount + fe
   assert.equal((await rig.prepare({ amount: '0' })).error, 'AMOUNT_NOT_POSITIVE');
 });
 
-test('send: the exact request (hot wallet, network, amount unchanged, withdrawOrderId, walletType 0), then pending', async () => {
-  const rig = await withdrawRig('binance', routes());
+test('send: the exact request (hot wallet, network, amount + fee, withdrawOrderId, walletType 0), then pending', async () => {
+  const rig = await withdrawRig('binance', routes({ bsc: { withdrawFee: '0.8' } }));
   const { planned, sent } = await prepareAndSend(rig, { amount: '12.5' });
   assert.equal(sent.status, 'pending', JSON.stringify(sent));
   assert.equal(sent.exchangeId, 'b1');
+  assert.equal(planned.plan.debit, '13.3');
   const [request] = rig.sent('POST', '/sapi/v1/capital/withdraw/apply');
   assert.deepEqual(
     {
@@ -142,12 +148,93 @@ test('send: the exact request (hot wallet, network, amount unchanged, withdrawOr
     {
       coin: 'USDT',
       address: HOT_WALLET,
-      amount: '12.5',
+      amount: '13.3',
       network: 'BSC',
       withdrawOrderId: planned.withdrawalId.slice(3),
       walletType: '0',
     },
   );
+});
+
+// Spec version 2, decisions 3, 6 and 7 (the owner's live check, 2026-12-12: 5 USDT requested, 5 debited, 4.99
+// arrived): Binance takes the fee from the amount sent, so fundkit sends amount + fee; the minimum and the precision
+// are decided on that figure, and any change of the fee after the card holds.
+test('deducted fee: the minimum and the precision are decided on amount + fee; the amount keeps the token decimals', async () => {
+  const rig = await withdrawRig('binance', routes({ bsc: { withdrawFee: '0.8' } }));
+  // 9.5 is below the minimum of 10, but 9.5 + 0.8 = 10.3 is sent: planned.
+  const reaches = await rig.prepare({ amount: '9.5' });
+  assert.equal(reaches.status, 'planned', JSON.stringify(reaches));
+  assert.equal(reaches.plan.debit, '10.3');
+  // 9.1 + 0.8 = 9.9 is below the minimum: held, naming the amount and the figure sent.
+  const below = await rig.prepare({ amount: '9.1' });
+  assert.equal(below.error, 'WITHDRAW_BELOW_MINIMUM', JSON.stringify(below));
+  assert.match(below.message, /9\.1 USDT/);
+  assert.match(below.message, /9\.9 USDT/);
+  assert.match(below.message, /Nothing was withdrawn/);
+  // A step of 0.01: the amount 10.01 is a multiple, but 10.01 + 0.005 = 10.015 is not.
+  const step = await withdrawRig(
+    'binance',
+    routes({ bsc: { withdrawIntegerMultiple: '0.01', withdrawFee: '0.005' } }),
+  );
+  const notMultiple = await step.prepare({ amount: '10.01' });
+  assert.equal(notMultiple.error, 'AMOUNT_TOO_PRECISE', JSON.stringify(notMultiple));
+  assert.match(notMultiple.message, /10\.015/);
+  const multiple = await step.prepare({ amount: '10.005' });
+  assert.equal(multiple.status, 'planned', JSON.stringify(multiple));
+  assert.equal(multiple.plan.debit, '10.01');
+  // Decimals of the figure sent: 8 at most (step 0.00000001).
+  const fine = await withdrawRig('binance', routes({ bsc: { withdrawFee: '0.000000005' } }));
+  const tooFine = await fine.prepare({ amount: '10.00000001' });
+  assert.equal(tooFine.error, 'AMOUNT_TOO_PRECISE', JSON.stringify(tooFine));
+  assert.match(tooFine.message, /10\.000000015/);
+  // The amount itself keeps at most the token's decimals (6 on Arbitrum One), even when amount + fee has fewer.
+  const arb = await withdrawRig('binance', routes({ arbitrum: { withdrawFee: '0.0000005' } }));
+  const token = await arb.prepare({ amount: '10.0000005', network: 'arbitrum' });
+  assert.equal(token.error, 'AMOUNT_TOO_PRECISE', JSON.stringify(token));
+  assert.match(token.message, /10\.0000005/);
+  assert.equal(
+    [rig, step, fine, arb].reduce((n, r) => n + r.sent('POST', '/sapi/v1/capital/withdraw/apply').length, 0),
+    0,
+  );
+});
+
+test('deducted fee: a fresh fee above or below the plan holds with nothing sent; an equal fee sends', async () => {
+  for (const fresh of ['0.9', '0.7']) {
+    const bsc = { withdrawFee: '0.8' };
+    const rig = await withdrawRig('binance', routes({ bsc }));
+    const planned = await rig.prepare({ amount: '12.5' });
+    assert.equal(planned.status, 'planned', JSON.stringify(planned));
+    bsc.withdrawFee = fresh;
+    const held = await rig.confirm(planned.withdrawalId);
+    assert.equal(held.error, 'WITHDRAW_FEE_CHANGED', `${fresh}: ${JSON.stringify(held)}`);
+    assert.equal(held.nothingWithdrawn, true);
+    assert.match(held.message, new RegExp(fresh.replace('.', '\\.')));
+    assert.equal(rig.sent('POST', '/sapi/v1/capital/withdraw/apply').length, 0);
+    const record = rig.journal.readWithdrawal(planned.withdrawalId).record;
+    assert.equal(record.state, 'held');
+    assert.equal(record.journaledAt, undefined);
+  }
+  const bsc = { withdrawFee: '0.8' };
+  const rig = await withdrawRig('binance', routes({ bsc }));
+  const { sent } = await prepareAndSend(rig, { amount: '12.5' });
+  assert.equal(sent.status, 'pending', JSON.stringify(sent));
+  assert.equal(rig.sent('POST', '/sapi/v1/capital/withdraw/apply')[0].amount, '13.3');
+});
+
+test('a record journaled by 9c5b37f (fee mode unverified) stays intact and sends the amount unchanged', async () => {
+  const old = JSON.parse(
+    fs.readFileSync(new URL('./withdrawals-9c5b37f.json', import.meta.url), 'utf8'),
+  ).binance;
+  const rig = await withdrawRig('binance', routes({ bsc: { withdrawFee: '0.8' } }));
+  rig.journal.saveWithdrawal(old);
+  const info = inspectWithdrawal(rig.journal.readWithdrawal(old.withdrawalId));
+  assert.equal(info.trusted, true, JSON.stringify(info.damage));
+  assert.equal(info.record.plan.feeMode, 'unverified');
+  const sent = await rig.confirm(old.withdrawalId, { now: () => Date.parse('2026-12-12T10:05:00.000Z') });
+  assert.equal(sent.status, 'pending', JSON.stringify(sent));
+  const requests = rig.sent('POST', '/sapi/v1/capital/withdraw/apply');
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].amount, '12.5');
 });
 
 test('refusals: each documented code is refused with its cause, and nothing was withdrawn', async () => {
