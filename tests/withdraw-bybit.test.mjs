@@ -128,6 +128,22 @@ withdrawContract({
     [131089, 'WITHDRAW_LOCKED'],
     [131090, 'WITHDRAW_LOCKED'],
     [131096, 'WITHDRAW_REFUSED'],
+    // Repair round 2: Bybit's other documented withdrawal and request rejections (docs/v5/error).
+    [131066, 'WITHDRAW_ADDRESS_NOT_ALLOWED'],
+    [131002, 'WITHDRAW_REFUSED'],
+    ...[131004, 131065].map((code) => [code, 'WITHDRAW_REFUSED']),
+    ...[131067, 131068, 131069, 131070, 131071, 131072, 131073, 131074].map((code) => [
+      code,
+      'WITHDRAW_REFUSED',
+    ]),
+    ...[131075, 131076, 131077, 131078, 131079, 131081].map((code) => [code, 'WITHDRAW_REFUSED']),
+    [131080, 'WITHDRAW_REFUSED'],
+    [131084, 'WITHDRAW_REFUSED'],
+    ...[131087, 131091, 131092, 131094].map((code) => [code, 'WITHDRAW_REFUSED']),
+    ...[10001, 10002, 10003, 10004, 10006, 10007, 10008, 10009, 10017, 10024, 10027, 10028].map((code) => [
+      code,
+      'WITHDRAW_REFUSED',
+    ]),
   ],
   undocumented: 131999,
   statuses: {
@@ -183,4 +199,80 @@ test('Bybit: an accepted withdrawal is followed by its withdrawID; a classic acc
   // An empty withdrawFee: Bybit documents that the coin does not support withdrawal on that chain.
   const empty = await withdrawRig('bybit', routes(freshState({ bsc: { fee: '' } })));
   assert.equal((await empty.prepare()).plan.network.key, 'arbitrum');
+});
+
+const SENDS = ['POST', '/v5/asset/withdraw/create'];
+
+test('Bybit: 131002 at the send is refused (WITHDRAW_REFUSED), names both documented causes and the address book, and quotes retMsg; one send', async () => {
+  const retMsg = 'Withdraw address chain or destination tag are not equal';
+  const state = freshState({ send: () => fail(131002, retMsg) });
+  const rig = await withdrawRig('bybit', routes(state));
+  const { planned, sent } = await prepareAndSend(rig);
+  assert.equal(sent.status, 'refused', JSON.stringify(sent));
+  assert.equal(sent.error, 'WITHDRAW_REFUSED');
+  assert.equal(sent.exchangeCode, '131002');
+  assert.equal(sent.nothingWithdrawn, true);
+  assert.match(sent.message, /Nothing was withdrawn/);
+  assert.doesNotMatch(sent.message, /undocumented/);
+  // Bybit's own message is quoted next to the documented texts of the code.
+  assert.ok(sent.exchangeText.includes(`"${retMsg}"`), sent.exchangeText);
+  assert.match(sent.exchangeText, /Parameter error/);
+  assert.match(sent.exchangeText, /address chain or destination tag/);
+  assert.ok(sent.message.includes(`"${retMsg}"`), sent.message);
+  // What the owner checks: the hot wallet in Bybit's address book, as a USDT entry on that network.
+  assert.match(sent.message, /address book/);
+  assert.match(sent.message, /USDT on that network/);
+  assert.equal(rig.sent(...SENDS).length, 1);
+  const record = rig.journal.readWithdrawal(planned.withdrawalId).record;
+  assert.equal(record.state, 'refused');
+  assert.ok(record.outcome.exchangeText.includes(`"${retMsg}"`), record.outcome.exchangeText);
+  // withdraw_status only reads: still refused, still one send.
+  const status = await rig.status(planned.withdrawalId);
+  assert.equal(status.status, 'refused', JSON.stringify(status));
+  assert.equal(rig.sent(...SENDS).length, 1);
+});
+
+test('Bybit: a refusal without a usable retMsg (missing, empty, not a string) gives the documented text only', async () => {
+  const bodies = [
+    { retCode: 131002, result: {}, retExtInfo: {}, time: 1 },
+    { retCode: 131002, retMsg: '', result: {}, retExtInfo: {}, time: 1 },
+    { retCode: 131002, retMsg: 42, result: {}, retExtInfo: {}, time: 1 },
+  ];
+  const texts = [];
+  for (const payload of bodies) {
+    const rig = await withdrawRig('bybit', routes(freshState({ send: () => answer(200, payload) })));
+    const { sent } = await prepareAndSend(rig);
+    assert.equal(sent.status, 'refused', JSON.stringify(sent));
+    assert.equal(sent.error, 'WITHDRAW_REFUSED');
+    assert.equal(sent.nothingWithdrawn, true);
+    assert.doesNotMatch(sent.exchangeText, /"/, sent.exchangeText);
+    assert.match(sent.exchangeText, /Parameter error/);
+    texts.push(sent.exchangeText);
+  }
+  assert.equal(new Set(texts).size, 1);
+  // The same code with a retMsg: the documented text, then Bybit's message.
+  const rig = await withdrawRig('bybit', routes(freshState({ send: () => fail(131002, 'Parameter error') })));
+  const { sent } = await prepareAndSend(rig);
+  assert.ok(sent.exchangeText.startsWith(texts[0]), sent.exchangeText);
+  assert.ok(sent.exchangeText.endsWith('"Parameter error"'), sent.exchangeText);
+});
+
+test('Bybit: codes whose documented text does not exclude a created withdrawal stay unknown', async () => {
+  for (const code of [131001, 131003, 131082, 131099, 10000, 10014, 10016, 10018]) {
+    const rig = await withdrawRig('bybit', routes(freshState({ send: () => fail(code, 'some text') })));
+    const { sent } = await prepareAndSend(rig);
+    assert.equal(sent.status, 'unknown', `${code}: ${JSON.stringify(sent)}`);
+    assert.equal(sent.nothingWithdrawn, undefined, String(code));
+    assert.doesNotMatch(sent.message, /[Nn]othing was withdrawn/, String(code));
+    assert.equal(sent.exchangeCode, String(code));
+    assert.equal(rig.sent(...SENDS).length, 1, String(code));
+  }
+});
+
+test('Bybit: a documented refusal code with HTTP 5XX stays unknown', async () => {
+  const payload = { retCode: 131002, retMsg: 'Parameter error', result: {}, retExtInfo: {}, time: 1 };
+  const rig = await withdrawRig('bybit', routes(freshState({ send: () => answer(502, payload) })));
+  const { sent } = await prepareAndSend(rig);
+  assert.equal(sent.status, 'unknown', JSON.stringify(sent));
+  assert.doesNotMatch(sent.message, /[Nn]othing was withdrawn/);
 });

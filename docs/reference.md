@@ -20,7 +20,7 @@ owner's procedures are in [Troubleshooting](troubleshooting.md), the secrets in 
 
 Status per exchange and network. "supported": works in this release; "no": the exchange has no USDT on that
 network. Withdrawals (Phase C) are live-verified only on OKX (Arbitrum One), KuCoin Classic (BSC) and MEXC
-(Arbitrum One), on 2026-12-12; everything else is not live-verified ([Withdrawals to the hot
+(Arbitrum One, BSC), on 2026-12-12; everything else is not live-verified ([Withdrawals to the hot
 wallet](#withdrawals-to-the-hot-wallet)).
 
 | Exchange | Network | Deposit (Phase A) | Withdrawal (Phase C) |
@@ -37,7 +37,7 @@ wallet](#withdrawals-to-the-hot-wallet)).
 | Bitget | Arbitrum One | supported | supported (not live-verified) |
 | KuCoin | BSC (BEP20) | supported | supported (Classic: live-verified 2026-12-12) |
 | KuCoin | Arbitrum One | supported | supported (not live-verified) |
-| MEXC | BSC (BEP20) | supported | supported (not live-verified) |
+| MEXC | BSC (BEP20) | supported | supported (live-verified 2026-12-12) |
 | MEXC | Arbitrum One | supported | supported (live-verified 2026-12-12) |
 | WhiteBIT | BSC (BEP20) | supported | supported (not live-verified) |
 | WhiteBIT | Arbitrum One | supported | supported (not live-verified) |
@@ -508,7 +508,8 @@ anything but a JSON string of decimal digits is `WITHDRAW_CONFIG_UNREADABLE`. Th
 decimal places that applies. MEXC's documentation calls the field "Withdraw amount increment" and shows it as the
 string `"18"` ([Query the currency
 information](https://www.mexc.com/api-docs/spot-v3/wallet-endpoints/query-the-currency-information)); observed live
-2026-12-12: 18 on BSC, 6 on Arbitrum One.
+2026-12-12: 18 on BSC, 6 on Arbitrum One; with `withdrawIntegerMultiple` 18 on BNB Smart Chain, MEXC accepted the
+amount 1.
 
 **Network.** A named network is used or refused (`NETWORK_NOT_LISTED`, `WITHDRAW_DISABLED`). Without one, fundkit
 takes the first of `bsc`, `arbitrum` whose USDT withdrawal the exchange reports as enabled (a live read); a network
@@ -527,7 +528,7 @@ one).
 | Bitget | UTA | funding (`accountType=funding`) | `POST /api/v3/account/withdrawal` | `transferType=on_chain` | unverified | `clientOid` | `clientOid` in `GET /api/v3/account/withdrawal-records` | `GET /api/v2/spot/public/coins` | not live-verified |
 | KuCoin | Classic | `MAIN` (Funding) | `POST /api/v3/withdrawals` | `withdrawType=ADDRESS`, `isInner=false` | on top (`feeDeductType=EXTERNAL`) | `remark` = the withdrawal id | the answer's `withdrawalId`; else `remark`; else address, chain, amount and time, in `GET /api/v1/withdrawals` | `GET /api/v1/withdrawals/quotas`, `GET /api/v3/currencies/USDT` | BSC: live-verified 2026-12-12; Arbitrum One: not live-verified |
 | KuCoin | UTA | `FUNDING` | `POST /api/ua/v2/asset/withdrawal` | `withdrawType=ADDRESS`, `isInner=false` | on top (`feeDeductType=EXTERNAL`) | `remark` | as Classic, in `GET /api/ua/v2/asset/withdrawal/history` | `GET /api/ua/v2/withdrawals/quotas`, `GET /api/v3/currencies/USDT` | not live-verified |
-| MEXC | — | `SPOT` | `POST /api/v3/capital/withdraw` (query string) | — | unverified | `withdrawOrderId` | `withdrawOrderId` in the rows of `GET /api/v3/capital/withdraw/history` | `GET /api/v3/capital/config/getall` | Arbitrum One: live-verified 2026-12-12; BSC: not live-verified |
+| MEXC | — | `SPOT` | `POST /api/v3/capital/withdraw` (query string) | — | unverified | `withdrawOrderId` | `withdrawOrderId` in the rows of `GET /api/v3/capital/withdraw/history` | `GET /api/v3/capital/config/getall` | Arbitrum One, BSC: live-verified 2026-12-12 |
 | WhiteBIT | — | `main` | `POST /api/v4/main-account/withdraw-pay` | — | on top (`/withdraw-pay`) | `uniqueId` = the withdrawal id | `unique_id` in `POST /api/v4/main-account/history` | `GET /api/v4/public/assets`, `GET /api/v4/public/fee` | not live-verified |
 
 Mode detection and the source account's available USDT are those of [Transfers between
@@ -535,19 +536,21 @@ accounts](#transfers-between-accounts) (Phase B), and fail closed (`ACCOUNT_MODE
 from the public fee list, whose entries are keyed `USDT (<network>)`: the private `POST /api/v4/main-account/fee`
 does not document how it tells the networks of one ticker apart.
 
-**Live-verified.** The owner's live check (spec Phase C, criterion 8) on 2026-12-12, on commit `aa87c83`, followed
-these withdrawals to `arrived`:
+**Live-verified.** The owner's live check (spec Phase C, criterion 8) on 2026-12-12 followed these withdrawals to
+`arrived` (on commit `aa87c83`, unless another commit is named):
 
 - OKX, account level 2 (`acctLv-2`), funding account, Arbitrum One: 1 USDT, fee 0.0021 on top, 1.0021 debited, 1
   arrived.
 - KuCoin Classic, `MAIN`, BNB Smart Chain: 5 USDT, fee 1 on top, 6 debited, 5 arrived.
 - MEXC standard, `SPOT`, Arbitrum One (network named): 6 USDT requested, 6 debited, 5.95 arrived, fee 0.05.
+- MEXC standard, `SPOT`, BNB Smart Chain (network not named), on commit `aaf68cc`: 1 USDT requested, 1 debited, 0.99
+  arrived, fee 0.01.
 
-Every other exchange and mode is not live-verified, including the other modes of OKX and KuCoin, and MEXC on BNB
-Smart Chain.
+Still not live-verified: Bybit, Bitget, WhiteBIT, Gate and Binance in every mode, and the other modes of OKX and
+KuCoin.
 
-**Fee mode observed live.** MEXC: the fee is taken from the amount; the owner receives `amount − fee`, and MEXC
-debits `amount`. fundkit still sends the amount unchanged and keeps MEXC's `feeMode` `unverified` (spec Phase C,
+**Fee mode observed live.** MEXC: the fee is taken from the amount, on both networks (Arbitrum One and BNB Smart
+Chain); the owner receives `amount − fee`, and MEXC debits `amount`. fundkit still sends the amount unchanged and keeps MEXC's `feeMode` `unverified` (spec Phase C,
 decision 3). Binance, Gate and Bitget: not observed yet.
 
 **Plan and card.** `withdraw_prepare` holds with nothing planned when the amount is below the exchange's minimum
@@ -578,7 +581,10 @@ theirs never in a withdrawal's.
   `WITHDRAW_PERMISSION_MISSING` (with `permission`), `WITHDRAW_ADDRESS_NOT_ALLOWED` (with what to do on the
   exchange), `WITHDRAW_DISABLED`, `WITHDRAW_BELOW_MINIMUM`, `WITHDRAW_EXCEEDS_AVAILABLE`, `WITHDRAW_LIMIT_EXCEEDED`,
   `WITHDRAW_LOCKED`, and for other documented refusals `AMOUNT_TOO_PRECISE` or `WITHDRAW_REFUSED`. Each exchange's
-  codes are listed in its adapter.
+  codes are listed in its adapter. A Bybit refusal also quotes Bybit's own `retMsg` in `exchangeText`, because one
+  code can carry more than one documented cause: 131002 is documented both as "Parameter error" and as "Withdraw
+  address chain or destination tag are not equal", and its answer says to check that the hot wallet is saved in
+  Bybit's address book for that chain, as an entry for USDT on that network.
 - `pending`: the exchange accepted the withdrawal and its documented status is in progress; or it reports success
   while the arrival is not confirmed on chain: no hash yet, a transaction id that is not a 32-byte hash (an internal
   transfer text, quoted in the `note`), a transaction not mined yet, or a chain that could not be read.
@@ -595,7 +601,10 @@ theirs never in a withdrawal's.
 
 Observed in the owner's live check (2026-12-12): Gate classic answered `ADDRESS_NOT_USED` ("Address never being used
 in web console") before any send, and fundkit reported `WITHDRAW_ADDRESS_NOT_ALLOWED`; Binance accepted a withdrawal,
-then rejected it (status 3, reason "Risk Control") and returned the funds, and fundkit reported `failed`.
+then rejected it (status 3, reason "Risk Control") and returned the funds, and fundkit reported `failed`; Bitget
+Classic answered code 40938 ("Your account can only withdraw to addresses in the address book.") before any send, and
+fundkit reported `WITHDRAW_ADDRESS_NOT_ALLOWED`; Bybit (UTA 2.0, `FUND`) answered code 131002 at the send, and no
+withdrawal was created.
 
 Statuses: Binance 0, 2, 4 pending, 6 success, 3 failed. Bybit `SecurityCheck`, `Pending`, `MoreInformationRequired`
 pending, `success`, `BlockchainConfirmed` success, `CancelByUser`, `Reject`, `Fail` failed. OKX 19, 17, 10, 0, 4, 5, 6,

@@ -18,19 +18,25 @@
 //   requestId, so a withdrawal whose answer was lost is matched by address, chain, amount and time.
 // - https://bybit-exchange.github.io/docs/v5/enum#withdrawstatus: SecurityCheck, Pending, success, CancelByUser,
 //   Reject, Fail, BlockchainConfirmed, MoreInformationRequired, Unknown ("a rare status").
-// - https://bybit-exchange.github.io/docs/v5/error: 10005 "Permission denied, please check your API key
-//   permissions."; 10010 "Unmatched IP, please check your API key's bound IP addresses."; 131083 "Withdraw only
-//   allowed from address book"; 131085 "Withdrawal amount is greater than your availale balance"; 131086, 131088,
-//   131095 limits; 131089 "User sensitive operation, withdrawal is prohibited within 24 hours"; 131090 "User
-//   withdraw has been banned"; 131093 "The withdrawal address is not in the whitelist"; 131096 "Withdraw amount does
-//   not satify the lower limit or upper limit"; 131097 "Withdrawal of this currency has been closed"; 131098
-//   "Withdrawal currently is not availble from new address".
+// - https://bybit-exchange.github.io/docs/v5/error (source: docs/v5/error.mdx in
+//   https://github.com/bybit-exchange/docs at 93e148eef9d57f8a1e03cea593e5acc47acba588, read 2026-12-12), sections
+//   "UTA" and "Asset". The Withdraw page lists no error codes, and no page says that a non-zero retCode means no
+//   withdrawal was created, so the send's answer is classified by each code's documented text (CODES): a code whose
+//   text says the withdrawal or the request was rejected is `refused` (nothing was withdrawn), with the cause it
+//   names; every other code, and any code with an HTTP status of 500 or above, is `unknown`. Kept `unknown` because
+//   their texts do not exclude a created withdrawal: 131001 "openapi svc error", 131003 "Internal error", 131082 "Do
+//   not repeat the request", 131099 "Hot wallet status can cancel the withdraw", 10000 "Server Timeout", 10014
+//   "Invalid duplicate request.", 10016 "Server error."; and 10018 "Exceeded the IP Rate Limit.", struck through on
+//   the page (no longer documented). 131002 is listed twice, "Parameter error" and "Withdraw address chain or
+//   destination tag are not equal", so a refusal also quotes Bybit's own retMsg (when it is a non-empty string) in
+//   exchangeText, which passes the session's redaction. Owner's live check 2026-12-12 (UTA 2.0, FUND, BSC): 131002
+//   at the send, and no withdrawal was created.
 
 import { compareDecimal } from '../amount.mjs';
 import { hold } from '../errors.mjs';
 import { COIN, contractMatches, only, rowsOf, typeProblem } from '../venues/common.mjs';
 import { tracksWireTypes } from '../venues/wire.mjs';
-import { CLOCK_SLACK_MS } from '../transfers/common.mjs';
+import { CLOCK_SLACK_MS, errorBody } from '../transfers/common.mjs';
 import {
   configDecimal,
   configUnreadable,
@@ -80,6 +86,79 @@ const CODES = Object.freeze({
   131089: { cause: 'locked', text: 'User sensitive operation, withdrawal is prohibited within 24 hours' },
   131090: { cause: 'locked', text: 'User withdraw has been banned' },
   131096: { cause: 'other', text: 'Withdraw amount does not satisfy the lower limit or upper limit' },
+  131066: {
+    cause: 'address',
+    text: 'This address does not support withdrawals for the time being. Please switch to another address for withdrawing',
+    action:
+      'Bybit does not accept withdrawals to the hot wallet address for now, and fundkit sends only there: check the hot wallet in the Bybit withdrawal address book, then prepare again later',
+  },
+  131002: {
+    cause: 'other',
+    text: 'Bybit documents two meanings for this code: Parameter error; or Withdraw address chain or destination tag are not equal',
+    action:
+      'Check that the hot wallet address is saved in the Bybit withdrawal address book for this chain, as an entry for USDT on that network, then prepare again',
+  },
+  131004: { cause: 'other', text: 'KYC needed (identity verification)' },
+  131065: {
+    cause: 'other',
+    text: 'Your KYC information is incomplete, please go to the KYC information page of the web or app to complete the information',
+  },
+  131067: { cause: 'other', text: 'Travel rule verification failed, please contact the target exchange' },
+  131068: {
+    cause: 'other',
+    text: 'Travel rule information is insufficient, please provide additional details',
+  },
+  131069: {
+    cause: 'other',
+    text: 'Travel rule: unable to withdraw to the receipt, please contact the target exchange',
+  },
+  131070: {
+    cause: 'other',
+    text: "Travel rule: the recipient's name is mismatched with the targeted exchange",
+  },
+  131071: { cause: 'other', text: 'Travel rule: the recipient has not undergone KYC verification' },
+  131072: {
+    cause: 'other',
+    text: 'Travel rule: your withdrawal currency is not supported by the target exchange',
+  },
+  131073: {
+    cause: 'other',
+    text: 'Travel rule: your withdrawal address has not been included in the target exchange',
+  },
+  131074: { cause: 'other', text: 'Travel rule: beneficiary info is required' },
+  131075: { cause: 'other', text: 'InternalAddressCannotBeYourself' },
+  131076: { cause: 'other', text: 'internal transfer not support subaccounts' },
+  131077: { cause: 'other', text: 'receive user not exist' },
+  131078: { cause: 'other', text: 'receive user deposit has been banned' },
+  131079: { cause: 'other', text: 'receive user need kyc' },
+  131080: { cause: 'other', text: 'User left retry times is zero' },
+  131081: { cause: 'other', text: 'Do not input memo/tag, please' },
+  131084: { cause: 'other', text: 'Withdraw failed because of Uta Upgrading' },
+  131087: {
+    cause: 'other',
+    text: 'your current account spot risk level is too high, withdrawal is prohibited, please adjust and try again',
+  },
+  131091: { cause: 'other', text: 'Blocked login status does not allow withdrawals' },
+  131092: { cause: 'other', text: 'User status is abnormal' },
+  131094: { cause: 'other', text: 'UserId is not in the whitelist' },
+  10001: { cause: 'other', text: 'Request parameter error' },
+  10002: { cause: 'other', text: 'The request time exceeds the time window range.' },
+  10003: {
+    cause: 'other',
+    text: 'API key is invalid. Check whether the key and domain are matched',
+  },
+  10004: { cause: 'other', text: 'Error sign, please check your signature generation algorithm.' },
+  10006: { cause: 'other', text: 'Too many visits. Exceeded the API Rate Limit.' },
+  10007: { cause: 'other', text: 'User authentication failed.' },
+  10008: { cause: 'other', text: 'Common banned, please check your account mode' },
+  10009: {
+    cause: 'other',
+    text: 'Service Restricted: Access is currently unavailable for your region.',
+  },
+  10017: { cause: 'other', text: 'Route not found.' },
+  10024: { cause: 'other', text: 'Compliance rules triggered' },
+  10027: { cause: 'other', text: 'Transactions are banned.' },
+  10028: { cause: 'other', text: 'The API can only be accessed by unified account users.' },
 });
 const STATUS = Object.freeze({
   SecurityCheck: ['pending', 'SecurityCheck'],
@@ -224,7 +303,11 @@ export function createBybitWithdrawals(client, transfers) {
           requestId: record.clientId,
         });
       } catch (error) {
-        return failedSend(LABEL, errorCode(error, 'retCode'), CODES, error);
+        const outcome = failedSend(LABEL, errorCode(error, 'retCode'), CODES, error);
+        // One code can carry more than one documented cause (131002): a refusal quotes Bybit's own retMsg too.
+        const message = errorBody(error)?.retMsg;
+        if (outcome.state !== 'refused' || typeof message !== 'string' || message === '') return outcome;
+        return { ...outcome, exchangeText: `${outcome.exchangeText}; Bybit says "${message}"` };
       }
       const id = answer?.result?.id;
       if (typeof id !== 'string' || id === '') {

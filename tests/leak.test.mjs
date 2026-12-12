@@ -806,6 +806,94 @@ test('Phase C: the withdrawal tools never leak a secret, also when an exchange e
   }
 });
 
+// Phase C, repair round 2: a Bybit refusal quotes Bybit's retMsg in exchangeText. A retMsg that echoes the Bybit
+// API key and secret (131002 at the send) is redacted in the withdraw_confirm and withdraw_status results, the MCP
+// messages, the log, the process output and the withdrawals/ record.
+test("Phase C: a Bybit refusal's retMsg that echoes the key and the secret is redacted", async (t) => {
+  const { wiredVenue } = await import('./wired.mjs');
+  const { NETWORKS } = await import('../src/networks.mjs');
+  const output = captureProcessOutput(t);
+  const SECRETS = [TEST_KEY, BARE, ...Object.values(FAKE_KEYS)];
+  const ok = (result) => ({ retCode: 0, retMsg: 'OK', result, retExtInfo: {}, time: 1 });
+  const chain = (network) => ({
+    chain: network.ids.bybit,
+    chainWithdraw: '1',
+    withdrawFee: '0.8',
+    withdrawMin: '1',
+    minAccuracy: '6',
+    withdrawPercentageFee: '0',
+    contractAddress: network.usdt.toLowerCase(),
+  });
+  const routes = {
+    'GET /v5/account/info': ok({ unifiedMarginStatus: 5, marginMode: 'REGULAR_MARGIN' }),
+    'GET /v5/asset/transfer/query-account-coin-balance': ok({
+      accountType: 'FUND',
+      balance: { coin: 'USDT', walletBalance: '50', transferBalance: '50' },
+    }),
+    'GET /v5/asset/coin/query-info': ok({
+      rows: [{ coin: 'USDT', chains: [chain(NETWORKS.bsc), chain(NETWORKS.arbitrum)] }],
+    }),
+    'POST /v5/asset/withdraw/create': {
+      status: 200,
+      text: JSON.stringify({
+        retCode: 131002,
+        retMsg: `Parameter error: apiKey ${FAKE_KEYS.BYBIT_APIKEY} sign ${FAKE_KEYS.BYBIT_SECRET}`,
+        result: {},
+        retExtInfo: {},
+        time: 1,
+      }),
+    },
+    'GET /v5/asset/withdraw/query-record': ok({ rows: [], nextPageCursor: '' }),
+  };
+  const bybit = await wiredVenue('bybit', routes);
+  bybit.client.enableRateLimit = false;
+  const w = await world(t, { exchangeClients: { bybit: bybit.client } });
+  const results = [];
+  const session = await w.open();
+  const call = async (name, args) => {
+    const result = await session.call(name, args);
+    results.push(JSON.stringify(result));
+    return body(result);
+  };
+
+  const planned = await call('withdraw_prepare', { exchange: 'bybit', amount: '2' });
+  assert.equal(planned.status, 'planned', JSON.stringify(planned));
+  const refused = await call('withdraw_confirm', { withdrawalId: planned.withdrawalId });
+  assert.equal(refused.status, 'refused', JSON.stringify(refused));
+  assert.equal(refused.error, 'WITHDRAW_REFUSED');
+  assert.match(refused.exchangeText, /"Parameter error: apiKey \[redacted\] sign \[redacted\]"/);
+  assert.match(refused.message, /apiKey \[redacted\] sign \[redacted\]/);
+  const status = await call('withdraw_status', { withdrawalId: planned.withdrawalId });
+  assert.equal(status.status, 'refused', JSON.stringify(status));
+  assert.match(status.exchangeText, /apiKey \[redacted\] sign \[redacted\]/);
+  assert.equal(bybit.requests.filter((request) => request.path === '/v5/asset/withdraw/create').length, 1);
+  await session.close();
+
+  const sweep = (texts, where) => {
+    for (const text of texts) {
+      const value = String(text);
+      for (const secret of SECRETS) {
+        const at = value.indexOf(secret);
+        assert.ok(at < 0, `${where} contains ${secret}: …${value.slice(Math.max(0, at - 160), at + 80)}…`);
+        assert.ok(!value.includes(encodeURIComponent(secret)), `${where} contains a secret (URL-encoded)`);
+      }
+      assert.ok(!value.toLowerCase().includes(BARE), `${where} contains the hot-wallet key`);
+    }
+  };
+  sweep(results, 'a tool result');
+  sweep(session.messages, 'an MCP message');
+  sweep(w.logs, 'a log line');
+  sweep(output, 'process output');
+  const record = fs.readFileSync(
+    path.join(w.stateDir, 'withdrawals', `${planned.withdrawalId}.json`),
+    'utf8',
+  );
+  assert.match(record, /apiKey \[redacted\] sign \[redacted\]/);
+  for (const file of filesUnder(w.stateDir)) {
+    if (fs.statSync(file).isFile()) sweep([fs.readFileSync(file, 'utf8')], `journal file ${file}`);
+  }
+});
+
 // Redact exchangeCode, decision 2: Gate answers the transfer itself (POST /wallet/transfers) with HTTP 401 and
 // a label that is the API key or the secret. failedOutcome takes that label as the exchange's code; it reaches
 // no result of exchange_transfer or exchange_transfer_status, no MCP message, no transfers/ record and no log
