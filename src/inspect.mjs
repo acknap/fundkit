@@ -12,6 +12,7 @@ import { Journal } from './journal.mjs';
 import { isPlanId } from './plan.mjs';
 import { inspectRecord, JOURNALED_HASH_SOURCE } from './record.mjs';
 import { inspectTransfer, isTransferId } from './transfers/record.mjs';
+import { inspectWithdrawal, isWithdrawalId } from './withdrawals/record.mjs';
 
 export const INSPECT_EXIT = Object.freeze({ intact: 0, unknown: 2, damaged: 3 });
 
@@ -141,6 +142,57 @@ export async function inspectTransferId(stateDir, transferId) {
       note:
         'fundkit journaled this transfer before the exchange call and never sends it again; ' +
         'exchange_transfer_status reads its current state from the exchange.',
+    },
+  };
+}
+
+/**
+ * {code, report} for withdrawal `withdrawalId` (Phase C, decision 7): the journaled record as it is, for an
+ * intact one; the damage and the unverified fields for a damaged one. Read-only, like inspectPlan.
+ */
+export async function inspectWithdrawalId(stateDir, withdrawalId) {
+  if (!isWithdrawalId(withdrawalId)) {
+    return {
+      code: INSPECT_EXIT.unknown,
+      report: { error: 'WITHDRAWAL_UNKNOWN', message: 'that is not a fundkit withdrawal id' },
+    };
+  }
+  const journal = new Journal(stateDir, { readOnly: true });
+  const entry = journal.readWithdrawal(withdrawalId);
+  if (!entry) {
+    return {
+      code: INSPECT_EXIT.unknown,
+      report: {
+        error: 'WITHDRAWAL_UNKNOWN',
+        message: `no withdrawal ${withdrawalId} in ${journal.withdrawalsDir}`,
+      },
+    };
+  }
+  const info = inspectWithdrawal(entry);
+  if (!info.trusted) {
+    return {
+      code: INSPECT_EXIT.damaged,
+      report: {
+        withdrawalId,
+        intact: false,
+        file: `${journal.withdrawalsDir}/${info.file}`,
+        damage: info.damage,
+        unverified: info.unverified,
+        note:
+          'This withdrawal record fails its checks. fundkit never sends it; it may have been sent, so check the ' +
+          'exchange\'s withdrawal history (docs/troubleshooting.md, section "A damaged withdrawal record").',
+      },
+    };
+  }
+  return {
+    code: INSPECT_EXIT.intact,
+    report: {
+      withdrawalId,
+      intact: true,
+      record: info.record,
+      note:
+        'fundkit journals a withdrawal before the exchange call and never sends it again; withdraw_status reads ' +
+        'its current state from the exchange and the chain.',
     },
   };
 }
