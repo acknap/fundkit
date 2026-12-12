@@ -132,8 +132,9 @@ export function createKucoinWithdrawals(client, transfers) {
 
   function rowOutcome(row) {
     const problem = typeProblem(row, 'status', 'string', { tracked });
-    if (problem)
-      {return { state: 'unknown', exchangeText: `the KuCoin withdrawal record status is ${problem}` };}
+    if (problem) {
+      return { state: 'unknown', exchangeText: `the KuCoin withdrawal record status is ${problem}` };
+    }
     const outcome = statusOutcome(LABEL, STATUS, row.status, {
       ...(typeof row.id === 'string' ? { exchangeId: row.id } : {}),
     });
@@ -303,11 +304,12 @@ export function createKucoinWithdrawals(client, transfers) {
           exchangeText: `the KuCoin withdrawal history lists ${rowsFound.length === 0 ? 'no' : rowsFound.length} withdrawals ${what}${complete ? '' : ' in the pages read'}`,
         };
       };
-      if (id)
-        {return by(
+      if (id) {
+        return by(
           found.filter((row) => row.id === id),
           `with withdrawalId ${id}`,
-        );}
+        );
+      }
       const remarked = found.filter((row) => row.remark === record.withdrawalId);
       if (remarked.length > 0) return by(remarked, `with remark ${record.withdrawalId}`);
       const matching = found.filter(

@@ -61,8 +61,9 @@ function routesFor(uta) {
         ? {
             'GET /api/ua/v2/withdrawals/quotas': (request) => {
               const key = Object.keys(NETWORKS).find((k) => NETWORKS[k].ids.kucoin === request.query.chain);
-              if (!key || state[key] === null)
-                {return answer(400, { code: '900015', msg: 'chain not supported' });}
+              if (!key || state[key] === null) {
+                return answer(400, { code: '900015', msg: 'chain not supported' });
+              }
               return ok(quota(key));
             },
             'POST /api/ua/v2/asset/withdrawal': send,
@@ -71,8 +72,9 @@ function routesFor(uta) {
         : {
             'GET /api/v1/withdrawals/quotas': (request) => {
               const key = Object.keys(NETWORKS).find((k) => NETWORKS[k].ids.kucoin === request.query.chain);
-              if (!key || state[key] === null)
-                {return answer(400, { code: '900015', msg: 'chain not supported' });}
+              if (!key || state[key] === null) {
+                return answer(400, { code: '900015', msg: 'chain not supported' });
+              }
               return ok(quota(key));
             },
             'POST /api/v3/withdrawals': send,
