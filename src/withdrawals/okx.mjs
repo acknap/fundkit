@@ -157,8 +157,9 @@ export function createOkxWithdrawals(client, transfers) {
         (row) => row.ccy === COIN && row.chain === id,
       );
       if (rows.length === 0) throw hold('NETWORK_NOT_LISTED', `OKX lists no USDT chain ${id}`);
-      if (rows.length > 1)
-        {throw hold('AMBIGUOUS_ROWS', `OKX lists the USDT chain ${id} ${rows.length} times`);}
+      if (rows.length > 1) {
+        throw hold('AMBIGUOUS_ROWS', `OKX lists the USDT chain ${id} ${rows.length} times`);
+      }
       const [row] = rows;
       requireType(row, 'ctAddr', 'string', { tracked, optional: true, what: 'the OKX USDT ctAddr' });
       if (
@@ -256,8 +257,9 @@ export function createOkxWithdrawals(client, transfers) {
         outcome.txHash = txHashOf(row.txId);
         if (typeof row.fee === 'string') outcome.fee = row.fee;
       }
-      if (outcome.state === 'failed' && typeof row.note === 'string' && row.note !== '')
-        {outcome.reason = row.note;}
+      if (outcome.state === 'failed' && typeof row.note === 'string' && row.note !== '') {
+        outcome.reason = row.note;
+      }
       return outcome;
     },
   };

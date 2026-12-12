@@ -43,7 +43,7 @@ export function configDecimal(label, network, row, key, field, { tracked = false
 /**
  * The fee as one fixed readable figure (decision 5, the lead's reading): the fixed fee `key` of `row`, a decimal
  * string on the wire, with every percentage or extra part (`extras`: [{row, key, field}]) absent, null, an empty
- * string or zero. Anything else is WITHDRAW_FEE_UNREADABLE: nothing is planned or sent.
+ * string or zero (a JSON string; a trailing % sign is allowed). Anything else is WITHDRAW_FEE_UNREADABLE: nothing is planned or sent.
  */
 export function fixedFee(label, network, row, key, field, extras = [], { tracked = false } = {}) {
   const unreadable = (why) =>
@@ -59,7 +59,9 @@ export function fixedFee(label, network, row, key, field, extras = [], { tracked
     const value = extra.row?.[extra.key];
     if (value === undefined || value === null || value === '') continue;
     const sent = typeProblem(extra.row, extra.key, 'string', { tracked });
-    if (sent || typeof value !== 'string' || !DECIMAL.test(value) || !isZero(value)) {
+    // A percentage may be written with its sign ("0%", Gate's withdraw_percent_on_chains); only zero passes.
+    const figure = typeof value === 'string' ? value.replace(/%$/, '') : value;
+    if (sent || typeof figure !== 'string' || !DECIMAL.test(figure) || !isZero(figure)) {
       throw unreadable(`${extra.field} is ${JSON.stringify(value)}, not absent, empty or zero`);
     }
   }
