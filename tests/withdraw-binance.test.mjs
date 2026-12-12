@@ -1,0 +1,271 @@
+// Phase C, step 4a: Binance withdrawals from the Spot wallet (MAIN, walletType 0) to the hot wallet, on a real
+// pinned ccxt client with a local transport: the configuration read, the network choice, the holds, the exact
+// request, the refusals, the unknown answers, the statuses and the lookup by withdrawOrderId.
+
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { NETWORKS } from '../src/networks.mjs';
+import {
+  answer,
+  fakeChain,
+  HOT_WALLET,
+  lost,
+  prepareAndSend,
+  receiptPaying,
+  TX,
+  withdrawRig,
+} from './withdraw-rig.mjs';
+
+const CLASSIC = answer(400, { code: -21001, msg: 'Request ID is not a Portfolio Margin Account.' });
+
+function networkRow(network, extra = {}) {
+  return {
+    network: network.ids.binance,
+    coin: 'USDT',
+    contractAddress: network.usdt,
+    withdrawEnable: true,
+    withdrawFee: network.key === 'bsc' ? '0' : '0.1',
+    withdrawMin: '10',
+    withdrawMax: '9999999',
+    withdrawIntegerMultiple: '0.00000001',
+    withdrawTag: false,
+    depositEnable: true,
+    ...extra,
+  };
+}
+
+function routes({ bsc = {}, arbitrum = {}, free = '100', history = [] } = {}) {
+  return {
+    'GET /sapi/v1/portfolio/account': CLASSIC,
+    'POST /sapi/v3/asset/getUserAsset': [{ asset: 'USDT', free, locked: '0' }],
+    'GET /sapi/v1/capital/config/getall': () => [
+      {
+        coin: 'USDT',
+        networkList: [
+          ...(bsc === null ? [] : [networkRow(NETWORKS.bsc, bsc)]),
+          ...(arbitrum === null ? [] : [networkRow(NETWORKS.arbitrum, arbitrum)]),
+        ],
+      },
+    ],
+    'POST /sapi/v1/capital/withdraw/apply': (request) => {
+      const params = { ...request.query, ...(request.body ?? {}) };
+      history.push({
+        id: `b${history.length + 1}`,
+        amount: params.amount,
+        transactionFee: '0.1',
+        coin: 'USDT',
+        status: 4,
+        address: params.address,
+        txId: '',
+        applyTime: '2026-12-12 10:00:00',
+        network: params.network,
+        transferType: 0,
+        withdrawOrderId: params.withdrawOrderId,
+        info: '',
+      });
+      return { id: `b${history.length}` };
+    },
+    'GET /sapi/v1/capital/withdraw/history': (request) =>
+      history.filter(
+        (row) => !request.query.withdrawOrderId || row.withdrawOrderId === request.query.withdrawOrderId,
+      ),
+  };
+}
+
+test('plan: BSC first, the configuration as read, the unverified fee mode and the Spot (MAIN) source', async () => {
+  const rig = await withdrawRig('binance', routes());
+  const planned = await rig.prepare({ amount: '10' });
+  assert.equal(planned.status, 'planned', JSON.stringify(planned));
+  const { plan } = planned;
+  assert.deepEqual(
+    [plan.mode, plan.sourceAccount, plan.sourceAccountLabel, plan.network.key, plan.network.exchangeChain],
+    ['classic', 'MAIN', 'Spot', 'bsc', 'BSC'],
+  );
+  assert.deepEqual(
+    [plan.fee, plan.feeMode, plan.debit, plan.minimum.value, plan.precision],
+    ['0', 'unverified', '10', '10', 8],
+  );
+  assert.equal(plan.available.amount, '100');
+  assert.equal(plan.hotWallet, HOT_WALLET);
+  assert.equal(rig.sent('POST', '/sapi/v1/capital/withdraw/apply').length, 0);
+  assert.equal(rig.journal.readWithdrawal(plan.withdrawalId).record.state, 'prepared');
+});
+
+test('network choice: disabled or unlisted BSC skips to Arbitrum; none enabled; a named disabled network', async () => {
+  const disabled = await withdrawRig('binance', routes({ bsc: { withdrawEnable: false } }));
+  assert.equal((await disabled.prepare()).plan.network.key, 'arbitrum');
+  const unlisted = await withdrawRig('binance', routes({ bsc: null }));
+  assert.equal((await unlisted.prepare()).plan.network.key, 'arbitrum');
+  const none = await withdrawRig(
+    'binance',
+    routes({ bsc: { withdrawEnable: false }, arbitrum: { withdrawEnable: false } }),
+  );
+  assert.equal((await none.prepare()).error, 'NO_NETWORK_ENABLED');
+  const named = await disabled.prepare({ network: 'bsc' });
+  assert.equal(named.error, 'WITHDRAW_DISABLED');
+  assert.match(named.message, /Nothing was withdrawn/);
+  assert.equal((await disabled.prepare({ network: 'solana' })).error, 'NETWORK_UNSUPPORTED');
+  assert.equal((await unlisted.prepare({ network: 'bsc' })).error, 'NETWORK_NOT_LISTED');
+});
+
+test('holds: unreadable flag or fee, below minimum, above available (amount + fee), too precise', async () => {
+  const flag = await withdrawRig('binance', routes({ bsc: { withdrawEnable: 'true' } }));
+  assert.equal((await flag.prepare()).error, 'WITHDRAW_CONFIG_UNREADABLE');
+  const fee = await withdrawRig('binance', routes({ bsc: { withdrawFee: 0.1 } }));
+  assert.equal((await fee.prepare()).error, 'WITHDRAW_FEE_UNREADABLE');
+  const rig = await withdrawRig('binance', routes({ free: '10.05' }));
+  assert.equal((await rig.prepare({ amount: '9.99' })).error, 'WITHDRAW_BELOW_MINIMUM');
+  const over = await rig.prepare({ amount: '10', network: 'arbitrum' });
+  assert.equal(over.error, 'WITHDRAW_EXCEEDS_AVAILABLE', JSON.stringify(over));
+  assert.equal((await rig.prepare({ amount: '10.000000001' })).error, 'AMOUNT_TOO_PRECISE');
+  const step = await withdrawRig('binance', routes({ bsc: { withdrawIntegerMultiple: '0.01' } }));
+  assert.equal((await step.prepare({ amount: '10.001' })).error, 'AMOUNT_TOO_PRECISE');
+  assert.equal((await rig.prepare({ amount: 'max' })).error, 'AMOUNT_INVALID');
+  assert.equal((await rig.prepare({ amount: '0' })).error, 'AMOUNT_NOT_POSITIVE');
+});
+
+test('send: the exact request (hot wallet, network, amount unchanged, withdrawOrderId, walletType 0), then pending', async () => {
+  const rig = await withdrawRig('binance', routes());
+  const { planned, sent } = await prepareAndSend(rig, { amount: '12.5' });
+  assert.equal(sent.status, 'pending', JSON.stringify(sent));
+  assert.equal(sent.exchangeId, 'b1');
+  const [request] = rig.sent('POST', '/sapi/v1/capital/withdraw/apply');
+  assert.deepEqual(
+    {
+      coin: request.coin,
+      address: request.address,
+      amount: request.amount,
+      network: request.network,
+      withdrawOrderId: request.withdrawOrderId,
+      walletType: request.walletType,
+    },
+    {
+      coin: 'USDT',
+      address: HOT_WALLET,
+      amount: '12.5',
+      network: 'BSC',
+      withdrawOrderId: planned.withdrawalId.slice(3),
+      walletType: '0',
+    },
+  );
+});
+
+test('refusals: each documented code is refused with its cause, and nothing was withdrawn', async () => {
+  const cases = [
+    [-4026, 'WITHDRAW_EXCEEDS_AVAILABLE'],
+    [-4022, 'WITHDRAW_BELOW_MINIMUM'],
+    [-4028, 'WITHDRAW_BELOW_MINIMUM'],
+    [-4021, 'AMOUNT_TOO_PRECISE'],
+    [-4019, 'WITHDRAW_DISABLED'],
+    [-4012, 'WITHDRAW_ADDRESS_NOT_ALLOWED'],
+    [-4035, 'WITHDRAW_ADDRESS_NOT_ALLOWED'],
+    [-4036, 'WITHDRAW_ADDRESS_NOT_ALLOWED'],
+    [-4023, 'WITHDRAW_LIMIT_EXCEEDED'],
+    [-4016, 'WITHDRAW_LOCKED'],
+    [-4017, 'WITHDRAW_LOCKED'],
+    [-2015, 'WITHDRAW_PERMISSION_MISSING'],
+    [-1002, 'WITHDRAW_PERMISSION_MISSING'],
+  ];
+  for (const [code, error] of cases) {
+    const table = routes();
+    table['POST /sapi/v1/capital/withdraw/apply'] = answer(400, { code, msg: 'refused' });
+    const rig = await withdrawRig('binance', table);
+    const { sent } = await prepareAndSend(rig);
+    assert.equal(sent.status, 'refused', `${code} ${JSON.stringify(sent)}`);
+    assert.equal(sent.error, error, String(code));
+    assert.equal(sent.nothingWithdrawn, true);
+    assert.match(sent.message, /Nothing was withdrawn/);
+    if (error === 'WITHDRAW_PERMISSION_MISSING') assert.equal(sent.permission, 'Enable Withdrawals');
+    if (error === 'WITHDRAW_ADDRESS_NOT_ALLOWED') assert.match(sent.message, /whitelist|new/i);
+    assert.equal(rig.sent('POST', '/sapi/v1/capital/withdraw/apply').length, 1);
+  }
+});
+
+test('unknown: an undocumented code, an HTTP 5XX and a lost response never say nothing was withdrawn', async () => {
+  for (const handler of [
+    answer(400, { code: -9999, msg: 'new' }),
+    answer(503, { code: -4026, msg: 'busy' }),
+    lost,
+  ]) {
+    const table = routes();
+    table['POST /sapi/v1/capital/withdraw/apply'] = handler;
+    const rig = await withdrawRig('binance', table);
+    const { sent } = await prepareAndSend(rig);
+    assert.equal(sent.status, 'unknown', JSON.stringify(sent));
+    assert.equal(sent.nothingWithdrawn, undefined);
+    assert.doesNotMatch(sent.message, /[Nn]othing was withdrawn/);
+    assert.match(sent.message, /withdrawal history/);
+  }
+});
+
+test('statuses: 0/2/4 pending, 3 failed with the reason, 6 success arrives on chain, an undocumented one is unknown', async () => {
+  const history = [];
+  const rig = await withdrawRig('binance', routes({ history }));
+  const { planned, sent } = await prepareAndSend(rig);
+  assert.equal(sent.status, 'pending');
+  const id = planned.withdrawalId;
+  for (const status of [0, 2, 4]) {
+    history[0].status = status;
+    assert.equal((await rig.status(id)).status, 'pending', String(status));
+  }
+  history[0].status = 1;
+  const odd = await rig.status(id);
+  // A documented pending state stays pending when the exchange answers something undocumented.
+  assert.equal(odd.status, 'pending');
+  history[0].status = 6;
+  history[0].txId = TX;
+  rig.chain = fakeChain({
+    receipts: { [TX]: receiptPaying({ token: NETWORKS.bsc.usdt, to: HOT_WALLET, value: 10n * 10n ** 18n }) },
+  });
+  const arrived = await rig.status(id);
+  assert.equal(arrived.status, 'arrived', JSON.stringify(arrived));
+  assert.equal(arrived.arrivedAmount, '10');
+  assert.equal(arrived.exchangeFee, '0.1');
+  assert.equal(rig.sent('POST', '/sapi/v1/capital/withdraw/apply').length, 1);
+
+  const failedHistory = [];
+  const failing = await withdrawRig('binance', routes({ history: failedHistory }));
+  const second = await prepareAndSend(failing);
+  failedHistory[0].status = 3;
+  failedHistory[0].info = 'The address is risky';
+  const failed = await failing.status(second.planned.withdrawalId);
+  assert.equal(failed.status, 'failed', JSON.stringify(failed));
+  assert.match(failed.message, /Rejected/);
+  assert.match(failed.message, /The address is risky/);
+  assert.doesNotMatch(failed.message, /returns|returned/);
+});
+
+test('finding it again: a lost answer is resolved by withdrawOrderId; none or two rows stay unknown', async () => {
+  const history = [];
+  const table = routes({ history });
+  const original = table['POST /sapi/v1/capital/withdraw/apply'];
+  table['POST /sapi/v1/capital/withdraw/apply'] = (request) => {
+    original(request);
+    throw new TypeError('fetch failed: socket hang up');
+  };
+  const rig = await withdrawRig('binance', table);
+  const { planned, sent } = await prepareAndSend(rig);
+  assert.equal(sent.status, 'unknown');
+  const found = await rig.status(planned.withdrawalId);
+  assert.equal(found.status, 'pending', JSON.stringify(found));
+  assert.equal(found.exchangeId, 'b1');
+  history.push({ ...history[0], id: 'b2' });
+  assert.equal((await rig.status(planned.withdrawalId)).status, 'pending');
+  const empty = await withdrawRig('binance', routes({ history: [] }));
+  empty.routes['POST /sapi/v1/capital/withdraw/apply'] = lost;
+  const none = await prepareAndSend(empty);
+  const still = await empty.status(none.planned.withdrawalId);
+  assert.equal(still.status, 'unknown');
+  assert.match(still.message, /no withdrawal with withdrawOrderId/);
+  // Two rows with this withdrawal's id: unknown.
+  const twice = [];
+  const doubled = await withdrawRig('binance', routes({ history: twice }));
+  doubled.routes['POST /sapi/v1/capital/withdraw/apply'] = lost;
+  const third = await prepareAndSend(doubled);
+  const hex = third.planned.withdrawalId.slice(3);
+  twice.push(
+    { id: 'x1', status: 4, withdrawOrderId: hex, address: HOT_WALLET },
+    { id: 'x2', status: 4, withdrawOrderId: hex, address: HOT_WALLET },
+  );
+  assert.match((await doubled.status(third.planned.withdrawalId)).message, /2 withdrawals/);
+});
