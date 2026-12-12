@@ -30,7 +30,7 @@ export function freshState(extra = {}) {
 }
 
 /**
- * `spec`: {exchange, label, feeMode, modes: [{name, mode, source, routes(state)}], sendRoute ('POST /path'),
+ * `spec`: {exchange, label, feeMode, modes: [{name, mode, source, routes(state), sendRoute?}], sendRoute ('POST /path'),
  * expectRequest(sent, plan) (assertions on the merged request parameters), refusal(code) (a route handler),
  * refusals: [[code, error, permission?]], undocumented (a code), statuses: {pending, failed, success, unknown},
  * setStatus(row, status, {tx, reason}), byClientId (a lost answer is found by fundkit's id), fee (the fee the
@@ -57,7 +57,7 @@ export function withdrawContract(spec) {
       assert.deepEqual([plan.fee, plan.feeMode], [spec.fee, spec.feeMode]);
       assert.equal(plan.hotWallet, HOT_WALLET);
       assert.equal(plan.available.amount, '100');
-      assert.equal(rig.sent(...spec.sendRoute.split(' ')).length, 0);
+      assert.equal(rig.sent(...(mode.sendRoute ?? spec.sendRoute).split(' ')).length, 0);
     });
 
     test(`${name}: network choice (disabled, unlisted, none, named) and the configuration holds`, async () => {
@@ -96,7 +96,7 @@ export function withdrawContract(spec) {
       const { rig } = await make();
       const { planned, sent } = await prepareAndSend(rig, { amount: '12.5' });
       assert.equal(sent.status, 'pending', JSON.stringify(sent));
-      const requests = rig.sent(...spec.sendRoute.split(' '));
+      const requests = rig.sent(...(mode.sendRoute ?? spec.sendRoute).split(' '));
       assert.equal(requests.length, 1);
       const record = rig.journal.readWithdrawal(planned.withdrawalId).record;
       spec.expectRequest(requests[0], planned.plan, record, mode);
@@ -122,7 +122,7 @@ export function withdrawContract(spec) {
         assert.equal(sent.status, 'unknown', JSON.stringify(sent));
         assert.equal(sent.nothingWithdrawn, undefined);
         assert.doesNotMatch(sent.message, /[Nn]othing was withdrawn/);
-        assert.equal(rig.sent(...spec.sendRoute.split(' ')).length, 1);
+        assert.equal(rig.sent(...(mode.sendRoute ?? spec.sendRoute).split(' ')).length, 1);
       }
     });
 
@@ -181,7 +181,7 @@ export function withdrawContract(spec) {
       const found = await rig.status(planned.withdrawalId);
       assert.equal(found.status, 'pending', JSON.stringify(found));
       assert.equal((await rig.confirm(planned.withdrawalId)).status, 'pending');
-      assert.equal(rig.sent(...spec.sendRoute.split(' ')).length, 1);
+      assert.equal(rig.sent(...(mode.sendRoute ?? spec.sendRoute).split(' ')).length, 1);
     });
   }
 }
