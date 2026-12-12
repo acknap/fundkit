@@ -227,8 +227,9 @@ export function createBitgetWithdrawals(client, transfers) {
       }
       const [row] = own;
       const problem = typeProblem(row, 'status', 'string', { tracked });
-      if (problem)
-        {return { state: 'unknown', exchangeText: `the Bitget withdrawal record status is ${problem}` };}
+      if (problem) {
+        return { state: 'unknown', exchangeText: `the Bitget withdrawal record status is ${problem}` };
+      }
       if (typeof row.toAddress === 'string' && !sameAddress(row.toAddress, plan.hotWallet)) {
         return {
           state: 'unknown',
