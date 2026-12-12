@@ -3,8 +3,12 @@
 // POST /withdrawals: the amount is sent unchanged and the fee mode is unverified.
 
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 import { NETWORKS } from '../src/networks.mjs';
+import { redact } from '../src/log.mjs';
+import { confirmWithdrawal } from '../src/withdrawals/run.mjs';
 import { answer, freshState, HOT_WALLET, withdrawContract } from './withdraw-contract.mjs';
 import { prepareAndSend, withdrawRig } from './withdraw-rig.mjs';
 
@@ -164,4 +168,81 @@ test('Gate: DONE with block_number 0 is not final yet (pending); the failure rea
   const failed = await rig.status(planned.withdrawalId);
   assert.equal(failed.status, 'failed');
   assert.match(failed.message, /address risk/);
+});
+
+// Follow-up spec v1, decision 2: Gate's parameter labels with HTTP 400 are a refusal that quotes Gate's message,
+// redacted as every exchange text is. The owner's live check (2026-12-12) saw INVALID_PARAM_VALUE at the send and
+// nothing was debited.
+const PARAMETER_LABELS = [
+  'INVALID_PARAM_VALUE',
+  'INVALID_ARGUMENT',
+  'INVALID_REQUEST_BODY',
+  'MISSING_REQUIRED_PARAM',
+  'BAD_REQUEST',
+  'INVALID_PROTOCOL',
+];
+const FAKE_SECRET = 'gate-fake-api-secret-0123456789abcdef';
+const SENDS = ['POST', '/api/v4/withdrawals'];
+
+/** Prepare, then approve through confirmWithdrawal with the session's redaction of FAKE_SECRET. */
+async function sendRedacted(rig) {
+  const planned = await rig.prepare();
+  const sent = await confirmWithdrawal({
+    journal: rig.journal,
+    withdrawalId: planned.withdrawalId,
+    adapterFor: async () => ({ adapter: rig.adapter }),
+    ask: async () => 'approved',
+    hotWallet: async () => HOT_WALLET,
+    makeChain: rig.chain,
+    scrub: (text) => redact(String(text), [FAKE_SECRET]),
+  });
+  return { planned, sent };
+}
+
+test("Gate: a parameter label with HTTP 400 is refused, quotes Gate's message, and redacts a secret in it", async () => {
+  for (const label of PARAMETER_LABELS) {
+    const message = `Invalid value for address, key ${FAKE_SECRET}`;
+    const state = freshState({ send: () => answer(400, { label, message }) });
+    const rig = await withdrawRig('gate', routesFor('classic')(state));
+    const { planned, sent } = await sendRedacted(rig);
+    assert.equal(sent.status, 'refused', `${label}: ${JSON.stringify(sent)}`);
+    assert.equal(sent.error, 'WITHDRAW_REFUSED', label);
+    assert.equal(sent.exchangeCode, label);
+    assert.equal(sent.nothingWithdrawn, true, label);
+    assert.match(sent.message, /Nothing was withdrawn/);
+    assert.ok(
+      sent.exchangeText.includes('Gate says "Invalid value for address, key [redacted]"'),
+      sent.exchangeText,
+    );
+    assert.ok(!JSON.stringify(sent).includes(FAKE_SECRET), `${label}: the result holds the secret`);
+    assert.equal(rig.sent(...SENDS).length, 1);
+    const file = fs.readFileSync(
+      path.join(rig.journal.withdrawalsDir, `${planned.withdrawalId}.json`),
+      'utf8',
+    );
+    assert.ok(!file.includes(FAKE_SECRET), `${label}: the record holds the secret`);
+    const { record } = rig.journal.readWithdrawal(planned.withdrawalId);
+    assert.equal(record.state, 'refused');
+    assert.equal(record.outcome.exchangeCode, label);
+    assert.match(record.outcome.exchangeText, /Gate says "Invalid value for address, key \[redacted\]"/);
+  }
+});
+
+test('Gate: DUPLICATE_REQUEST, ORDER_EXISTS, and a parameter label with another HTTP status stay unknown', async () => {
+  const cases = [
+    [400, 'DUPLICATE_REQUEST'],
+    [400, 'ORDER_EXISTS'],
+    [500, 'INVALID_PARAM_VALUE'],
+    [403, 'INVALID_PARAM_VALUE'],
+    [400, 'SOMETHING_NEW'],
+  ];
+  for (const [status, label] of cases) {
+    const state = freshState({ send: () => answer(status, { label, message: 'Invalid parameter value' }) });
+    const rig = await withdrawRig('gate', routesFor('classic')(state));
+    const { sent } = await prepareAndSend(rig);
+    assert.equal(sent.status, 'unknown', `${status} ${label}: ${JSON.stringify(sent)}`);
+    assert.equal(sent.nothingWithdrawn, undefined);
+    assert.doesNotMatch(sent.message, /[Nn]othing was withdrawn/);
+    assert.equal(rig.sent(...SENDS).length, 1);
+  }
 });

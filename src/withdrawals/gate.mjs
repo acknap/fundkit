@@ -25,13 +25,15 @@
 // - Error labels: BALANCE_NOT_ENOUGH; ADDRESS_NOT_USED "Address never being used in web console";
 //   API_WITHDRAW_DISABLED "API withdrawal operation is disabled temporarily"; WITHDRAWAL_OVER_LIMIT "Withdrawal limit
 //   exceeded"; READ_ONLY "API key is read-only"; FORBIDDEN "Account has no permission to request operation";
-//   IP_FORBIDDEN "Request IP not in whitelist".
+//   IP_FORBIDDEN "Request IP not in whitelist". Owner's live check 2026-12-12 (spot, BSC): ADDRESS_NOT_USED, then
+//   INVALID_PARAM_VALUE with HTTP 400 at the send, and nothing was debited; the parameter labels of PARAMETER_CODES
+//   with HTTP 400 are refused and quote Gate's message (follow-up spec v1, decision 2).
 
 import { compareDecimal } from '../amount.mjs';
 import { hold } from '../errors.mjs';
 import { COIN, contractMatches, integerOf, only, rowsOf, typeProblem } from '../venues/common.mjs';
 import { tracksWireTypes } from '../venues/wire.mjs';
-import { CLOCK_SLACK_MS } from '../transfers/common.mjs';
+import { CLOCK_SLACK_MS, errorBody } from '../transfers/common.mjs';
 import {
   configDecimal,
   configUnreadable,
@@ -70,6 +72,18 @@ const CODES = Object.freeze({
     text: 'IP_FORBIDDEN: Request IP not in whitelist',
     permission: "this server's IP on the key's IP whitelist",
   },
+});
+// Gate's parameter labels: with HTTP 400 a refusal (follow-up spec v1, decision 2) that quotes Gate's own message;
+// with any other HTTP status they stay unknown, as DUPLICATE_REQUEST and ORDER_EXISTS and every other label outside
+// CODES do. The HTTP status is `error.httpStatus` (src/transfers/http.mjs).
+const PARAMETER_TEXT = 'Gate refused a parameter of the request (HTTP 400)';
+const PARAMETER_CODES = Object.freeze({
+  INVALID_PARAM_VALUE: { cause: 'other', text: `INVALID_PARAM_VALUE: ${PARAMETER_TEXT}` },
+  INVALID_ARGUMENT: { cause: 'other', text: `INVALID_ARGUMENT: ${PARAMETER_TEXT}` },
+  INVALID_REQUEST_BODY: { cause: 'other', text: `INVALID_REQUEST_BODY: ${PARAMETER_TEXT}` },
+  MISSING_REQUIRED_PARAM: { cause: 'other', text: `MISSING_REQUIRED_PARAM: ${PARAMETER_TEXT}` },
+  BAD_REQUEST: { cause: 'other', text: `BAD_REQUEST: ${PARAMETER_TEXT}` },
+  INVALID_PROTOCOL: { cause: 'other', text: `INVALID_PROTOCOL: ${PARAMETER_TEXT}` },
 });
 const STATUS = Object.freeze({
   DONE: ['success', 'DONE: Completed'],
@@ -223,7 +237,14 @@ export function createGateWithdrawals(client, transfers) {
           withdraw_order_id: record.clientId,
         });
       } catch (error) {
-        return failedSend(LABEL, errorCode(error, 'label'), CODES, error);
+        const label = errorCode(error, 'label');
+        if (label === null || !Object.hasOwn(PARAMETER_CODES, label) || error?.httpStatus !== 400) {
+          return failedSend(LABEL, label, CODES, error);
+        }
+        const outcome = failedSend(LABEL, label, PARAMETER_CODES, error);
+        const message = errorBody(error)?.message;
+        if (typeof message !== 'string' || message === '') return outcome;
+        return { ...outcome, exchangeText: `${outcome.exchangeText}; Gate says "${message}"` };
       }
       if (typeof answer?.id !== 'string' || answer.id === '') {
         return { state: 'unknown', exchangeText: 'the Gate answer carries no withdrawal id' };
