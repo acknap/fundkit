@@ -204,6 +204,7 @@ async function safely(label, fn, scrub) {
   } catch (error) {
     return {
       state: 'unknown',
+      readFailed: true,
       exchangeText: `the ${label} call failed (${scrub(error?.message ?? String(error))})`,
     };
   }
@@ -465,8 +466,13 @@ async function resolveRecord({ journal, record, adapter, makeChain, scrub, now }
   if (outcome.state === 'success') outcome = await arrival(record, outcome, makeChain);
   const checkedAt = new Date(now()).toISOString();
   let updated;
-  if (outcome.state === 'unknown' && record.state === 'pending') {
-    // A documented pending state stays pending until the exchange or the chain says more.
+  if (
+    outcome.state === 'unknown' &&
+    record.state === 'pending' &&
+    (outcome.readFailed || outcome.notListed)
+  ) {
+    // A documented pending state stays pending while the exchange cannot be read or does not list the withdrawal
+    // (yet); an undocumented status, or a hash that does not pay the hot wallet, is unknown.
     updated = { ...record, outcome: { ...record.outcome, checkedAt, lastCheck: outcome.exchangeText } };
   } else {
     updated = {

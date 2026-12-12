@@ -219,6 +219,7 @@ export function createBitgetWithdrawals(client, transfers) {
       if (own.length !== 1) {
         return {
           state: 'unknown',
+          notListed: own.length === 0,
           exchangeText:
             own.length === 0
               ? `the Bitget withdrawal records list no withdrawal with clientOid ${record.clientId} yet`

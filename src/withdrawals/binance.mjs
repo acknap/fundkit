@@ -227,6 +227,7 @@ export function createBinanceWithdrawals(client, transfers) {
       if (own.length !== 1) {
         return {
           state: 'unknown',
+          notListed: own.length === 0,
           exchangeText:
             own.length === 0
               ? `the Binance withdrawal history lists no withdrawal with withdrawOrderId ${record.clientId} yet`

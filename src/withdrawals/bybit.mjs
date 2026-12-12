@@ -243,6 +243,7 @@ export function createBybitWithdrawals(client, transfers) {
         if (own.length === 1) return rowOutcome(own[0]);
         return {
           state: 'unknown',
+          notListed: own.length === 0,
           exchangeId: id,
           exchangeText: `Bybit accepted the withdrawal (id ${id}) but its withdrawal records list ${own.length === 0 ? 'it not yet' : `it ${own.length} times`}`,
         };
@@ -274,6 +275,7 @@ export function createBybitWithdrawals(client, transfers) {
       if (row) return { ...rowOutcome(row), historyId: String(row.withdrawId) };
       return {
         state: 'unknown',
+        notListed: true,
         exchangeText: `the Bybit withdrawal records show ${reason}${complete ? '' : ' in the pages read'}`,
       };
     },

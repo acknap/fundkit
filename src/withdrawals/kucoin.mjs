@@ -300,6 +300,7 @@ export function createKucoinWithdrawals(client, transfers) {
         if (rowsFound.length === 1) return rowOutcome(rowsFound[0]);
         return {
           state: 'unknown',
+          notListed: rowsFound.length === 0,
           ...(id ? { exchangeId: id } : {}),
           exchangeText: `the KuCoin withdrawal history lists ${rowsFound.length === 0 ? 'no' : rowsFound.length} withdrawals ${what}${complete ? '' : ' in the pages read'}`,
         };
@@ -332,6 +333,7 @@ export function createKucoinWithdrawals(client, transfers) {
       if (row) return { ...rowOutcome(row), historyId: String(row.id) };
       return {
         state: 'unknown',
+        notListed: true,
         exchangeText: `the KuCoin withdrawal history shows ${reason}${complete ? '' : ' in the pages read'}`,
       };
     },

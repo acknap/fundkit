@@ -210,8 +210,9 @@ test('statuses: 0/2/4 pending, 3 failed with the reason, 6 success arrives on ch
   }
   history[0].status = 1;
   const odd = await rig.status(id);
-  // A documented pending state stays pending when the exchange answers something undocumented.
-  assert.equal(odd.status, 'pending');
+  // An undocumented status is unknown, even after a documented pending one.
+  assert.equal(odd.status, 'unknown');
+  assert.doesNotMatch(odd.message, /[Nn]othing was withdrawn/);
   history[0].status = 6;
   history[0].txId = TX;
   rig.chain = fakeChain({
@@ -250,7 +251,8 @@ test('finding it again: a lost answer is resolved by withdrawOrderId; none or tw
   assert.equal(found.status, 'pending', JSON.stringify(found));
   assert.equal(found.exchangeId, 'b1');
   history.push({ ...history[0], id: 'b2' });
-  assert.equal((await rig.status(planned.withdrawalId)).status, 'pending');
+  // Two rows with this withdrawal's id: no single candidate, so unknown (decision 8).
+  assert.equal((await rig.status(planned.withdrawalId)).status, 'unknown');
   const empty = await withdrawRig('binance', routes({ history: [] }));
   empty.routes['POST /sapi/v1/capital/withdraw/apply'] = lost;
   const none = await prepareAndSend(empty);

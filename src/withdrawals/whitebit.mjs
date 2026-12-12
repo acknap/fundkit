@@ -94,12 +94,14 @@ export function createWhitebitWithdrawals(client, transfers) {
       const id = network.ids.whitebit;
       const assets = await client.v4PublicGetAssets();
       const asset = assets?.[COIN];
-      if (asset === null || typeof asset !== 'object')
-        {throw hold('BAD_RESPONSE', 'the WhiteBIT asset list has no USDT');}
+      if (asset === null || typeof asset !== 'object') {
+        throw hold('BAD_RESPONSE', 'the WhiteBIT asset list has no USDT');
+      }
       const withdraws = asset.networks?.withdraws;
       if (!Array.isArray(withdraws)) throw configUnreadable(LABEL, network, 'networks.withdraws', 'missing');
-      if (!withdraws.includes(id))
-        {throw hold('NETWORK_NOT_LISTED', `WhiteBIT lists no USDT withdrawals on ${id}`);}
+      if (!withdraws.includes(id)) {
+        throw hold('NETWORK_NOT_LISTED', `WhiteBIT lists no USDT withdrawals on ${id}`);
+      }
       if (
         typeof asset.can_withdraw !== 'boolean' ||
         typeProblem(asset, 'can_withdraw', 'boolean', { tracked })
@@ -212,6 +214,7 @@ export function createWhitebitWithdrawals(client, transfers) {
       if (own.length !== 1) {
         return {
           state: 'unknown',
+          notListed: own.length === 0,
           exchangeText:
             own.length === 0
               ? `the WhiteBIT history lists no withdrawal with uniqueId ${record.clientId} yet`

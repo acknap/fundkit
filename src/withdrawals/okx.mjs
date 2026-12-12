@@ -235,6 +235,7 @@ export function createOkxWithdrawals(client, transfers) {
       if (own.length !== 1) {
         return {
           state: 'unknown',
+          notListed: own.length === 0,
           exchangeText:
             own.length === 0
               ? `the OKX withdrawal history lists no withdrawal with clientId ${record.clientId} yet`

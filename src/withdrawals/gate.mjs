@@ -255,6 +255,7 @@ export function createGateWithdrawals(client, transfers) {
       if (own.length !== 1) {
         return {
           state: 'unknown',
+          notListed: own.length === 0,
           ...(id ? { exchangeId: id } : {}),
           exchangeText:
             own.length === 0
