@@ -28,10 +28,11 @@ export const lost = () => {
 export function fakeChain({ receipts = {}, fail = false } = {}) {
   return () => ({
     async checkChainId() {
-      if (fail)
-        {throw Object.assign(new Error('could not read the chain id (fetch failed)'), {
+      if (fail) {
+        throw Object.assign(new Error('could not read the chain id (fetch failed)'), {
           code: 'RPC_UNAVAILABLE',
-        });}
+        });
+      }
     },
     async receipt(hash) {
       const entry = receipts[hash];

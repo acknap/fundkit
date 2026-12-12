@@ -43,8 +43,9 @@ function checkAmount(amount) {
         `supported for withdrawals). ${NOTHING_WITHDRAWN}`,
     );
   }
-  if (isZero(amount))
-    {throw hold('AMOUNT_NOT_POSITIVE', `the amount must be greater than zero. ${NOTHING_WITHDRAWN}`);}
+  if (isZero(amount)) {
+    throw hold('AMOUNT_NOT_POSITIVE', `the amount must be greater than zero. ${NOTHING_WITHDRAWN}`);
+  }
 }
 
 /**
@@ -572,11 +573,12 @@ export async function confirmWithdrawal({
         return withdrawalAnswer(record);
       }
       const resolved = await adapterFor(record.exchange);
-      if (resolved.needed)
-        {return {
+      if (resolved.needed) {
+        return {
           ...withdrawalAnswer(record),
           note: `${NEVER_AGAIN}; its state is read once the keys are connected.`,
-        };}
+        };
+      }
       return await resolveRecord({ journal, record, adapter: resolved.adapter, makeChain, scrub, now });
     }
     const { plan } = record;
