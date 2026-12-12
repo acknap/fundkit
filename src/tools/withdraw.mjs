@@ -141,8 +141,9 @@ export function createWithdrawTools({
       scrub,
       now,
     });
-    if (answer.withdrawalId)
-      {log(`withdrawal ${answer.withdrawalId}: planned (${exchange} ${answer.plan.network.key})`);}
+    if (answer.withdrawalId) {
+      log(`withdrawal ${answer.withdrawalId}: planned (${exchange} ${answer.plan.network.key})`);
+    }
     return answer;
   }
 
