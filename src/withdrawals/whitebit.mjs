@@ -18,6 +18,17 @@
 //   (seconds), amount, fee, status, network, transactionHash}. Withdraw status codes: Pending 1, 2, 6, 10-17;
 //   Successful 3, 7; Canceled 4 "(final; the amount returns to the balance)"; Unconfirmed by user 5; AML frozen 21;
 //   AML wait 26 "Not final"; Partially successful 18.
+// - The name of the history's id field (filter and row) is disputed among WhiteBIT's own sources (spec version 2,
+//   decision 5): `unique_id` on the documentation site above (its OpenAPI document openapi/private/main_api_v4.yaml,
+//   read 2026-12-12, last modified 2026-12-11; the name came from a bulk rename in the `docs` repository on
+//   2026-03-18), `uniqueId` in https://github.com/whitebit-exchange/api-docs at commit
+//   fc217867a35de12118319c1ced7b1ae126b328e8 (pages/private/http-main-v4.mdx lines 1092 and 1152: `"uniqueId": null,
+//   // unique Id of deposit`), in WhiteBIT's Go SDK (module/account/main_account/history.go:20 and :47) and in ccxt
+//   4.5.95 (ts/src/whitebit.ts:3228, `this.safeString (transaction, 'uniqueId')`). In the owner's live check on
+//   2026-12-12 a withdrawal that arrived on chain was never matched by `row.unique_id` over 12 filtered reads. No
+//   source says what WhiteBIT does with a request field it does not know, so no request carries `uniqueId`: fundkit
+//   reads with the documented `unique_id` filter, matches a row by either field, and when that answer lists no row
+//   with the id it reads once more without an id filter (the newest 100 USDT withdrawals).
 // - api-reference/market-data/asset-status-list: GET /api/v4/public/assets: USDT {can_withdraw, networks.withdraws,
 //   limits.withdraw[network].min, min_withdraw, currency_precision}.
 // - api-reference/market-data/fee: GET /api/v4/public/fee: per asset {is_withdrawal, is_api_withdrawal, withdraw
@@ -198,26 +209,35 @@ export function createWhitebitWithdrawals(client, transfers) {
       };
     },
 
-    /** The history record with this withdrawal's uniqueId (decision 5). */
+    /**
+     * The history record with this withdrawal's id in `unique_id` or `uniqueId` (decision 5, header comment): the
+     * read with the documented `unique_id` filter, then, when it lists no row with the id, one read without an id
+     * filter (the newest 100 USDT withdrawals). Rows are counted in the read that found them.
+     */
     async resolve(record) {
       const { plan } = record;
-      const answer = await client.v4PrivatePostMainAccountHistory({
-        transactionMethod: 2,
-        ticker: COIN,
-        unique_id: record.clientId,
-        limit: 100,
-        offset: 0,
-      });
-      const own = rowsOf(answer?.records, 'the WhiteBIT withdrawal history').filter(
-        (row) => row.unique_id === record.clientId,
-      );
+      const read = async (filter) =>
+        rowsOf(
+          (
+            await client.v4PrivatePostMainAccountHistory({
+              transactionMethod: 2,
+              ticker: COIN,
+              ...filter,
+              limit: 100,
+              offset: 0,
+            })
+          )?.records,
+          'the WhiteBIT withdrawal history',
+        ).filter((row) => row?.unique_id === record.clientId || row?.uniqueId === record.clientId);
+      let own = await read({ unique_id: record.clientId });
+      if (own.length === 0) own = await read({});
       if (own.length !== 1) {
         return {
           state: 'unknown',
           notListed: own.length === 0,
           exchangeText:
             own.length === 0
-              ? `the WhiteBIT history lists no withdrawal with uniqueId ${record.clientId} yet`
+              ? `the WhiteBIT history lists no withdrawal with uniqueId ${record.clientId} yet (read with the unique_id filter, then the newest 100 USDT withdrawals without it)`
               : `the WhiteBIT history lists ${own.length} withdrawals with uniqueId ${record.clientId}`,
         };
       }

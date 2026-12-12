@@ -55,8 +55,51 @@ function routes(history) {
   };
 }
 
+/**
+ * WhiteBIT on Arbitrum One whose history rows carry the id as `uniqueId` and whose filtered read (`unique_id`) lists
+ * no row (spec version 2, decision 5): the withdrawal is found by the second read, without an id filter.
+ */
+function whitebitRoutes(history) {
+  const id = network.ids.whitebit;
+  return {
+    'POST /api/v4/main-account/balance': { main_balance: '100', pending_deposit_amount: '0' },
+    'GET /api/v4/public/assets': {
+      USDT: {
+        can_withdraw: true,
+        min_withdraw: '1',
+        networks: { deposits: [id], withdraws: [id], default: 'ERC20' },
+        limits: { withdraw: { [id]: { min: '1' } }, deposit: {} },
+        currency_precision: 6,
+      },
+    },
+    'GET /api/v4/public/fee': {
+      [`USDT (${id})`]: {
+        is_withdrawal: true,
+        is_api_withdrawal: true,
+        withdraw: { fixed: '1', flex: null },
+      },
+    },
+    'POST /api/v4/main-account/withdraw-pay': (request) => {
+      history.push({
+        address: request.body.address,
+        uniqueId: request.body.uniqueId,
+        amount: request.body.amount,
+        fee: '1',
+        status: 1,
+        network: request.body.network,
+        transactionHash: null,
+      });
+      return { status: 201, text: '[]' };
+    },
+    'POST /api/v4/main-account/history': (request) => {
+      const records = request.body.unique_id ? [] : history;
+      return { limit: 100, offset: 0, records, total: records.length };
+    },
+  };
+}
+
 test(
-  'arrival on chain: paid, paid elsewhere, reverted, unmined, no hash, RPC down',
+  'arrival on chain: paid, paid elsewhere, reverted, unmined, no hash, RPC down; a WhiteBIT row with uniqueId',
   { timeout: 120_000 },
   async (t) => {
     const anvil = await startAnvil({ chainId: network.chainId });
@@ -136,5 +179,21 @@ test(
     const down = await withdrawalWith(paid, { rpc: { FUNDKIT_RPC_ARBITRUM: 'http://127.0.0.1:9' } });
     assert.equal(down.status, 'pending', JSON.stringify(down));
     assert.match(down.message, /chain was not read/);
+
+    // WhiteBIT: a history row that carries the id as `uniqueId`, found by the second read, with a success status and
+    // the hash of a transaction that pays the hot wallet: arrived, with the chain's amount and the record's fee.
+    const whitebitHistory = [];
+    const whitebit = await withdrawRig('whitebit', whitebitRoutes(whitebitHistory));
+    whitebit.chain = (net) => createChain(net, { env });
+    const sentToWhitebit = await prepareAndSend(whitebit, { amount: '10', network: 'arbitrum' });
+    assert.equal(sentToWhitebit.sent.status, 'pending', JSON.stringify(sentToWhitebit.sent));
+    const whitebitPaid = await pay(HOT_WALLET, 10_000_000n);
+    whitebitHistory[0].status = 3;
+    whitebitHistory[0].transactionHash = whitebitPaid;
+    const whitebitArrived = await whitebit.status(sentToWhitebit.planned.withdrawalId);
+    assert.equal(whitebitArrived.status, 'arrived', JSON.stringify(whitebitArrived));
+    assert.equal(whitebitArrived.arrivedAmount, '10');
+    assert.equal(whitebitArrived.exchangeFee, '1');
+    assert.equal(whitebitArrived.txHash, whitebitPaid);
   },
 );

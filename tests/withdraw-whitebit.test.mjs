@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { NETWORKS } from '../src/networks.mjs';
-import { answer, freshState, HOT_WALLET, withdrawContract } from './withdraw-contract.mjs';
+import { answer, freshState, HOT_WALLET, lost, withdrawContract } from './withdraw-contract.mjs';
 import { prepareAndSend, withdrawRig } from './withdraw-rig.mjs';
 
 const fail = (code) =>
@@ -55,22 +55,29 @@ function routes(state) {
     ),
     'POST /api/v4/main-account/withdraw-pay': (request) => {
       if (state.send) return state.send(request);
-      state.history.push(row(request.body));
+      state.history.push(row(request.body, state.idField));
       return { status: 201, text: '[]' };
     },
+    // The three ways WhiteBIT may answer (spec version 2, decision 5): `filter` 'applied' (rows carry `unique_id`
+    // and the filter applies, the documentation site), 'ignored' (rows carry `uniqueId` and the unknown
+    // `unique_id` filter is ignored: every USDT withdrawal row), 'empty' (rows carry `uniqueId` and a filtered read
+    // lists no row; a read without the filter lists every row).
     'POST /api/v4/main-account/history': (request) => {
-      const records = state.history.filter(
-        (entry) => !request.body.unique_id || entry.unique_id === request.body.unique_id,
-      );
+      const filter = request.body.unique_id;
+      const mode = state.filter ?? 'applied';
+      let records = state.history;
+      if (filter && mode === 'applied') records = records.filter((entry) => entry.unique_id === filter);
+      if (filter && mode === 'empty') records = [];
       return { limit: 100, offset: 0, records, total: records.length };
     },
   };
 }
 
-function row(body) {
+/** A history row; `idField` names the field that carries the withdrawal's id (`unique_id` by default). */
+function row(body, idField = 'unique_id') {
   return {
     address: body.address,
-    unique_id: body.uniqueId,
+    [idField]: body.uniqueId,
     createdAt: Math.floor(Date.now() / 1000),
     currency: 'Tether US',
     ticker: 'USDT',
@@ -163,4 +170,93 @@ test('WhiteBIT: 403 is a missing permission, a validation answer with code 0 is 
   assert.equal(failed.status, 'failed');
   assert.equal(failed.fundsReturned, true);
   assert.match(failed.message, /returns to the account balance/);
+});
+
+// Spec version 2, decision 5 (the owner's live check on 9c5b37f, 2026-12-12: an arrived withdrawal stayed pending,
+// the filtered history read never listed a row with `unique_id`): WhiteBIT's own sources disagree on the name of the
+// history's id field. A row is the withdrawal's when `unique_id` or `uniqueId` equals its id; when the filtered read
+// lists none, fundkit reads once more without an id filter.
+const HISTORY = 'POST /api/v4/main-account/history';
+
+async function sentWith(extra) {
+  const state = freshState(extra);
+  const rig = await withdrawRig('whitebit', routes(state));
+  const { planned, sent } = await prepareAndSend(rig);
+  assert.equal(sent.status, 'pending', JSON.stringify(sent));
+  return { rig, state, planned };
+}
+
+test('WhiteBIT history: rows with unique_id and the filter applied are found by the first read, one request', async () => {
+  const { rig, state, planned } = await sentWith({ filter: 'applied' });
+  state.history[0].status = 1;
+  const pending = await rig.status(planned.withdrawalId);
+  assert.equal(pending.status, 'pending', JSON.stringify(pending));
+  assert.equal(pending.exchangeStatus, '1');
+  const reads = rig.sent(...HISTORY.split(' '));
+  assert.equal(reads.length, 1);
+  assert.equal(reads[0].unique_id, planned.withdrawalId);
+});
+
+test('WhiteBIT history: rows with uniqueId and the filter ignored are found by the first read', async () => {
+  const { rig, state, planned } = await sentWith({ filter: 'ignored', idField: 'uniqueId' });
+  // Another withdrawal's row is in the same unfiltered answer.
+  state.history.push({ ...state.history[0], uniqueId: `wd-${'0'.repeat(32)}`, status: 4 });
+  state.history[0].status = 6;
+  const pending = await rig.status(planned.withdrawalId);
+  assert.equal(pending.status, 'pending', JSON.stringify(pending));
+  assert.equal(pending.exchangeStatus, '6');
+  assert.equal(rig.sent(...HISTORY.split(' ')).length, 1);
+});
+
+test('WhiteBIT history: rows with uniqueId and an empty filtered answer are found by the second read, without an id filter', async () => {
+  const { rig, state, planned } = await sentWith({ filter: 'empty', idField: 'uniqueId' });
+  state.history[0].status = 2;
+  const pending = await rig.status(planned.withdrawalId);
+  assert.equal(pending.status, 'pending', JSON.stringify(pending));
+  assert.equal(pending.exchangeStatus, '2');
+  const reads = rig.sent(...HISTORY.split(' '));
+  assert.equal(reads.length, 2);
+  assert.equal(reads[0].unique_id, planned.withdrawalId);
+  const { transactionMethod, ticker, limit, offset } = reads[1];
+  assert.deepEqual(
+    { transactionMethod, ticker, limit, offset },
+    { transactionMethod: 2, ticker: 'USDT', limit: 100, offset: 0 },
+  );
+  assert.equal(Object.hasOwn(reads[1], 'unique_id'), false);
+  for (const read of reads) assert.equal(Object.hasOwn(read, 'uniqueId'), false);
+  // A failed status found by the second read: failed, the amount returns.
+  state.history[0].status = 4;
+  assert.equal((await rig.status(planned.withdrawalId)).status, 'failed');
+});
+
+test('WhiteBIT history: neither read lists the id: pending stays pending, unknown stays unknown', async () => {
+  const { rig, state, planned } = await sentWith({ filter: 'empty', idField: 'uniqueId' });
+  state.history.length = 0;
+  const still = await rig.status(planned.withdrawalId);
+  assert.equal(still.status, 'pending', JSON.stringify(still));
+  assert.equal(rig.sent(...HISTORY.split(' ')).length, 2);
+  const record = rig.journal.readWithdrawal(planned.withdrawalId).record;
+  assert.match(record.outcome.lastCheck, /lists no withdrawal with uniqueId/);
+  const lostState = freshState({ send: lost });
+  const lostRig = await withdrawRig('whitebit', routes(lostState));
+  const second = await prepareAndSend(lostRig);
+  assert.equal(second.sent.status, 'unknown');
+  const unknown = await lostRig.status(second.planned.withdrawalId);
+  assert.equal(unknown.status, 'unknown', JSON.stringify(unknown));
+  assert.match(unknown.message, /lists no withdrawal with uniqueId/);
+  assert.doesNotMatch(unknown.message, /[Nn]othing was withdrawn/);
+});
+
+test('WhiteBIT history: more than one row with the id over both spellings is unknown, in either read', async () => {
+  for (const filter of ['ignored', 'empty']) {
+    const { rig, state, planned } = await sentWith({ filter, idField: 'uniqueId' });
+    state.history.push({ ...state.history[0], uniqueId: undefined, unique_id: planned.withdrawalId });
+    const doubled = await rig.status(planned.withdrawalId);
+    assert.equal(doubled.status, 'unknown', `${filter}: ${JSON.stringify(doubled)}`);
+    assert.match(doubled.message, /2 withdrawals with uniqueId/);
+  }
+  // One row carrying the id in both fields is one row.
+  const { rig, state, planned } = await sentWith({ filter: 'ignored', idField: 'uniqueId' });
+  state.history[0].unique_id = planned.withdrawalId;
+  assert.equal((await rig.status(planned.withdrawalId)).status, 'pending');
 });
