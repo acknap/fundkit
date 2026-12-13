@@ -78,11 +78,11 @@ process (T3 Code stops the process of an idle thread), the next call asks for th
 
 | Tool | What it does |
 | --- | --- |
-| `topup_prepare` | plans a top-up (`exchange`, exact decimal `amount`, optional `network`, optional `thenToTrading`): reads the deposit address from your account and the hot wallet's USDT and native coin on that network; returns a plan that expires in 15 minutes, or a hold with its reason. Sends nothing |
+| `topup_prepare` | plans a top-up (`exchange`, exact decimal `amount`, optional `network`, `thenToTrading`, default `true`): reads the deposit address from your account and the hot wallet's USDT and native coin on that network; returns a plan that expires in 15 minutes, or a hold with its reason. Sends nothing |
 | `topup_confirm` | opens the one confirmation card for a plan; only if you approve it, checks the plan again, signs and broadcasts exactly once, and returns the hash and an explorer link. Call it alone, never in the same batch as other tool calls |
-| `topup_status` | the on-chain receipt and the exchange's deposit record by transaction hash: `pending`, `credited`, `held`, `failed` or `unknown` |
-| `exchange_balances` | the account mode, the deposit and trading accounts, the USDT available in the one and transferable out of the other, and whether a transfer is needed. Moves nothing |
-| `exchange_transfer` | moves USDT at once (`to_trading` or `to_deposit`, an exact `amount` or `"max"`), no card: `done`, `pending`, `refused` (nothing moved) or `unknown` |
+| `topup_status` | the on-chain receipt and the exchange's deposit record by transaction hash: `pending`, `credited` (Binance: `depositLocked` until it unlocks the deposit), `held`, `failed` or `unknown`; `then`: the automatic transfer |
+| `exchange_balances` | the account mode, the deposit and trading accounts, the USDT available in the one and transferable out of the other (KuCoin Classic: also the spot account), and whether a transfer is needed. Moves nothing |
+| `exchange_transfer` | moves USDT at once (`to_trading` or `to_deposit`, an exact `amount` or `"max"`; KuCoin Classic: `from: "spot"`), no card: `done`, `pending`, `refused` (nothing moved) or `unknown` |
 | `exchange_transfer_status` | the state of a transfer (`tr-…`) from the exchange; never sends |
 | `withdraw_prepare` | plans a withdrawal to the hot wallet (`exchange`, the exact `amount` that must arrive, optional `network`; no address input): the fee, its mode, the available USDT; sends nothing |
 | `withdraw_confirm` | opens the one card for a withdrawal plan; only if you approve it, checks again and sends it to the exchange exactly once |
@@ -124,10 +124,10 @@ Details: [Exactly once](docs/reference.md#exactly-once) and the sections after i
 
 ## Transfers between accounts
 
-Ask Claude "move 5 USDT to my OKX trading account", or prepare a top-up with `thenToTrading` (the card says so). A
-transfer never asks for more than the account holds or the exchange reports as transferable, is journaled and sent
-at most once, and is `done` only on the exchange's own evidence; anything uncertain is `unknown`. Account pairs and
-rules: [Transfers between accounts](docs/reference.md#transfers-between-accounts).
+After a credited top-up fundkit moves the USDT to the trading account by itself (`thenToTrading`, default `true`, on the card):
+on KuCoin Classic from the account the deposit landed in (`MAIN`, or spot `TRADE`), on Binance once the deposit is unlocked.
+Or ask Claude "move 5 USDT to my OKX trading account" (USDT in KuCoin Classic spot: `from: "spot"`). A transfer is sent at most
+once, never for more than is available, `done` only on the exchange's evidence, else `unknown`: [Transfers between accounts](docs/reference.md#transfers-between-accounts).
 
 ## Withdrawals to the hot wallet
 
@@ -145,6 +145,6 @@ rules, codes and the live results: [Withdrawals to the hot wallet](docs/referenc
 - [Reference](docs/reference.md): networks, every tool result field, the network fee, the card and its log lines,
   how fundkit sends exactly once, exchange statuses and fields, and every hold and refusal code.
 - [Secrets](docs/secrets.md): the Doppler config, key permissions, private cards, the intake, refused values.
-- [Troubleshooting](docs/troubleshooting.md): too little BNB or ETH, unblocking a held wallet, a wallet lock that
-  will not clear, a damaged journal, transfer or withdrawal record, and an unknown withdrawal.
+- [Troubleshooting](docs/troubleshooting.md): too little BNB or ETH, unblocking a held wallet, a stuck wallet lock,
+  a damaged record, an unknown withdrawal, a locked Binance deposit and USDT in KuCoin's spot account.
 - [Development](docs/development.md): tests (with anvil from Foundry 1.10.1), lint, format and pinned dependencies.

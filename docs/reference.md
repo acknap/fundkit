@@ -73,11 +73,11 @@ fundkit reads the token's `decimals()` on-chain and holds if it differs from thi
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
-| `topup_prepare` | `exchange` (`binance`, `bybit`, `okx`, `gate`, `bitget`, `kucoin`, `mexc` or `whitebit`), `amount` (exact decimal string, e.g. `"2"`), `network?` (`bsc`/`arbitrum`), `thenToTrading?` (default `false`; see [Transfers between accounts](#transfers-between-accounts)) | a plan: plan id, hot-wallet address, exchange, network and chain id, token contract, deposit address with its source and UTC read time, amount, hot-wallet USDT balance on the plan's network only (`hotWalletBalance`, with `hotWalletBalanceNetwork` naming the network key; the card shows `Hot-wallet USDT balance on BNB Smart Chain (BEP20): 5 USDT`), the hot wallet's native coin and the network fee on that network (`hotWalletGas`, see [Network fee](#network-fee)), deposit minimum (or `Destination deposit minimum unknown.`; a published minimum of zero reads `no minimum above zero published (<field>: 0)`), the Binance `depositDust` threshold when published, `tokenContractNote` (`Token contract not confirmed by <Exchange>.`, also on the card) when the exchange publishes no USDT contract for the network, expiry (15 minutes), plan hash; or a hold with its code and reason |
+| `topup_prepare` | `exchange` (`binance`, `bybit`, `okx`, `gate`, `bitget`, `kucoin`, `mexc` or `whitebit`), `amount` (exact decimal string, e.g. `"2"`), `network?` (`bsc`/`arbitrum`), `thenToTrading?` (default `true`: the automatic transfer after the credit; `false`: none; see [After a top-up](#after-a-top-up)) | a plan: plan id, hot-wallet address, exchange, network and chain id, token contract, deposit address with its source and UTC read time, amount, hot-wallet USDT balance on the plan's network only (`hotWalletBalance`, with `hotWalletBalanceNetwork` naming the network key; the card shows `Hot-wallet USDT balance on BNB Smart Chain (BEP20): 5 USDT`), the hot wallet's native coin and the network fee on that network (`hotWalletGas`, see [Network fee](#network-fee)), deposit minimum (or `Destination deposit minimum unknown.`; a published minimum of zero reads `no minimum above zero published (<field>: 0)`), the Binance `depositDust` threshold when published, `tokenContractNote` (`Token contract not confirmed by <Exchange>.`, also on the card) when the exchange publishes no USDT contract for the network, expiry (15 minutes), plan hash; or a hold with its code and reason |
 | `topup_confirm` | `planId` | opens exactly one confirmation card with every plan field; the card waits for the owner until the plan expires. Only on approval: checks the expiry, re-reads the deposit address (it must be identical), checks decimals and balance, reads the native coin again against the fee it signs with (`INSUFFICIENT_GAS`), signs, journals the signed transaction, broadcasts it once. Call it alone, never in the same batch as other tool calls (see [The confirmation card](#the-confirmation-card)). Returns `status: "sent"`, the transaction hash and an explorer link. A repeated confirm returns the first hash and sends nothing |
-| `topup_status` | `planId` | the on-chain receipt (read by hash for every journaled transaction) and the exchange's deposit record matched by transaction hash: `pending`, `credited` (with `amount`, or `amount: null` and `amountUnavailable` when the exchange's amount is missing or not a decimal string), `held` (with the exchange's own status text; also when the exchange rejected or rolled back the deposit), `failed` (only when the receipt's status is explicitly reverted and the exchange lists no deposit with the hash), or `unknown` (no receipt, or a receipt without a recognisable status, on this RPC node and no deposit record at the exchange; a reverted receipt that the exchange contradicts or that could not be checked against the exchange; the answer points to the explorer link) |
-| `exchange_balances` | `exchange` | the detected `mode`, the `deposit` account (`account`, `availableUSDT`, `field`), the `trading` account (`account`, `transferableUSDT`, `field`) and `transferNeeded`; a figure that cannot be read is `null` with its `error` code and `message` on its account, and `unreadable` names it, while the mode, the accounts and every other figure are still shown; moves nothing |
-| `exchange_transfer` | `exchange`, `direction` (`to_trading`/`to_deposit`), `amount` (exact decimal string or `"max"`) | moves the funds at once, no card: `done`, `pending`, `refused` (`nothingMoved: true`) or `unknown`, with `transferId`, accounts, amount and the exchange's id or code; `notNeeded` in a mode with one account; or a hold (nothing moved) |
+| `topup_status` | `planId` | the on-chain receipt (read by hash for every journaled transaction) and the exchange's deposit record matched by transaction hash: `pending`, `credited` (with `amount`, or `amount: null` and `amountUnavailable` when the exchange's amount is missing or not a decimal string; for a Binance deposit at status 6 also `depositLocked: true` and a `message` that Binance has not unlocked it yet), `held` (with the exchange's own status text; also when the exchange rejected or rolled back the deposit), `failed` (only when the receipt's status is explicitly reverted and the exchange lists no deposit with the hash), or `unknown` (no receipt, or a receipt without a recognisable status, on this RPC node and no deposit record at the exchange; a reverted receipt that the exchange contradicts or that could not be checked against the exchange; the answer points to the explorer link); with a plan's `thenToTrading`, a `credited` answer carries `then`, the automatic transfer ([After a top-up](#after-a-top-up)) |
+| `exchange_balances` | `exchange` | the detected `mode`, the `deposit` account (`account`, `availableUSDT`, `field`), the `trading` account (`account`, `transferableUSDT`, `field`), for KuCoin Classic the `spot` account (`account` `TRADE`, `label` `spot account`, `availableUSDT`, `field`), and `transferNeeded`; a figure that cannot be read is `null` with its `error` code and `message` on its account, and `unreadable` names it, while the mode, the accounts and every other figure are still shown; moves nothing |
+| `exchange_transfer` | `exchange`, `direction` (`to_trading`/`to_deposit`), `amount` (exact decimal string or `"max"`), `from?` (only `"spot"`: KuCoin Classic, `to_trading`; see [KuCoin's spot account](#kucoins-spot-account)) | moves the funds at once, no card: `done`, `pending`, `refused` (`nothingMoved: true`) or `unknown`, with `transferId`, accounts, amount and the exchange's id or code; `notNeeded` in a mode with one account; or a hold (nothing moved) |
 | `exchange_transfer_status` | `transferId` (`tr-…`) | the journaled transfer's state, read from the exchange; never sends |
 | `withdraw_prepare` | `exchange`, `amount` (exact decimal string: what must arrive; no `"max"`), `network?` (`bsc`/`arbitrum`); no address input | a withdrawal plan (`withdrawalId` `wd-…`, hash, 15-minute expiry, exchange, mode, source account, network, token, hot-wallet address, amount, the exchange's fee and its fee mode, the debit, the available USDT, the minimum, the read times), or a hold; sends nothing ([Withdrawals to the hot wallet](#withdrawals-to-the-hot-wallet)) |
 | `withdraw_confirm` | `withdrawalId` | opens the one confirmation card; only on approval: the checks, the journal write and one call to the exchange: `pending`, `refused` (nothing withdrawn), `held` (nothing withdrawn) or `unknown`; `declined`, `unanswered` and `expired` send nothing. A repeated call never sends again |
@@ -285,7 +285,9 @@ one of the two mines, and each plan's status says what the chain and the exchang
 ## Exchange deposit status mapping
 
 Binance (`sapi/v1/capital/deposit/hisrec`, [docs](https://developers.binance.com/docs/wallet/capital/deposite-history)):
-`0` pending, `1` and `6` credited, `2` (rejected) held as rejected by the exchange, `7` (Wrong Deposit) and `8` (Waiting User confirm) held; any
+`0` pending, `1` and `6` credited (`6`, "credited but cannot withdraw": the money is on the exchange, but Binance has
+not unlocked it yet; the answer says so, with `depositLocked: true`, and the automatic transfer waits for `1`), `2`
+(rejected) held as rejected by the exchange, `7` (Wrong Deposit) and `8` (Waiting User confirm) held; any
 row with `travelRuleStatus` 1 (travel rule information required) is held whatever its status. Bybit
 (`/v5/asset/deposit/query-record`, [status docs](https://bybit-exchange.github.io/docs/v5/enum#depositstatus),
 [record docs](https://bybit-exchange.github.io/docs/v5/asset/deposit/deposit-record)): `3`, `10012`, `70012`
@@ -402,7 +404,7 @@ Every call goes to the exchange's own endpoint (ccxt `transfer()` is never used)
 | Gate | `single_currency`, `multi_currency`, `portfolio` | spot = unified | (same account) | none: `notNeeded` | — | not live-verified |
 | Bitget | Classic (`/api/v3/account/settings` answers 25245, or a non-success code with exactly the msg `You are in Classic Account mode, and the Unified Account API is not supported at this time`, which a real Classic account sends and Bitget's error-code pages do not list) | `spot` | `usdt_futures` | `/api/v2/spot/wallet/transfer` with `clientOid`; `transferRecords` | `/api/v2/mix/account/account` `maxTransferOut` | live-verified 2026-12-11 |
 | Bitget | UTA (`accountMode` `unified`; anything else is `ACCOUNT_MODE_UNKNOWN`) | `spot` (funding) | `uta` | `/api/v3/account/transfer`, `allowBorrow=no`, `clientOid`; `sub-transfer-record` | `/api/v3/account/max-transferable` `maxTransfer` | not live-verified |
-| KuCoin | Classic (`/api/ua/v2/account/mode` `selfAccountMode` `CLASSIC`) | `MAIN` | `CONTRACT` | `/api/v3/accounts/universal-transfer` with `clientOid`; the ledger | futures `account-overview` `maxWithdrawAmount` (a JSON number, read from its wire text) | live-verified 2026-12-11 |
+| KuCoin | Classic (`/api/ua/v2/account/mode` `selfAccountMode` `CLASSIC`) | `MAIN`; `TRADE` (spot) after a top-up whose address credits it, or with `from: "spot"` | `CONTRACT` | `/api/v3/accounts/universal-transfer` with `clientOid`; the ledger of the source account | futures `account-overview` `maxWithdrawAmount` (a JSON number, read from its wire text) | live-verified 2026-12-11 |
 | KuCoin | UTA (`UNIFIED`) | `FUNDING` | `UNIFIED` | `/api/ua/v2/account/transfer` with `clientOid`, signed by fundkit; the UA ledger | `/api/ua/v2/account/transfer-quota` `transferable` | not live-verified |
 | MEXC | — | `SPOT` | `FUTURES` | `POST /api/v3/capital/transfer` (no client id) | the smaller of `availableBalance` and `cashBalance` from `/api/v1/private/account/asset/USDT` (JSON numbers, read from their wire text) | live-verified 2026-12-11 |
 | WhiteBIT | — | `main` | `collateral` | `/api/v4/main-account/transfer` (no client id) | the smaller of `availableWithoutBorrow` and `freeMargin` | live-verified 2026-12-11 |
@@ -445,7 +447,9 @@ the history lists it). `refused` only on a documented refusal code (insufficient
 `TRANSFER_PERMISSION_MISSING` naming the permission, see [Secrets](secrets.md#transfer-permissions)); a refused
 answer says nothing was moved. The code is read from the exchange's own error body, also where ccxt drops it from
 its error (Binance `-1002` "You are not authorized to execute this request.", a key without Permits Universal
-Transfer, which ccxt raises as `PermissionDenied`); the answer gives the code and its text. Anything else is `unknown`: a lost answer, an undocumented error, a history search
+Transfer, which ccxt raises as `PermissionDenied`); the answer gives the code and its text. A Binance code that
+fundkit does not list stays `unknown`, and its `exchangeText` also quotes Binance's `msg` when it is a JSON string,
+redacted like every exchange text (`Binance answered the undocumented code 331020: "<msg>"`). Anything else is `unknown`: a lost answer, an undocumented error, a history search
 with no candidate or with more than one; an `unknown` answer says where to check and never says nothing moved.
 `exchange_transfer_status` resolves by client id where the exchange has one and a lookup for it (Bybit `transferId`,
 OKX `clientId`, Bitget `clientOid`), or by the exchange's own id from the transfer answer: Binance `tranId` in its
@@ -468,17 +472,59 @@ stays `unknown` and the answer names the others; with as many, they pair up in j
 on its own record, never two on one. So after a lost answer, a later identical transfer on KuCoin or WhiteBIT (and
 one without a `tranId` on Binance or MEXC) may stay `unknown` until the history settles which transfer moved.
 
-**After a top-up.** `topup_prepare` with `thenToTrading: true` reads the account mode (no plan when it is unknown),
-records `thenToTrading` `{account, mode, depositAccount, depositCreditsTrading}` in the plan (part of its hash) and
-the card shows `Then: move the credited USDT to the <Exchange> trading account (<account>)`. When `topup_status`
-first sees the final `credited`, it creates the plan's one transfer (`tr-` and the plan id's 32 hex digits) under
-the plan lock, for exactly the credited amount (Binance: from the wallet the deposit record's `walletType` names);
-later calls report that transfer under `then`. `then.status` is `notNeeded` when the mode needs no transfer (Gate
-unified) or the exchange says the deposit went to the trading account (OKX address `to` 18; KuCoin `to` /
-`toAccountType` the trading account); `noAmount` (with a note) when the credit has no amount. A provisional credit
-(MEXC 9, KuCoin `PRE_SUCCESS`, WhiteBIT 29) is `pending` and starts nothing. A hold at that point (for example
-`TRANSFER_EXCEEDS_AVAILABLE`) is journaled as the transfer's outcome and never attempted again: move the USDT with
-`exchange_transfer`.
+### After a top-up
+
+`topup_prepare` plans the automatic transfer unless the caller passes `thenToTrading: false` (default `true`;
+earlier builds defaulted to `false`, and a plan journaled by one keeps and uses its own recorded value: one without
+`thenToTrading` is confirmed and resolved without a transfer). With it, `topup_prepare` reads the
+account mode (no plan when it is unknown), records `thenToTrading` `{account, mode, depositAccount,
+depositCreditsTrading}` in the plan (part of its hash) and the card shows `Then: move the credited USDT to the
+<Exchange> trading account (<account>)`. When `topup_status` first sees the final `credited`, it creates the plan's
+one transfer (`tr-` and the plan id's 32 hex digits) under the plan lock, for exactly the credited amount; later
+calls report that transfer under `then`. `then.status` is `notNeeded` when the mode needs no transfer (Gate unified)
+or the exchange says the deposit went to the trading account (OKX address `to` 18; KuCoin `to` / `toAccountType`
+the trading account); `noAmount` (with a note) when the credit has no amount; `waitingUnlock` while Binance has not
+unlocked the deposit (below). A provisional credit (MEXC 9, KuCoin `PRE_SUCCESS`, WhiteBIT 29) is `pending` and
+starts nothing. A hold at that point (for example `TRANSFER_EXCEEDS_AVAILABLE`) is journaled as the transfer's
+outcome and never attempted again: move the USDT with `exchange_transfer`.
+
+The account the transfer moves from:
+
+- **Binance:** the wallet the deposit record's `walletType` names (0 Spot `MAIN`, 1 `FUNDING`); anything else is
+  `TRANSFER_SOURCE_UNKNOWN`, journaled, nothing moved.
+- **KuCoin Classic:** the account the deposit address's `to` named at `topup_prepare` (`GET
+  /api/v3/deposit-addresses`, a JSON string, recorded as `thenToTrading.depositAccount`), compared in any letter
+  case: `MAIN` moves `MAIN` → `CONTRACT`, `TRADE` moves `TRADE` → `CONTRACT`, `CONTRACT` needs none (`notNeeded`);
+  any other value, or none, is `TRANSFER_SOURCE_UNKNOWN`, journaled as the transfer's outcome, nothing sent. KuCoin
+  documents `to` as `main` or `trade`; the owner's funding run of 2026-12-13 (a Classic account) observed it per
+  chain: `CONTRACT` for Arbitrum One and `TRADE` for BSC, and a BSC deposit was credited into `TRADE`. Before this
+  build a `TRADE` deposit made the automatic transfer send `MAIN` → `CONTRACT`. KuCoin unified accounts are
+  unchanged (`FUNDING` → `UNIFIED`). fundkit never asks KuCoin (or any exchange) to create a deposit address.
+- **The others:** their deposit account in the table above.
+
+**Binance: wait for the unlock.** While Binance's deposit status is `6` ("credited but cannot withdraw"),
+`topup_status` answers `credited` (the money is on the exchange) with `depositLocked: true` and the `message`
+"Binance has credited the deposit, but Binance has not unlocked this deposit yet (credited but cannot withdraw):
+the USDT is on the exchange and cannot be moved or withdrawn until it is unlocked. Call topup_status again later.";
+`then` is `{status: "waitingUnlock", nothingMoved: true}` with the `message` "the automatic transfer to the Binance
+trading account (<account>) waits until Binance unlocks the deposit; nothing is sent or journaled until then. Call
+topup_status again later.". Nothing is sent and nothing is journaled for the transfer. The first `topup_status` that
+sees status `1` sends it as above. In the owner's funding run of 2026-12-13 a deposit stayed at status 6 for about
+30 to 40 minutes; a `MAIN_UMFUTURE` transfer sent then was answered with code `331020`, which Binance does not
+document, moved nothing and left no history record, and the same transfer after status 1 was done at once
+(observed once).
+
+### KuCoin's spot account
+
+In a KuCoin Classic account `exchange_transfer` with `from: "spot"` and `direction: "to_trading"` moves USDT
+already in the Spot account (`TRADE`) to the Futures account (`CONTRACT`) through the same
+`/api/v3/accounts/universal-transfer` call (`fromAccountType` `TRADE`), never for more than `TRADE`'s `available`
+(`GET /api/v1/accounts` with `type: 'trade'`) read just before the call (`TRANSFER_EXCEEDS_AVAILABLE`, nothing sent).
+`exchange_transfer_status` resolves it like a `MAIN` → `CONTRACT` transfer, on the `TRADE` rows of the KuCoin ledger:
+`done` only on a matching row, otherwise `unknown`. `from` takes only `"spot"`; on another exchange, on a KuCoin
+unified account, with `to_deposit` (or any other `from` value reaching fundkit) it is `TRANSFER_SOURCE_UNSUPPORTED`
+and nothing is sent. `exchange_balances` for KuCoin Classic also reports the Spot account's available USDT under
+`spot`, next to the deposit and trading accounts.
 
 ## Withdrawals to the hot wallet
 
@@ -749,7 +795,7 @@ A withdrawal hold or refusal says that nothing was withdrawn (`nothingWithdrawn:
 | `WALLET_ADDRESS_MISMATCH` | `HOT_WALLET_EVM_ADDRESS` in the Doppler config is not the address of `HOT_WALLET_PRIVATE_KEY` (the message names both addresses, or says the value is not an address without repeating it); the signer signed nothing, nothing sent, the plan stays confirmable. Correct the Doppler config, then restart fundkit: the signer reads Doppler only when it starts |
 | `BAD_REQUEST`, `BAD_WALLET` | a malformed request (to the signer, the intake process or `fundkit_credentials`), or a wallet lock asked for without a chain id and address (a fundkit bug); nothing sent |
 | `TOKEN_FORMAT`, `TOKEN_REJECTED`, `TOKEN_DROPPED`, `MISSING_SECRETS`, `KEY_MALFORMED`, `DOPPLER_UNAVAILABLE`, `DOPPLER_TIMEOUT`, `DOPPLER_RATE_LIMITED`, `DOPPLER_BAD_RESPONSE`, `DOPPLER_UNEXPECTED_SECRETS`, `DOPPLER_API_REFUSED`, `DOPPLER_VALUE_REFUSED`, `DOPPLER_ERROR` | the Doppler Service Token or a Doppler secret could not be used: the token is malformed, rejected or no longer held; a secret is missing, malformed, unexpected or refused (`DOPPLER_VALUE_REFUSED`: a value that does not have an exchange key's format, named, never its value; the other exchanges' keys are kept, and only a refusal of the request's own exchange is the answer); Doppler is unreachable, slow, rate-limited or answered something unusable; `FUNDKIT_DOPPLER_API` is not a loopback test server; or another Doppler failure |
-| `ACCOUNT_MODE_UNKNOWN` | the exchange's account mode could not be read, or is not one in [Transfers between accounts](#transfers-between-accounts): no transfer, and for a Bitget or KuCoin top-up (or a plan with `thenToTrading`) no plan; nothing moved or sent |
+| `ACCOUNT_MODE_UNKNOWN` | the exchange's account mode could not be read, or is not one in [Transfers between accounts](#transfers-between-accounts): no transfer, and for a Bitget or KuCoin top-up (or a plan with `thenToTrading`, the default) no plan; nothing moved or sent |
 | `TRANSFER_EXCEEDS_AVAILABLE`, `TRANSFER_NOTHING_AVAILABLE` | the amount is more than the deposit account's available USDT (`to_trading`) or the transferable figure (`to_deposit`), read just before the call; or `"max"` is zero. Nothing moved |
 | `TRANSFER_AVAILABLE_UNREADABLE` | the available or transferable figure is not an exact decimal (a JSON number, missing, malformed; KuCoin's `maxWithdrawAmount`, MEXC's `availableBalance` or `cashBalance` not a non-negative JSON number in plain decimal or exponent syntax). Nothing moved; in `exchange_balances` it names only that figure |
 | `TRANSFER_BORROWED` | Binance Portfolio Margin: USDT is borrowed, so nothing is moved out of the trading account |

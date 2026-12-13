@@ -9,6 +9,8 @@ here by section name (`unblock`). Every hold and refusal code is listed in
 - [A wallet lock that will not clear](#a-wallet-lock-that-will-not-clear)
 - [A damaged journal record](#a-damaged-journal-record)
 - [A damaged transfer record](#a-damaged-transfer-record)
+- [A Binance deposit that is not unlocked yet](#a-binance-deposit-that-is-not-unlocked-yet)
+- [USDT in the KuCoin spot account](#usdt-in-the-kucoin-spot-account)
 - [A withdrawal that is unknown or pending](#a-withdrawal-that-is-unknown-or-pending)
 - [A damaged withdrawal record](#a-damaged-withdrawal-record)
 - [Credentials asked for again](#credentials-asked-for-again)
@@ -115,6 +117,29 @@ deletes or rewrites the file. It may have moved funds, so the owner:
 3. Moves the file out of `transfers/` and keeps it, for example
    `mkdir -p "$FUNDKIT_STATE_DIR/set-aside" && mv "$FUNDKIT_STATE_DIR/transfers/<file>" "$FUNDKIT_STATE_DIR/set-aside/"`.
 
+
+## A Binance deposit that is not unlocked yet
+
+Binance credits a deposit first with status 6, "credited but cannot withdraw", and unlocks it later (status 1). In
+the owner's funding run of 2026-12-13 that took about 30 to 40 minutes. Meanwhile `topup_status` answers `credited`
+with `depositLocked: true` and says in its `message` that Binance has not unlocked the deposit yet; with the plan's
+automatic transfer, `then.status` is `waitingUnlock`: nothing is sent and nothing is journaled. The owner:
+
+1. Calls `topup_status` again later. The first call that sees status 1 sends the automatic transfer once and
+   reports it under `then`.
+2. Does not move the USDT by hand meanwhile. In that run, a `MAIN_UMFUTURE` transfer sent at status 6 was answered
+   with code `331020`, which Binance does not document, moved nothing and left no history record (observed once);
+   fundkit reports such a code `unknown` and quotes Binance's `msg` in `exchangeText`. If one is `unknown`, check
+   the Binance transfer history and the balances before any new transfer.
+
+## USDT in the KuCoin spot account
+
+In a KuCoin Classic account a deposit address credits the account its `to` names, per chain: the owner's funding
+run of 2026-12-13 saw `CONTRACT` (Futures) for Arbitrum One and `TRADE` (Spot) for BSC. The automatic transfer
+after a top-up moves the credited amount from that account (`TRADE` → `CONTRACT`); a `to` that is not `MAIN`,
+`TRADE` or `CONTRACT` is held (`TRANSFER_SOURCE_UNKNOWN`, nothing sent). USDT already in the Spot account, for
+example from a top-up before this build, the owner moves with `exchange_transfer` `{exchange: "kucoin", direction:
+"to_trading", amount: "<amount>", from: "spot"}` after reading the Spot amount with `exchange_balances` (`spot`).
 
 ## A withdrawal that is unknown or pending
 
