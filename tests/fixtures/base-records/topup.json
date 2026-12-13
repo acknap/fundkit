@@ -1,0 +1,64 @@
+{
+  "version": 1,
+  "state": "broadcast",
+  "plan": {
+    "planId": "tp-d302ed6ed1eab6c072821d3e31a4eaf9",
+    "createdAt": "2026-12-10T12:00:00.000Z",
+    "expiresAt": "2026-12-10T12:15:00.000Z",
+    "hotWallet": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+    "exchange": "binance",
+    "exchangeLabel": "Binance",
+    "network": {
+      "key": "bsc",
+      "label": "BNB Smart Chain (BEP20)",
+      "chainId": 56
+    },
+    "token": {
+      "symbol": "USDT",
+      "contract": "0x55d398326f99059fF775485246999027B3197955",
+      "decimals": 18
+    },
+    "depositAddress": {
+      "address": "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed",
+      "memo": null,
+      "source": "Binance GET /sapi/v1/capital/deposit/address",
+      "readAt": "2026-12-10T12:00:00.000Z"
+    },
+    "amount": "2.5",
+    "amountUnits": "2500000000000000000",
+    "hotWalletBalance": "10",
+    "hotWalletBalanceNetwork": "bsc",
+    "hotWalletGas": {
+      "symbol": "BNB",
+      "balance": "1",
+      "estimatedFee": "0.0001",
+      "enough": true
+    },
+    "depositMinimum": {
+      "known": true,
+      "value": "0.01",
+      "field": "depositMin",
+      "text": "Destination deposit minimum: 0.01 USDT (depositMin)."
+    },
+    "depositDust": null,
+    "thenToTrading": {
+      "account": "FUTURES",
+      "mode": "classic",
+      "depositAccount": null,
+      "depositCreditsTrading": false
+    },
+    "hash": "sha256:005e8a50ffd3c6d6ba466a97dfd7eecc6ff5e6a9e8b75c62ef5c3abdb78860d5"
+  },
+  "nonceReservation": {
+    "planId": "tp-d302ed6ed1eab6c072821d3e31a4eaf9",
+    "planHash": "sha256:005e8a50ffd3c6d6ba466a97dfd7eecc6ff5e6a9e8b75c62ef5c3abdb78860d5",
+    "chainId": 56,
+    "nonce": 7
+  },
+  "tx": {
+    "raw": "0x02f8b03807843b9aca008477359400830186a09455d398326f99059ff775485246999027b319795580b844a9059cbb0000000000000000000000005aaeb6053f3e94c9b9a09f33669435e7ef1beaed00000000000000000000000000000000000000000000000022b1c8c1227a0000c001a028579a6c355a64619830a1ec00977ce62a09657f53d517d44ac9000c3412ff5fa063c3a7f7e47f740c524ea7fe527442ec93ed84dc66eb07fcc21d877f39e19cb8",
+    "hash": "0x98531e70b7275ea23e2b3a7276d01fd9fa1dfe6050ccbdebd0b25cf4cdda8152",
+    "signedAt": "2026-12-10T12:01:00.000Z"
+  },
+  "broadcastAt": "2026-12-10T12:01:01.000Z"
+}
