@@ -22,6 +22,23 @@ export function testToken() {
 export const TEST_KEY = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
 export const TEST_KEY_ADDRESS = '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266';
 
+/**
+ * Exchange-wallet test keys (anvil's default accounts 1, 2 and 3) and their addresses (spec "Hyperliquid and Aster in
+ * fundkit" v2): the Hyperliquid wallet, the Aster wallet and the Aster API wallet. Never real wallets.
+ */
+export const HYPERLIQUID_TEST_KEY = '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d';
+export const HYPERLIQUID_TEST_ADDRESS = '0x70997970C51812dc3A010C7d01b50e0d17dc79C8';
+export const ASTER_TEST_KEY = '0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a';
+export const ASTER_TEST_ADDRESS = '0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC';
+export const ASTER_API_TEST_KEY = '0x7c852118294e51e653712a81e05800f419141751be58f605c371e15141b007a6';
+export const ASTER_API_TEST_ADDRESS = '0x90F79bf6EB2c4f870365E785982E1f101E93b906';
+/** The Doppler secrets of the three exchange wallets, as a config holds them. */
+export const WALLET_TEST_SECRETS = Object.freeze({
+  HYPERLIQUID_WALLET_PRIVATE_KEY: HYPERLIQUID_TEST_KEY,
+  ASTER_WALLET_PRIVATE_KEY: ASTER_TEST_KEY,
+  ASTER_API_WALLET_PRIVATE_KEY: ASTER_API_TEST_KEY,
+});
+
 /** Fake exchange API credentials (never real). */
 export const FAKE_KEYS = Object.freeze({
   BINANCE_APIKEY: 'binanceTestApiKey0123456789',

@@ -1,5 +1,5 @@
 // Starts the signer child process and talks to it. The MCP process hands the child the Doppler
-// token over stdin; it never sees the hot-wallet key, only the address and signed transactions.
+// token over stdin; it never sees a wallet key, only the addresses and signed transactions or signatures.
 
 import { spawn } from 'node:child_process';
 import readline from 'node:readline';
@@ -69,7 +69,7 @@ export function startSigner(token, { env = process.env, log = () => {} } = {}) {
     }
     if (message.t === 'ready') {
       clearTimeout(timer);
-      ready.resolve(message.address);
+      ready.resolve(message);
     } else if (message.t === 'error') {
       clearTimeout(timer);
       ready.reject(codedError(message.code ?? 'SIGNER_FAILED', message.message ?? 'the signer failed'));
@@ -110,10 +110,25 @@ export function startSigner(token, { env = process.env, log = () => {} } = {}) {
     });
   }
 
-  return started.then((address) => ({
+  const fees = (gasPrice, maxFeePerGas, maxPriorityFeePerGas) =>
+    gasPrice !== undefined
+      ? { gasPrice: text(gasPrice) }
+      : { maxFeePerGas: text(maxFeePerGas), maxPriorityFeePerGas: text(maxPriorityFeePerGas) };
+
+  return started.then(({ address, wallets }) => ({
     address,
-    /** Sign an ERC-20 transfer; amounts and fees are BigInt. Resolves to {raw, hash, from}. */
+    /**
+     * The exchange wallets the signer holds (spec "Hyperliquid and Aster in fundkit" v2, decision 2): by id
+     * (hyperliquid, aster, asterApi), {address} or {address?, problem: {code, message}}; a wallet without its key in
+     * the Doppler config is absent.
+     */
+    wallets: wallets && typeof wallets === 'object' ? wallets : {},
+    /**
+     * Sign an ERC-20 transfer; amounts and fees are BigInt. `wallet`: 'hot' (default) or 'aster'. Resolves to {raw,
+     * hash, from}.
+     */
     async signTransfer({
+      wallet,
       chainId,
       token: tokenAddress,
       to,
@@ -124,21 +139,61 @@ export function startSigner(token, { env = process.env, log = () => {} } = {}) {
       maxFeePerGas,
       maxPriorityFeePerGas,
     }) {
-      const fees =
-        gasPrice !== undefined
-          ? { gasPrice: text(gasPrice) }
-          : { maxFeePerGas: text(maxFeePerGas), maxPriorityFeePerGas: text(maxPriorityFeePerGas) };
       const answer = await request({
         op: 'signTransfer',
+        ...(wallet === undefined ? {} : { wallet }),
         chainId,
         token: tokenAddress,
         to,
         amountUnits: text(amountUnits),
         nonce,
         gas: text(gas),
-        ...fees,
+        ...fees(gasPrice, maxFeePerGas, maxPriorityFeePerGas),
       });
       return { raw: answer.raw, hash: answer.hash, from: answer.from };
+    },
+    /** Decision 5 (e): the Hyperliquid CCTP deposit on Arbitrum One. Resolves to {raw, hash, from, recipient}. */
+    async signCctpDeposit({
+      amountUnits,
+      maxFeeUnits,
+      nonce,
+      gas,
+      gasPrice,
+      maxFeePerGas,
+      maxPriorityFeePerGas,
+    }) {
+      const answer = await request({
+        op: 'signCctpDeposit',
+        chainId: 42161,
+        amountUnits: text(amountUnits),
+        maxFeeUnits: text(maxFeeUnits),
+        nonce,
+        gas: text(gas),
+        ...fees(gasPrice, maxFeePerGas, maxPriorityFeePerGas),
+      });
+      return { raw: answer.raw, hash: answer.hash, from: answer.from, recipient: answer.recipient };
+    },
+    /** Decision 5 (b): the withdraw3 action to the hot wallet. Resolves to {action, nonce, signature, from}. */
+    async signHyperliquidWithdraw({ amount, time, destination }) {
+      const answer = await request({ op: 'signHyperliquidWithdraw', amount, time, destination });
+      return { action: answer.action, nonce: answer.nonce, signature: answer.signature, from: answer.from };
+    },
+    /** Decision 5 (d): the signed body of an Aster request. Resolves to {body, nonce, user, signer}. */
+    async signAsterRequest({ method, path, params = {} }) {
+      const answer = await request({ op: 'signAsterRequest', method, path, params });
+      return { body: answer.body, nonce: answer.nonce, user: answer.user, signer: answer.signer };
+    },
+    /** Decisions 5 (c), 5 (d), 23: the signed body of the Aster withdrawal to the Aster wallet. */
+    async signAsterWithdraw({ chainId, amount, fee }) {
+      const answer = await request({ op: 'signAsterWithdraw', chainId, amount, fee });
+      return {
+        body: answer.body,
+        nonce: answer.nonce,
+        userNonce: answer.userNonce,
+        receiver: answer.receiver,
+        user: answer.user,
+        signer: answer.signer,
+      };
     },
     onExit(handler) {
       exitHandlers.push(handler);
