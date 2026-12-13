@@ -14,14 +14,19 @@
 // - KuCoin's API specification https://github.com/Kucoin/kucoin-universal-sdk/tree/main/spec/rest/api:
 //   POST /api/v3/accounts/universal-transfer (FlexTransfers) {clientOid, type INTERNAL, currency, amount
 //   ("a positive integer multiple of the currency precision"), fromAccountType, toAccountType: MAIN "Funding
-//   account", CONTRACT "Futures account"}; GET /api/v1/accounts (type main) `available`; GET
+//   account", TRADE "Spot account", CONTRACT "Futures account"}; GET /api/v1/accounts (type main, trade)
+//   `available`; GET
 //   /api/v1/account-overview (Futures) `maxWithdrawAmount` (type number: "Maximum amount that can be
 //   withdrawn/transferred", read from its wire text, decision 4); GET /api/v1/accounts/ledgers (bizType
 //   TRANSFER, direction in/out): items {amount, accountType, direction, createdAt}.
 // - https://www.kucoin.com/docs-new/error-code/spot: 400007 "Access Denied" (the API key lacks the
 //   permission), 200004 "Balance insufficient".
+// - GET /api/v3/deposit-addresses `to`: the account a deposit address credits, documented "main" or "trade";
+//   observed live (2026-12-13, Classic) per chain: CONTRACT on arbitrum, TRADE on bsc. In a Classic account
+//   the automatic transfer after a top-up moves from that account (MAIN or TRADE), and exchange_transfer's
+//   `from: "spot"` moves from TRADE.
 // KuCoin documents no lookup by clientOid: a transfer is confirmed by its ledger record (direction, amount,
-// after the journaled time). No documented transfer precision: 8.
+// after the journaled time) on its spot-side account (MAIN or TRADE). No documented transfer precision: 8.
 
 import { compareDecimal } from '../amount.mjs';
 import { hold } from '../errors.mjs';
@@ -42,6 +47,9 @@ import { uaRequest } from './kucoin-ua.mjs';
 
 const LABEL = 'KuCoin';
 const PERMISSION = 'Universal/Flex Transfer';
+/** The Classic accounts a transfer to CONTRACT may come from, with their GET /api/v1/accounts `type`. */
+const CLASSIC_SOURCES = Object.freeze({ MAIN: 'main', TRADE: 'trade' });
+const SOURCE_NAMES = Object.freeze({ MAIN: 'Funding', TRADE: 'Spot' });
 const CODES = Object.freeze({
   400007: { state: 'refused', text: 'Access Denied', permission: PERMISSION },
   200004: { state: 'refused', text: 'Balance insufficient' },
@@ -96,6 +104,8 @@ export function createKucoinTransfers(client) {
   async function matchLedger(record, exchangeId, { claimed = new Set(), open = [] } = {}) {
     const since = Date.parse(record.createdAt);
     const out = record.direction === 'to_trading';
+    // The ledger account of a Classic transfer: its spot-side account (MAIN, or TRADE for a move from Spot).
+    const spotSide = record.mode === 'uta' ? 'FUNDING' : out ? record.from : record.to;
     let items;
     if (record.mode === 'uta') {
       const data = dataOf(
@@ -127,7 +137,7 @@ export function createKucoinTransfers(client) {
         'ledgers',
       );
       items = rowsOf(data?.items, 'the KuCoin ledger items')
-        .filter((row) => row.accountType === 'MAIN')
+        .filter((row) => row.accountType === spotSide)
         .map((row) => ({ row, time: millis(row.createdAt) }));
     }
     // Each entry keeps the row as ccxt parsed it, so its recorded wire types still apply.
@@ -161,7 +171,7 @@ export function createKucoinTransfers(client) {
     return {
       state: 'unknown',
       ...id,
-      exchangeText: `${exchangeId ? `KuCoin accepted the transfer (orderId ${exchangeId}); ` : ''}the KuCoin ${record.mode === 'uta' ? 'FUNDING' : 'MAIN'} ledger shows ${reason}`,
+      exchangeText: `${exchangeId ? `KuCoin accepted the transfer (orderId ${exchangeId}); ` : ''}the KuCoin ${spotSide} ledger shows ${reason}`,
     };
   }
 
@@ -179,13 +189,34 @@ export function createKucoinTransfers(client) {
         : { mode, modeText: 'Classic', deposit: 'MAIN', trading: 'CONTRACT', needed: true };
     },
 
-    route(context, direction) {
+    /**
+     * `source`: the Classic account the USDT comes from (MAIN or TRADE, upper case): the account a deposit was
+     * credited to, or TRADE for exchange_transfer's `from: "spot"`; undefined: the deposit account (MAIN).
+     */
+    route(context, direction, source = undefined) {
+      let deposit = context.deposit;
+      if (source !== undefined) {
+        if (context.mode !== 'classic' || direction !== 'to_trading') {
+          throw hold(
+            'TRANSFER_SOURCE_UNSUPPORTED',
+            `fundkit moves USDT from the KuCoin ${source} account only to the Futures account of a Classic ` +
+              `account; this is the ${context.modeText} account. Nothing was moved.`,
+          );
+        }
+        if (!Object.hasOwn(CLASSIC_SOURCES, source)) {
+          throw hold(
+            'TRANSFER_SOURCE_UNKNOWN',
+            `the KuCoin account ${JSON.stringify(source)} is not MAIN or TRADE, so fundkit does not guess. Nothing was moved.`,
+          );
+        }
+        deposit = source;
+      }
       return direction === 'to_trading'
-        ? { from: context.deposit, to: context.trading }
-        : { from: context.trading, to: context.deposit };
+        ? { from: deposit, to: context.trading }
+        : { from: context.trading, to: deposit };
     },
 
-    async depositAvailable(context) {
+    async depositAvailable(context, account = context.deposit) {
       if (context.mode === 'uta') {
         const data = dataOf(
           await uaRequest(client, 'GET', 'account/transfer-quota', {
@@ -201,19 +232,27 @@ export function createKucoinTransfers(client) {
           field: 'FUNDING transfer-quota transferable',
         };
       }
+      if (!Object.hasOwn(CLASSIC_SOURCES, account)) {
+        throw hold(
+          'TRANSFER_SOURCE_UNKNOWN',
+          `the KuCoin account ${JSON.stringify(account)} is not MAIN or TRADE. Nothing was moved.`,
+        );
+      }
+      const type = CLASSIC_SOURCES[account];
+      const name = SOURCE_NAMES[account];
       const rows = rowsOf(
-        dataOf(await client.privateGetAccounts({ currency: COIN, type: 'main' }), 'accounts'),
+        dataOf(await client.privateGetAccounts({ currency: COIN, type }), 'accounts'),
         'the KuCoin accounts',
-      ).filter((row) => row.currency === COIN && row.type === 'main');
+      ).filter((row) => row.currency === COIN && row.type === type);
       if (rows.length !== 1) {
         throw hold(
           'TRANSFER_AVAILABLE_UNREADABLE',
-          `KuCoin lists ${rows.length} USDT Funding accounts. Nothing was moved.`,
+          `KuCoin lists ${rows.length} USDT ${name} accounts. Nothing was moved.`,
         );
       }
       return {
-        amount: decimalField(rows[0], 'available', 'KuCoin Funding account available', { tracked }),
-        field: 'Funding account available',
+        amount: decimalField(rows[0], 'available', `KuCoin ${name} account available`, { tracked }),
+        field: `${name} account available`,
       };
     },
 

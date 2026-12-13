@@ -84,6 +84,7 @@ export function kucoinRoutes(state) {
   state.kucoinDeposits ??= [];
   state.kucoinTransfers ??= [];
   state.kucoinTo ??= 'MAIN';
+  state.kucoinTradeAvailable ??= '100';
   const page = (items) =>
     kucoinOk({ currentPage: 1, pageSize: 500, totalNum: items.length, totalPage: 1, items });
   const network = (id) => Object.values(NETWORKS).find((entry) => entry.ids.kucoin === id) ?? bsc;
@@ -138,9 +139,21 @@ export function kucoinRoutes(state) {
         },
       ]),
     'GET /api/ua/v2/asset/deposit/history': () => page(state.kucoinDeposits),
-    'GET /api/v1/accounts': kucoinOk([
-      { id: 'm', currency: 'USDT', type: 'main', balance: '100', available: '100', holds: '0' },
-    ]),
+    // Classic spot accounts: Funding (main) and Spot (trade, state.kucoinTradeAvailable), filtered by `type`.
+    'GET /api/v1/accounts': (request) =>
+      kucoinOk(
+        [
+          { id: 'm', currency: 'USDT', type: 'main', balance: '100', available: '100', holds: '0' },
+          {
+            id: 't',
+            currency: 'USDT',
+            type: 'trade',
+            balance: state.kucoinTradeAvailable,
+            available: state.kucoinTradeAvailable,
+            holds: '0',
+          },
+        ].filter((row) => request.query.type === undefined || row.type === request.query.type),
+      ),
     'GET /api/v1/account-overview': '{"code":"200000","data":{"currency":"USDT","maxWithdrawAmount":50}}',
     'GET /api/ua/v2/account/transfer-quota': (request) =>
       kucoinOk({ accountType: request.query.accountType, currency: 'USDT', transferable: '100' }),
@@ -155,13 +168,15 @@ export function kucoinRoutes(state) {
     'GET /api/v1/accounts/ledgers': (request) =>
       page(
         state.kucoinTransfers
-          .filter((row) => row.fromAccountType === 'MAIN' && request.query.direction === 'out')
+          .filter(
+            (row) => ['MAIN', 'TRADE'].includes(row.fromAccountType) && request.query.direction === 'out',
+          )
           .map((row, i) => ({
             id: `l${i}`,
             currency: 'USDT',
             amount: row.amount,
             fee: '0',
-            accountType: 'MAIN',
+            accountType: row.fromAccountType,
             bizType: 'Transfer',
             direction: 'out',
             createdAt: row.at,

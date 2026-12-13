@@ -283,6 +283,18 @@ export function createTransferTools({ credentials, journal, adapterFor, log, now
       });
       if (needed) return needed;
       let depositAccount;
+      if (plan.exchange === 'kucoin' && plan.thenToTrading.mode === 'classic') {
+        // The account KuCoin's address `to` named at prepare (case-insensitive): MAIN or TRADE (CONTRACT
+        // needs no transfer, above); any other or a missing value is not guessed.
+        const named = plan.thenToTrading.depositAccount;
+        depositAccount = typeof named === 'string' ? named.toUpperCase() : null;
+        if (depositAccount !== 'MAIN' && depositAccount !== 'TRADE') {
+          return journalHeld(plan, transferId, deposit.amount, {
+            error: 'TRANSFER_SOURCE_UNKNOWN',
+            message: `the KuCoin deposit address names the account ${JSON.stringify(named ?? null)} (to), not MAIN, TRADE or CONTRACT, so fundkit does not guess where the deposit landed. Nothing was moved.`,
+          });
+        }
+      }
       if (plan.exchange === 'binance') {
         depositAccount = deposit.creditedTo;
         if (depositAccount !== 'MAIN' && depositAccount !== 'FUNDING') {
