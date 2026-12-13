@@ -181,9 +181,10 @@ export function createTopupTools({
       // A minimum the address read publishes (Gate, WhiteBIT) applies as well: the higher one holds.
       const minimum = higherMinimum(networkStatus.minimum, deposit.minimum);
       depositRules(label, network, { ...networkStatus, minimum }, args.amount);
-      // Decision 7: the trading account the credited USDT will move to, read now (mode fails closed).
+      // Decision 7: the trading account the credited USDT will move to, read now (mode fails closed). On unless
+      // the caller passes thenToTrading false (topup-auto-transfer spec, decision 1).
       const thenToTrading =
-        args.thenToTrading === true && planThen ? await planThen(exchange, deposit) : null;
+        args.thenToTrading !== false && planThen ? await planThen(exchange, deposit) : null;
       if (deposit.address.toLowerCase() === signer.address.toLowerCase()) {
         throw hold(
           'ADDRESS_IS_HOT_WALLET',

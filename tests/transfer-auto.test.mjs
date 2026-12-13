@@ -130,7 +130,9 @@ test('one automatic transfer per plan: OKX credited -> one transfer of the credi
   assert.match(noAmountStatus.then.note, /no automatic transfer/);
 
   // thenToTrading false: the answer is as before (no `then`), no transfer.
-  const plain = body(await restarted.call('topup_prepare', { exchange: 'okx', amount: '2' }));
+  const plain = body(
+    await restarted.call('topup_prepare', { exchange: 'okx', amount: '2', thenToTrading: false }),
+  );
   assert.equal(Object.hasOwn(plain.plan, 'thenToTrading'), false);
   const plainSent = body(await restarted.call('topup_confirm', { planId: plain.plan.planId }));
   state.okxDeposits.push(okxDeposit(plainSent.txHash));

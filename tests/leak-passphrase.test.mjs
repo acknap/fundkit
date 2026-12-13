@@ -77,6 +77,24 @@ test('the OKX, Bitget and KuCoin passphrases never appear in any tool result, MC
               },
             ]),
       'GET /api/v5/asset/deposit-history': () => ok(deposits),
+      // The automatic transfer after the credit (on by default): mode, funding balance, transfer, its state.
+      'GET /api/v5/account/config': ok([{ acctLv: '2' }]),
+      'GET /api/v5/asset/balances': ok([{ ccy: 'USDT', availBal: '100', bal: '100' }]),
+      'POST /api/v5/asset/transfer': (request) =>
+        ok([{ transId: '1000', ccy: 'USDT', clientId: request.body.clientId, amt: request.body.amt }]),
+      'GET /api/v5/asset/transfer-state': (request) =>
+        ok([
+          {
+            transId: '1000',
+            clientId: request.query.clientId,
+            ccy: 'USDT',
+            amt: '2',
+            type: '0',
+            from: '6',
+            to: '18',
+            state: 'success',
+          },
+        ]),
     },
     { password: FAKE_KEYS.OKX_PASSWORD },
   );
@@ -132,6 +150,7 @@ test('the OKX, Bitget and KuCoin passphrases never appear in any tool result, MC
   });
   const credited = await call(session, 'topup_status', { planId: planned.plan.planId });
   assert.equal(credited.status, 'credited', JSON.stringify(credited));
+  assert.equal(credited.then?.status, 'done', JSON.stringify(credited.then));
   // An OKX error that quotes the passphrase: the hold carries the exchange's words, redacted.
   okxState.echo = true;
   const echoed = await call(session, 'topup_prepare', { exchange: 'okx', amount: '2' });

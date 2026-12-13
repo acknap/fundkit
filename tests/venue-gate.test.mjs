@@ -78,6 +78,8 @@ function gate({ chains, addresses, answer = {}, deposits = [], depositsText } = 
           .filter((row) => Number(row.timestamp) * 1000 >= from && Number(row.timestamp) * 1000 <= to)
           .slice(offset, offset + limit);
       }),
+    // The account mode topup_prepare reads for the automatic transfer (on by default).
+    'GET /api/v4/unified/unified_mode': { mode: 'classic', settings: {} },
   };
 }
 

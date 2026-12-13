@@ -22,8 +22,8 @@ export function registerTopupTools(server, tools) {
           .boolean()
           .optional()
           .describe(
-            'true: once the exchange finally credits the deposit, move the credited USDT to its trading account ' +
-              '(one automatic transfer, no further card). Default false.',
+            'Default true: once the exchange finally credits the deposit, move the credited USDT to its trading ' +
+              'account (one automatic transfer, no further card). false: leave it where it was credited.',
           ),
       },
     },
