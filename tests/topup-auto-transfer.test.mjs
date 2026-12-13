@@ -7,7 +7,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Journal } from '../src/journal.mjs';
 import { kucoinDeposit, kucoinRoutes, okxDeposit, okxRoutes } from './exchange-fakes.mjs';
+import { binanceDeposit } from './fakes.mjs';
 import { body, FAKE_KEYS } from './helpers.mjs';
+import { answer, transferRig } from './transfer-rig.mjs';
 import { wiredVenue } from './wired.mjs';
 import { world } from './world.mjs';
 
@@ -156,3 +158,109 @@ for (const to of ['MARGIN', undefined]) {
     assert.equal(state.kucoinTransfers.length, 0);
   });
 }
+
+// Decision 4: while Binance's deposit status is 6 (credited but cannot withdraw), topup_status answers credited
+// with the unlock note, and the automatic transfer waits: nothing sent, nothing journaled. Status 1 sends it.
+test('decision 4: a Binance deposit at status 6 is credited with the unlock note; the transfer waits, then status 1 sends it', async (t) => {
+  const w = await world(t, { balance: '20' });
+  const binance = w.clients.binance;
+  const session = await w.open();
+  const call = async (name, args) => body(await session.call(name, args));
+  const planned = await call('topup_prepare', { exchange: 'binance', amount: '2' });
+  assert.equal(planned.status, 'planned', JSON.stringify(planned));
+  assert.equal(planned.plan.thenToTrading.account, 'UMFUTURE');
+  const sent = await call('topup_confirm', { planId: planned.plan.planId });
+  assert.equal(sent.status, 'sent', JSON.stringify(sent));
+  const journal = new Journal(w.stateDir);
+  const transferId = `tr-${planned.plan.planId.slice(3)}`;
+  const transferCalls = () => binance.calls.filter(([name]) => name === 'sapiPostAssetTransfer');
+
+  binance.state.deposits = [binanceDeposit({ txId: sent.txHash, status: 6, amount: '1.99' })];
+  for (let i = 0; i < 2; i += 1) {
+    const locked = await call('topup_status', { planId: planned.plan.planId });
+    assert.equal(locked.status, 'credited', JSON.stringify(locked));
+    assert.equal(locked.amount, '1.99');
+    assert.equal(locked.depositLocked, true);
+    assert.match(locked.message, /Binance has not unlocked this deposit yet/);
+    assert.equal(locked.then.status, 'waitingUnlock', JSON.stringify(locked.then));
+    assert.equal(locked.then.nothingMoved, true);
+    assert.match(locked.then.message, /waits until Binance unlocks the deposit/);
+    assert.equal(transferCalls().length, 0);
+    assert.equal(journal.readTransfer(transferId), null);
+    assert.deepEqual(journal.listTransfers(), []);
+  }
+
+  binance.state.deposits = [binanceDeposit({ txId: sent.txHash, status: 1, amount: '1.99' })];
+  const unlocked = await call('topup_status', { planId: planned.plan.planId });
+  assert.equal(unlocked.status, 'credited', JSON.stringify(unlocked));
+  assert.equal(Object.hasOwn(unlocked, 'depositLocked'), false);
+  assert.equal(Object.hasOwn(unlocked, 'message'), false);
+  assert.equal(unlocked.then.status, 'done', JSON.stringify(unlocked.then));
+  assert.equal(unlocked.then.transferId, transferId);
+  assert.deepEqual(
+    [unlocked.then.from, unlocked.then.to, unlocked.then.amount],
+    ['MAIN', 'UMFUTURE', '1.99'],
+  );
+  assert.deepEqual(
+    transferCalls().map(([, params]) => [params.type, params.amount]),
+    [['MAIN_UMFUTURE', '1.99']],
+  );
+  const again = await call('topup_status', { planId: planned.plan.planId });
+  assert.equal(again.then.status, 'done');
+  assert.equal(transferCalls().length, 1);
+});
+
+test('decision 4: a Binance transfer code CODES does not list stays unknown and quotes Binance msg', async (t) => {
+  const w = await world(t, { balance: '20' });
+  const binance = w.clients.binance;
+  const session = await w.open();
+  const call = async (name, args) => body(await session.call(name, args));
+  const planned = await call('topup_prepare', { exchange: 'binance', amount: '2' });
+  const sent = await call('topup_confirm', { planId: planned.plan.planId });
+  assert.equal(sent.status, 'sent', JSON.stringify(sent));
+  binance.state.transferError = {
+    message: 'binance {"code":331020,"msg":"Transfer is not allowed for now."}',
+  };
+  binance.state.deposits = [binanceDeposit({ txId: sent.txHash, status: 1, amount: '2' })];
+  const credited = await call('topup_status', { planId: planned.plan.planId });
+  assert.equal(credited.then.status, 'unknown', JSON.stringify(credited.then));
+  assert.equal(credited.then.exchangeCode, '331020');
+  assert.equal(
+    credited.then.exchangeText,
+    'Binance answered the undocumented code 331020: "Transfer is not allowed for now."',
+  );
+  assert.doesNotMatch(credited.then.message, /[Nn]othing (was )?moved/);
+});
+
+test('decision 4: on the wire (real ccxt), an undocumented Binance transfer code is unknown with msg quoted; status keeps it unknown', async () => {
+  const table = {
+    'GET /sapi/v1/portfolio/account': answer(400, {
+      code: -21001,
+      msg: 'Request ID is not a Portfolio Margin Account.',
+    }),
+    'POST /sapi/v3/asset/getUserAsset': [{ asset: 'USDT', free: '10', locked: '0', freeze: '0' }],
+    'POST /sapi/v1/asset/transfer': answer(400, { code: 331020, msg: 'Transfer is not allowed for now.' }),
+    'GET /sapi/v1/asset/transfer': { total: 0, rows: [] },
+  };
+  const rig = await transferRig('binance', table);
+  const sent = await rig.transfer('to_trading', '2');
+  assert.equal(sent.status, 'unknown', JSON.stringify(sent));
+  assert.equal(sent.exchangeCode, '331020');
+  assert.equal(
+    sent.exchangeText,
+    'Binance answered the undocumented code 331020: "Transfer is not allowed for now."',
+  );
+  assert.doesNotMatch(sent.message, /[Nn]othing (was )?moved/);
+  // A msg that is not a JSON string is not quoted.
+  rig.routes['POST /sapi/v1/asset/transfer'] = answer(400, { code: 331020, msg: 7 });
+  const plain = await rig.transfer('to_trading', '1');
+  assert.equal(plain.exchangeText, 'Binance answered the undocumented code 331020');
+  // A documented code is unchanged (its own text, no quoted msg).
+  rig.routes['POST /sapi/v1/asset/transfer'] = answer(400, { code: -5002, msg: 'something else' });
+  const refused = await rig.transfer('to_trading', '1');
+  assert.equal(refused.status, 'refused');
+  assert.equal(refused.exchangeText, 'ASSET_ASSET_NOT_ENOUGH: You have insufficient balance.');
+  const status = await rig.status(sent.transferId);
+  assert.equal(status.status, 'unknown', JSON.stringify(status));
+  assert.equal(rig.sent('POST', '/sapi/v1/asset/transfer').length, 3);
+});

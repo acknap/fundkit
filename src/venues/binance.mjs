@@ -294,6 +294,13 @@ export function createBinanceVenue(client) {
         value: wallet === 0 ? 'MAIN' : wallet === 1 ? 'FUNDING' : null,
         enumerable: false,
       });
+      // Status 6 "credited but cannot withdraw": the money is on the exchange, but Binance has not unlocked it;
+      // a universal transfer sent then was answered with the undocumented 331020 and moved nothing (owner's
+      // funding run, 2026-12-13), so the automatic transfer waits for status 1. Off the enumerable fields.
+      Object.defineProperty(found, 'locked', {
+        value: status === 'credited' && integerOf(raw) === 6,
+        enumerable: false,
+      });
       return found;
     },
   };

@@ -678,6 +678,66 @@ test('KuCoin spot: from "spot", the Spot balance and the automatic transfer from
   assert.ok(fs.readdirSync(path.join(w.stateDir, 'transfers')).length >= 3);
 });
 
+// Automatic transfer spec, decision 4: a Binance deposit at status 6 (the transfer waits), then an undocumented
+// transfer code whose msg quotes the API key and the secret: the quoted msg is redacted in the result and the
+// transfers/ record, and no secret reaches an MCP message, a log line or the output.
+test('Binance unlock: the wait and an undocumented code whose msg quotes the key and the secret never leak them', async (t) => {
+  const output = captureProcessOutput(t);
+  const SECRETS = [TEST_KEY, BARE, FAKE_KEYS.BINANCE_APIKEY, FAKE_KEYS.BINANCE_SECRET];
+  const w = await world(t, { balance: '20' });
+  const binance = w.clients.binance;
+  const results = [];
+  const session = await w.open();
+  const call = async (name, args) => {
+    const result = await session.call(name, args);
+    results.push(JSON.stringify(result));
+    return body(result);
+  };
+  const planned = await call('topup_prepare', { exchange: 'binance', amount: '2' });
+  assert.equal(planned.status, 'planned', JSON.stringify(planned));
+  const sent = await call('topup_confirm', { planId: planned.plan.planId });
+  assert.equal(sent.status, 'sent', JSON.stringify(sent));
+  binance.state.deposits = [binanceDeposit({ txId: sent.txHash, status: 6, amount: '2' })];
+  const locked = await call('topup_status', { planId: planned.plan.planId });
+  assert.equal(locked.then.status, 'waitingUnlock', JSON.stringify(locked));
+  binance.state.transferError = {
+    message: `binance ${JSON.stringify({
+      code: 331020,
+      msg: `key ${FAKE_KEYS.BINANCE_APIKEY} secret ${FAKE_KEYS.BINANCE_SECRET} not allowed`,
+    })}`,
+  };
+  binance.state.deposits = [binanceDeposit({ txId: sent.txHash, status: 1, amount: '2' })];
+  const unknown = await call('topup_status', { planId: planned.plan.planId });
+  assert.equal(unknown.then.status, 'unknown', JSON.stringify(unknown.then));
+  assert.match(
+    unknown.then.exchangeText,
+    /^Binance answered the undocumented code 331020: "key \[redacted\] secret \[redacted\] not allowed"$/,
+  );
+  const status = await call('exchange_transfer_status', { transferId: unknown.then.transferId });
+  assert.equal(status.status, 'unknown', JSON.stringify(status));
+  await call('topup_status', { planId: planned.plan.planId });
+
+  const sweep = (texts, where) => {
+    for (const text of texts) {
+      const value = String(text);
+      for (const secret of SECRETS) {
+        assert.ok(!value.includes(secret), `${where} contains a secret: ${value.slice(0, 160)}`);
+        assert.ok(!value.includes(encodeURIComponent(secret)), `${where} contains a secret (URL-encoded)`);
+      }
+    }
+  };
+  sweep(results, 'a tool result');
+  sweep(session.messages, 'an MCP message');
+  sweep(w.logs, 'a log line');
+  sweep(output, 'process output');
+  const records = filesUnder(path.join(w.stateDir, 'transfers')).filter((file) => file.endsWith('.json'));
+  assert.equal(records.length, 1);
+  assert.match(fs.readFileSync(records[0], 'utf8'), /331020/);
+  for (const file of filesUnder(w.stateDir)) {
+    if (fs.statSync(file).isFile()) sweep([fs.readFileSync(file, 'utf8')], `journal file ${file}`);
+  }
+});
+
 // Phase B follow-ups, decision 1: Gate answers HTTP 401 INVALID_KEY with a message that quotes the API key
 // and the secret (Gate has no passphrase) to the transfer lookup by tx_id (GET /wallet/transfers?tx_id=) and
 // to the futures account-book read. Gate's label and message reach no result of exchange_transfer or

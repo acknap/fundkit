@@ -324,7 +324,13 @@ export function createBinanceTransfers(client) {
         });
       } catch (error) {
         const body = errorBody(error);
-        return failedOutcome(LABEL, codeOf(body, 'code'), CODES, error);
+        const outcome = failedOutcome(LABEL, codeOf(body, 'code'), CODES, error);
+        // A code CODES does not list (331020, observed live once): unknown, quoting Binance's msg when it was a
+        // JSON string on the wire (the body is parsed JSON); run.mjs safely() redacts it like every text.
+        if (outcome.state === 'unknown' && outcome.exchangeCode && typeof body?.msg === 'string') {
+          return { ...outcome, exchangeText: `${outcome.exchangeText}: ${JSON.stringify(body.msg)}` };
+        }
+        return outcome;
       }
       const exchangeId = exactTranId(answer);
       if (exchangeId === null) {

@@ -1677,6 +1677,15 @@ export function createTopupTools({
       let note = {};
       if (deposit.status === 'pending' && deposit.provisional) {
         note = { exchangeNote: `credited provisionally by ${label}; waiting for its final confirmation` };
+      } else if (deposit.status === 'credited' && deposit.locked) {
+        // Binance status 6: credited, not unlocked yet (topup-auto-transfer spec, decision 4).
+        note = {
+          depositLocked: true,
+          message:
+            `${label} has credited the deposit, but ${label} has not unlocked this deposit yet ` +
+            `(${deposit.exchangeStatus.text}): the USDT is on the exchange and cannot be moved or withdrawn ` +
+            'until it is unlocked. Call topup_status again later.',
+        };
       } else if (deposit.status === 'held') {
         note = {
           exchangeNote:

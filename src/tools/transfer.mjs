@@ -303,6 +303,17 @@ export function createTransferTools({ credentials, journal, adapterFor, log, now
           message: `${label} credits this deposit address to the trading account (${plan.thenToTrading.depositAccount}); no transfer is needed.`,
         };
       }
+      if (deposit.locked) {
+        // Binance status 6 (topup-auto-transfer spec, decision 4): nothing is sent or journaled until the
+        // deposit is unlocked; a later topup_status that sees it unlocked sends the transfer.
+        return {
+          status: 'waitingUnlock',
+          nothingMoved: true,
+          message:
+            `the automatic transfer to the ${label} trading account (${plan.thenToTrading.account}) waits until ` +
+            `${label} unlocks the deposit; nothing is sent or journaled until then. Call topup_status again later.`,
+        };
+      }
       if (typeof deposit.amount !== 'string') {
         return {
           status: 'noAmount',
