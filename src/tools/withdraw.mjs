@@ -138,6 +138,7 @@ export function createWithdrawTools({
       amount: args.amount,
       network: args.network,
       hotWallet: address,
+      makeChain,
       scrub,
       now,
     });

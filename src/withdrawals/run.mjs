@@ -6,7 +6,8 @@
 // the exchange. A journaled withdrawal is never sent again: its status only reads the exchange and the chain.
 
 import { compareDecimal, formatUnits } from '../amount.mjs';
-import { tokenTransfers } from '../chain.mjs';
+import { errorText, tokenTransfers } from '../chain.mjs';
+import { sendWalletStep } from '../wallet-transfer.mjs';
 import { exchangeLabel } from '../credentials/exchanges.mjs';
 import { hold, isHold } from '../errors.mjs';
 import { coinOf, explorerLink, NETWORKS, NETWORK_ORDER, normalizeNetwork, tokenOf } from '../networks.mjs';
@@ -168,6 +169,7 @@ export async function prepareWithdrawal({
   amount,
   network: requested,
   hotWallet,
+  makeChain = null,
   scrub = String,
   now = Date.now,
 }) {
@@ -184,9 +186,13 @@ export async function prepareWithdrawal({
     const figure = await adapter.available(context);
     const available = { amount: figure.amount, field: figure.field, readAt: new Date(now()).toISOString() };
     checkAvailable(label, amount, config.fee, available, source, coin);
-    // Spec "Hyperliquid and Aster in fundkit" v2, decisions 11 and 14: an Aster withdrawal's second step (the Aster
-    // wallet's native coin for its fee, read now; a shortfall holds and nothing is sent).
-    const route = adapter.planRoute ? await adapter.planRoute({ network, amount, config }) : null;
+    // Spec "Hyperliquid and Aster in fundkit" v2, decision 23: the exchange's own limits read with the fee.
+    adapter.checkLimits?.({ amount, config, network });
+    // Decisions 11 and 14: an Aster withdrawal's second step (the Aster wallet's native coin for its fee, read now; a
+    // shortfall holds and nothing is sent).
+    const route = adapter.planRoute
+      ? await adapter.planRoute({ network, amount, config, hotWallet, chain: makeChain(network) })
+      : null;
     const plan = buildWithdrawalPlan({
       exchange,
       exchangeLabel: label,
@@ -357,6 +363,16 @@ export function withdrawalAnswer(record, adapter = null) {
       ? { txHash: outcome.txHash, explorer: explorerLink(NETWORKS[plan.network.key], outcome.txHash) }
       : {}),
     ...(outcome.note ? { note: outcome.note } : {}),
+    // Decision 14: an Aster withdrawal's step 2 (the Aster wallet to the hot wallet), once journaled.
+    ...(record.step2?.tx
+      ? {
+          step2: {
+            txHash: record.step2.tx.hash,
+            explorer: explorerLink(NETWORKS[plan.network.key], record.step2.tx.hash),
+            state: record.step2.state,
+          },
+        }
+      : {}),
   };
   const coin = plan.token.symbol;
   const what = `${plan.amount} ${coin} from ${label} to the hot wallet ${plan.hotWallet} on ${plan.network.label}`;
@@ -509,13 +525,183 @@ function load(journal, withdrawalId) {
   return { record: info.record };
 }
 
+/**
+ * Decision 14: step 2 of an Aster withdrawal once journaled: `arrived` only when its receipt shows the USDT Transfer
+ * from the Aster wallet to the hot wallet (the amount read on chain); pending while it is not mined; unknown otherwise.
+ */
+async function stepTwoOutcome(record, makeChain) {
+  const { plan, step2 } = record;
+  const network = NETWORKS[plan.network.key];
+  const hash = step2.tx.hash;
+  const base = { ...record.outcome, step2Hash: hash };
+  let receipt;
+  try {
+    const chain = makeChain(network);
+    await chain.checkChainId();
+    receipt = await chain.receipt(hash);
+  } catch (error) {
+    return {
+      ...base,
+      state: 'pending',
+      note: `step 2 (${hash}) was not read on ${network.label} (${errorText(error)}).`,
+    };
+  }
+  if (!receipt) {
+    return {
+      ...base,
+      state: 'pending',
+      note: `step 2 (${hash}) from the Aster wallet is not mined on ${network.label} yet.`,
+    };
+  }
+  const paid = tokenTransfers(receipt, plan.token.contract).filter(
+    (transfer) =>
+      transfer.from.toLowerCase() === plan.route.wallet.toLowerCase() &&
+      transfer.to.toLowerCase() === plan.hotWallet.toLowerCase(),
+  );
+  if (receipt.status !== 'success' || paid.length === 0) {
+    return {
+      ...base,
+      state: 'unknown',
+      exchangeText:
+        receipt.status === 'reverted'
+          ? `step 2 (${hash}) reverted on ${network.label}: the USDT stays in the Aster wallet ${plan.route.wallet}; fundkit never sends step 2 again`
+          : `step 2 (${hash}) holds no ${plan.token.symbol} Transfer from the Aster wallet to the hot wallet`,
+    };
+  }
+  const units = paid.reduce((sum, transfer) => sum + transfer.value, 0n);
+  return {
+    ...base,
+    state: 'arrived',
+    txHash: hash,
+    arrivedAmount: formatUnits(units, plan.token.decimals),
+    arrivedUnits: units.toString(),
+    blockNumber: String(receipt.blockNumber),
+  };
+}
+
+/**
+ * Decision 14: an Aster withdrawal whose step 1 Aster reports as done: its arrival in the Aster wallet proved on chain
+ * (the transaction of Aster's txHash, succeeded, with a USDT Transfer to the Aster wallet), then step 2 of the arrived
+ * amount from the Aster wallet to the hot wallet, sent once (src/wallet-transfer.mjs). Returns the outcome to journal.
+ */
+async function asterStepTwo({ journal, record, outcome, adapter, makeChain, scrub, now }) {
+  const { plan } = record;
+  const network = NETWORKS[plan.network.key];
+  const hash = outcome.txHash ?? null;
+  const base = { ...outcome, exchangeSuccess: true };
+  if (!hash) {
+    return {
+      ...base,
+      state: 'pending',
+      note: `${adapter.label} reports step 1 as done without a transaction hash yet.`,
+    };
+  }
+  let receipt;
+  const chain = makeChain(network);
+  try {
+    await chain.checkChainId();
+    receipt = await chain.receipt(hash);
+  } catch (error) {
+    return {
+      ...base,
+      state: 'pending',
+      note: `step 1 (${hash}) was not read on chain (${errorText(error)}).`,
+    };
+  }
+  if (!receipt) {
+    return { ...base, state: 'pending', note: `step 1 (${hash}) is not mined on ${network.label} yet.` };
+  }
+  const arrived = tokenTransfers(receipt, plan.token.contract).filter(
+    (transfer) => transfer.to.toLowerCase() === plan.route.wallet.toLowerCase(),
+  );
+  if (receipt.status !== 'success' || arrived.length === 0) {
+    return {
+      ...base,
+      state: 'unknown',
+      exchangeText: `${adapter.label} reports step 1 as done with ${hash}, but that transaction pays no ${plan.token.symbol} to the Aster wallet ${plan.route.wallet}`,
+    };
+  }
+  const units = arrived.reduce((sum, transfer) => sum + transfer.value, 0n);
+  const step1 = {
+    txHash: hash,
+    arrivedUnits: units.toString(),
+    arrivedAmount: formatUnits(units, plan.token.decimals),
+  };
+  // The proof of step 1 is journaled first; step 2 is then sent once from the Aster wallet.
+  const proved = {
+    ...record,
+    state: 'pending',
+    outcome: { ...base, state: 'pending', step1, checkedAt: new Date(now()).toISOString() },
+  };
+  journal.saveWithdrawal(proved);
+  const signer = await adapter.walletSigner?.();
+  if (!signer || signer.wallets?.aster?.address !== plan.route.wallet) {
+    return {
+      ...proved.outcome,
+      note: 'step 1 arrived in the Aster wallet; step 2 waits for the signer of the Aster wallet.',
+    };
+  }
+  try {
+    const sent = await sendWalletStep({
+      journal,
+      chain,
+      network,
+      token: plan.token,
+      wallet: plan.route.wallet,
+      to: plan.hotWallet,
+      amountUnits: units,
+      signer,
+      owner: { withdrawalId: record.withdrawalId, planHash: plan.hash },
+      load: async () => {
+        const current = load(journal, record.withdrawalId);
+        return current.record && current.record.plan.hash === plan.hash ? current.record : null;
+      },
+      save: (next) => journal.saveWithdrawal(next),
+      read: () => journal.readWithdrawal(record.withdrawalId)?.text ?? null,
+      now,
+    });
+    return {
+      ...proved.outcome,
+      note: `step 1 arrived in the Aster wallet (${step1.arrivedAmount} ${plan.token.symbol}); step 2 to the hot wallet was ${sent.state === 'broadcast' ? 'sent' : 'signed, its broadcast outcome unknown'} (${sent.hash}).`,
+    };
+  } catch (error) {
+    return {
+      ...proved.outcome,
+      note: `step 1 arrived in the Aster wallet, but step 2 was not sent now: ${scrub(error?.message ?? String(error))}. withdraw_status tries it again.`,
+    };
+  }
+}
+
 /** Resolve a sent record by the adapter (and the chain on an exchange success); saves and answers. Never sends. */
 async function resolveRecord({ journal, record, adapter, makeChain, scrub, now }) {
+  if (record.plan.route?.kind === 'aster' && record.step2 && record.step2.state !== 'reserved') {
+    // Decision 14: step 2 is journaled; only its receipt decides now.
+    const outcome = await stepTwoOutcome(record, makeChain);
+    const updated = {
+      ...record,
+      state: outcome.state,
+      outcome: { ...outcome, checkedAt: new Date(now()).toISOString() },
+    };
+    journal.saveWithdrawal(updated);
+    return withdrawalAnswer(updated, adapter);
+  }
   let outcome = await safely(
     adapter.label,
     () => adapter.resolve(record, otherWithdrawals(journal, record)),
     scrub,
   );
+  if (outcome.state === 'success' && record.plan.route?.kind === 'aster') {
+    outcome = await asterStepTwo({ journal, record, outcome, adapter, makeChain, scrub, now });
+    const current = load(journal, record.withdrawalId);
+    const saved = current.record ?? record;
+    const updated = {
+      ...saved,
+      state: outcome.state,
+      outcome: { ...outcome, checkedAt: new Date(now()).toISOString() },
+    };
+    journal.saveWithdrawal(updated);
+    return withdrawalAnswer(updated, adapter);
+  }
   if (outcome.state === 'success') outcome = await arrival(record, outcome, makeChain);
   const checkedAt = new Date(now()).toISOString();
   let updated;
@@ -747,8 +933,11 @@ export async function confirmWithdrawal({
         }
         figure = await adapter.available(context);
         checkAvailable(label, plan.amount, config.fee, figure, adapter.source(context), plan.token.symbol);
+        adapter.checkLimits?.({ amount: plan.amount, config, network: NETWORKS[plan.network.key] });
         // Decision 11: before step 1 of an Aster withdrawal, the Aster wallet's native coin covers step 2's fee.
-        await adapter.recheckRoute?.(plan);
+        if (plan.route && adapter.recheckRoute) {
+          await adapter.recheckRoute(plan, { chain: makeChain(NETWORKS[plan.network.key]) });
+        }
       } catch (error) {
         return held(error);
       }

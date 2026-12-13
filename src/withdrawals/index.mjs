@@ -4,6 +4,7 @@
 
 import { recordHttpStatus } from '../transfers/http.mjs';
 import { createTransferAdapter } from '../transfers/index.mjs';
+import { createAsterWithdrawals } from './aster.mjs';
 import { createBinanceWithdrawals } from './binance.mjs';
 import { createBitgetWithdrawals } from './bitget.mjs';
 import { createBybitWithdrawals } from './bybit.mjs';
@@ -24,6 +25,7 @@ const FACTORIES = Object.freeze({
   mexc: createMexcWithdrawals,
   whitebit: createWhitebitWithdrawals,
   hyperliquid: createHyperliquidWithdrawals,
+  aster: createAsterWithdrawals,
 });
 
 /** `wallet`: a wallet exchange's context (Hyperliquid, Aster: the exchange wallet and the signer), else undefined. */
