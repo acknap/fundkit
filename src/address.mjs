@@ -27,5 +27,14 @@ export function checkRecipient(address, network) {
       'the exchange returned the USDT contract itself, not a deposit address',
     );
   }
+  // Spec "Hyperliquid and Aster in fundkit" v2, decision 7: no token contract of the network is a recipient.
+  for (const [symbol, coin] of Object.entries(network.coins ?? {})) {
+    if (address.toLowerCase() === coin.contract.toLowerCase()) {
+      throw hold(
+        'ADDRESS_IS_CONTRACT',
+        `the recipient is the ${symbol} contract itself, not a deposit address`,
+      );
+    }
+  }
   return checksummed;
 }

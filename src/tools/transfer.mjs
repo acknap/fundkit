@@ -395,7 +395,8 @@ export function registerTransferTools(server, tools) {
         "Read one of the owner's exchange accounts: the detected account mode, the deposit and trading account " +
         'names, the USDT available in the deposit account, the USDT transferable out of the trading account, and ' +
         'whether a transfer between them is needed in this mode; for KuCoin Classic also the USDT available in ' +
-        'the spot account (TRADE). Moves nothing.',
+        'the spot account (TRADE). Hyperliquid reports USDC (availableUSDC, transferableUSDC) and needs no transfer; ' +
+        'Aster reports its spot (deposit) and perpetual (trading) accounts. Moves nothing.',
       inputSchema: { exchange: z.string().describe(EXCHANGE_CHOICES) },
     },
     async (args) => jsonResult(await tools.balances(args)),

@@ -28,9 +28,9 @@ import {
 import { EXCHANGE_CHOICES, exchangeLabel, normalizeExchange } from '../credentials/exchanges.mjs';
 import { hold, isHold } from '../errors.mjs';
 import { redact } from '../log.mjs';
-import { NETWORKS, explorerLink } from '../networks.mjs';
+import { coinOf, NETWORKS, explorerLink, tokenOf } from '../networks.mjs';
 import { buildPlan, canonicalJson, isExpired, isPlanId } from '../plan.mjs';
-import { inspectRecord, JOURNALED_HASH_SOURCE, TX_STATES } from '../record.mjs';
+import { inspectRecord, JOURNALED_HASH_SOURCE, planTokenContract, TX_STATES } from '../record.mjs';
 import { chooseNetwork } from '../venues/choose.mjs';
 import { LOOKUP_MARGIN_MS, sameHash } from '../venues/common.mjs';
 
@@ -170,17 +170,26 @@ export function createTopupTools({
     try {
       const label = exchangeLabel(exchange);
       await fromExchange(label, 'check the API key', () => venue.keyCheck());
-      const { network, status: networkStatus } = await fromExchange(label, 'read its USDT networks', () =>
+      const coin = coinOf(exchange);
+      const { network, status: networkStatus } = await fromExchange(label, `read its ${coin} networks`, () =>
         chooseNetwork(venue, args.network),
       );
-      const amountUnits = parseAmount(args.amount, network.decimals);
-      const dust = depositRules(label, network, networkStatus, args.amount);
+      // Spec "Hyperliquid and Aster in fundkit" v2, decisions 7 and 8: the plan's token (USDT, or USDC for Hyperliquid).
+      const token = tokenOf(network, coin);
+      if (!token) {
+        throw hold(
+          'NETWORK_UNSUPPORTED',
+          `${label} takes ${coin} on ${network.label}, which fundkit does not list`,
+        );
+      }
+      const amountUnits = parseAmount(args.amount, token.decimals);
+      const dust = depositRules(label, network, networkStatus, args.amount, coin);
       const deposit = await fromExchange(label, 'read the deposit address', () =>
         venue.depositAddress(network),
       );
       // A minimum the address read publishes (Gate, WhiteBIT) applies as well: the higher one holds.
       const minimum = higherMinimum(networkStatus.minimum, deposit.minimum);
-      depositRules(label, network, { ...networkStatus, minimum }, args.amount);
+      depositRules(label, network, { ...networkStatus, minimum }, args.amount, coin);
       // Decision 7: the trading account the credited USDT will move to, read now (mode fails closed). On unless
       // the caller passes thenToTrading false (topup-auto-transfer spec, decision 1).
       const thenToTrading =
@@ -193,13 +202,13 @@ export function createTopupTools({
       }
       const chain = makeChain(network);
       await chain.checkChainId();
-      await checkDecimals(chain, network);
-      const balance = await chain.tokenBalance(signer.address);
+      await checkDecimals(chain, network, token);
+      const balance = await chain.tokenBalance(signer.address, token);
       if (amountUnits > balance) {
         throw hold(
           'INSUFFICIENT_BALANCE',
-          `the hot wallet ${signer.address} holds ${formatUnits(balance, network.decimals)} USDT on ` +
-            `${network.label}, less than ${args.amount} USDT`,
+          `the hot wallet ${signer.address} holds ${formatUnits(balance, token.decimals)} ${coin} on ` +
+            `${network.label}, less than ${args.amount} ${coin}`,
         );
       }
       // Spec v3, D-G1/D-G2: the network fee and the native coin to pay it, or no plan.
@@ -207,6 +216,7 @@ export function createTopupTools({
         hotWallet: signer.address,
         to: deposit.address,
         amountUnits,
+        token,
       });
       const native = await chain.nativeBalance(signer.address);
       if (native < fee.maxFee) {
@@ -226,7 +236,7 @@ export function createTopupTools({
         deposit,
         amount: args.amount,
         amountUnits,
-        balance: formatUnits(balance, network.decimals),
+        balance: formatUnits(balance, token.decimals),
         gas: {
           symbol: network.nativeSymbol,
           balance: formatUnits(native, NATIVE_DECIMALS),
@@ -242,7 +252,7 @@ export function createTopupTools({
         now: now(),
       });
       journal.save({ version: 1, state: 'prepared', plan });
-      log(`plan ${plan.planId} prepared: ${plan.amount} USDT to ${exchange} on ${network.key}`);
+      log(`plan ${plan.planId} prepared: ${plan.amount} ${coin} to ${exchange} on ${network.key}`);
       return {
         status: 'planned',
         plan,
@@ -263,11 +273,11 @@ export function createTopupTools({
    * node's fees, gas limit = estimate x 1.2 and maxFee = gasLimit x maxFeePerGas (or x gasPrice), in
    * wei. A failed estimate is GAS_ESTIMATE_FAILED.
    */
-  async function networkFee(chain, network, { hotWallet, to, amountUnits }) {
+  async function networkFee(chain, network, { hotWallet, to, amountUnits, token = null }) {
     const fees = await chain.fees();
     let estimate;
     try {
-      estimate = await chain.estimateTransferGas({ from: hotWallet, to, amountUnits });
+      estimate = await chain.estimateTransferGas({ from: hotWallet, to, amountUnits, token });
     } catch (estimateError) {
       throw gasHold('GAS_ESTIMATE_FAILED', 'the network fee estimate failed', estimateError, network, {
         hotWallet,
@@ -302,19 +312,19 @@ export function createTopupTools({
    * The exchange's published deposit rules for `amount` on `network` (exact decimals): a hold below
    * the minimum or at or below the dust threshold. Returns the dust threshold (or null).
    */
-  function depositRules(label, network, networkStatus, amount) {
+  function depositRules(label, network, networkStatus, amount, coin = 'USDT') {
     if (networkStatus.minimum.known && compareDecimal(amount, networkStatus.minimum.value) < 0) {
       throw hold(
         'BELOW_DEPOSIT_MINIMUM',
-        `${label} credits USDT deposits on ${network.label} from ${networkStatus.minimum.value} USDT ` +
-          `(${networkStatus.minimum.field}); ${amount} USDT is below it`,
+        `${label} credits ${coin} deposits on ${network.label} from ${networkStatus.minimum.value} ${coin} ` +
+          `(${networkStatus.minimum.field}); ${amount} ${coin} is below it`,
       );
     }
     const dust = networkStatus.dust ?? null;
     if (dust && compareDecimal(amount, dust.value) <= 0) {
       throw hold(
         'BELOW_DEPOSIT_DUST',
-        `${label} reports ${dust.field} ${dust.value} USDT on ${network.label}; ${amount} USDT is at ` +
+        `${label} reports ${dust.field} ${dust.value} ${coin} on ${network.label}; ${amount} ${coin} is at ` +
           `or below it. ${label} documents no meaning for that field, so it is not the minimum, but ` +
           'fundkit does not send at or below it',
       );
@@ -330,11 +340,13 @@ export function createTopupTools({
   async function recheckNetwork(venue, plan, network) {
     const label = plan.exchangeLabel;
     return afterApproval(plan, async () => {
-      const current = await fromExchange(label, `read its USDT status on ${network.label} again`, () =>
-        venue.networkStatus(network),
+      const current = await fromExchange(
+        label,
+        `read its ${plan.token.symbol} status on ${network.label} again`,
+        () => venue.networkStatus(network),
       );
       if (!current.enabled) throw hold('DEPOSIT_DISABLED', current.reason);
-      depositRules(label, network, current, plan.amount);
+      depositRules(label, network, current, plan.amount, plan.token.symbol);
       return current;
     });
   }
@@ -347,7 +359,7 @@ export function createTopupTools({
   async function recheckAddressMinimum(plan, network, current, deposit) {
     await afterApproval(plan, async () => {
       const minimum = higherMinimum(current.minimum, deposit.minimum);
-      depositRules(plan.exchangeLabel, network, { ...current, minimum }, plan.amount);
+      depositRules(plan.exchangeLabel, network, { ...current, minimum }, plan.amount, plan.token.symbol);
     });
   }
 
@@ -366,12 +378,13 @@ export function createTopupTools({
     }
   }
 
-  async function checkDecimals(chain, network) {
-    const decimals = await chain.tokenDecimals();
-    if (Number(decimals) !== network.decimals) {
+  /** The token contract reports the decimals the network table lists (`token`: the plan's token, USDT by default). */
+  async function checkDecimals(chain, network, token = tokenOf(network, 'USDT')) {
+    const decimals = await chain.tokenDecimals(token);
+    if (Number(decimals) !== token.decimals) {
       throw hold(
         'DECIMALS_MISMATCH',
-        `USDT at ${network.usdt} on ${network.label} reports ${decimals} decimals, not ${network.decimals}`,
+        `${token.symbol} at ${token.contract} on ${network.label} reports ${decimals} decimals, not ${token.decimals}`,
       );
     }
   }
@@ -477,7 +490,7 @@ export function createTopupTools({
       return {
         status: 'sent',
         ...base,
-        message: `${plan.amount} USDT sent to ${plan.exchangeLabel} on ${plan.network.label}. Use topup_status to follow the credit.`,
+        message: `${plan.amount} ${plan.token.symbol} sent to ${plan.exchangeLabel} on ${plan.network.label}. Use topup_status to follow the credit.`,
       };
     }
     // 'signed' (no outcome recorded), 'unknown', and 'rejected' (written by fundkit 0.3.0 at
@@ -690,13 +703,13 @@ export function createTopupTools({
     }
     await recheckAddressMinimum(plan, network, current, deposit);
     await chain.checkChainId();
-    await checkDecimals(chain, network);
+    await checkDecimals(chain, network, plan.token);
     const amountUnits = BigInt(plan.amountUnits);
-    const balance = await chain.tokenBalance(plan.hotWallet);
+    const balance = await chain.tokenBalance(plan.hotWallet, plan.token);
     if (amountUnits > balance) {
       throw hold(
         'INSUFFICIENT_BALANCE',
-        `the hot wallet now holds ${formatUnits(balance, network.decimals)} USDT on ${network.label}, less than ${plan.amount} USDT. ${NOTHING_SENT}`,
+        `the hot wallet now holds ${formatUnits(balance, plan.token.decimals)} ${plan.token.symbol} on ${network.label}, less than ${plan.amount} ${plan.token.symbol}. ${NOTHING_SENT}`,
       );
     }
     // The wallet's nonces on this chain belong to one confirm at a time, in every process: the
@@ -911,6 +924,7 @@ export function createTopupTools({
       hotWallet: plan.hotWallet,
       to: plan.depositAddress.address,
       amountUnits,
+      token: plan.token,
     });
     // This plan's own record, after the last RPC wait: still its intact `prepared` record.
     const ready = await stillPrepared(plan);
@@ -965,7 +979,7 @@ export function createTopupTools({
     if (isExpired(plan, now())) return expiredBeforeSigning(record, plan, 'before it was signed');
     const signed = await signer.signTransfer({
       chainId: network.chainId,
-      token: network.usdt,
+      token: planTokenContract(plan, network),
       to: plan.depositAddress.address,
       amountUnits,
       nonce,
@@ -1237,7 +1251,7 @@ export function createTopupTools({
     const ok =
       tx.chainId === network.chainId &&
       tx.nonce === nonce &&
-      tx.to?.toLowerCase() === network.usdt.toLowerCase() &&
+      tx.to?.toLowerCase() === planTokenContract(plan, network).toLowerCase() &&
       (tx.value ?? 0n) === 0n &&
       call.functionName === 'transfer' &&
       call.args[0].toLowerCase() === plan.depositAddress.address.toLowerCase() &&

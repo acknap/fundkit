@@ -9,7 +9,7 @@ import { compareDecimal, formatUnits } from '../amount.mjs';
 import { tokenTransfers } from '../chain.mjs';
 import { exchangeLabel } from '../credentials/exchanges.mjs';
 import { hold, isHold } from '../errors.mjs';
-import { explorerLink, NETWORKS, NETWORK_ORDER, normalizeNetwork } from '../networks.mjs';
+import { coinOf, explorerLink, NETWORKS, NETWORK_ORDER, normalizeNetwork, tokenOf } from '../networks.mjs';
 import { isExpired } from '../plan.mjs';
 import { decimalPlaces, isZero } from '../transfers/common.mjs';
 import { DECIMAL } from '../venues/common.mjs';
@@ -56,9 +56,10 @@ function checkAmount(amount) {
  */
 async function chooseNetwork(adapter, context, exchange, requested) {
   const label = adapter.label;
+  const coin = coinOf(exchange);
   const read = async (network) => {
     if (network.ids[exchange] === null) {
-      throw hold('NETWORK_NOT_LISTED', `${label} lists no USDT on ${network.label}`);
+      throw hold('NETWORK_NOT_LISTED', `${label} lists no ${coin} on ${network.label}`);
     }
     return adapter.config(network, context);
   };
@@ -91,7 +92,7 @@ async function chooseNetwork(adapter, context, exchange, requested) {
   }
   throw hold(
     'NO_NETWORK_ENABLED',
-    `${label} has no supported network with USDT withdrawals open on this account: ${reasons.join('; ')}. ${NOTHING_WITHDRAWN}`,
+    `${label} has no supported network with ${coin} withdrawals open on this account: ${reasons.join('; ')}. ${NOTHING_WITHDRAWN}`,
   );
 }
 
@@ -99,57 +100,58 @@ async function chooseNetwork(adapter, context, exchange, requested) {
  * Decision 3: the amount keeps at most the token's decimals; the figure sent to the exchange (the amount, or
  * amount + fee in fee mode 'deducted') keeps at most the exchange's documented precision (and step).
  */
-function checkPrecision(label, amount, network, config, feeMode) {
+function checkPrecision(label, amount, network, config, feeMode, coin = 'USDT') {
   const deducted = feeMode === 'deducted';
+  const decimals = tokenOf(network, coin).decimals;
   const sent = deducted ? addDecimal(amount, config.fee) : amount;
   const what = deducted
-    ? `the amount ${amount} plus ${label}'s fee of ${config.fee} USDT is ${sent} USDT, the figure fundkit sends to ${label}; it`
+    ? `the amount ${amount} plus ${label}'s fee of ${config.fee} ${coin} is ${sent} ${coin}, the figure fundkit sends to ${label}; it`
     : `the amount ${amount}`;
-  const limit = Math.min(config.precision ?? network.decimals, network.decimals);
+  const limit = Math.min(config.precision ?? decimals, decimals);
   if (decimalPlaces(sent) > limit) {
     throw hold(
       'AMOUNT_TOO_PRECISE',
-      `${what} has more than the ${limit} decimals ${label} accepts for a USDT withdrawal on ` +
+      `${what} has more than the ${limit} decimals ${label} accepts for a ${coin} withdrawal on ` +
         `${network.label}. ${NOTHING_WITHDRAWN}`,
     );
   }
   if (config.step && !multipleOf(sent, config.step)) {
     throw hold(
       'AMOUNT_TOO_PRECISE',
-      `${what} is not a multiple of ${config.step} USDT (${label} ${config.stepField}). ${NOTHING_WITHDRAWN}`,
+      `${what} is not a multiple of ${config.step} ${coin} (${label} ${config.stepField}). ${NOTHING_WITHDRAWN}`,
     );
   }
-  if (deducted && decimalPlaces(amount) > network.decimals) {
+  if (deducted && decimalPlaces(amount) > decimals) {
     throw hold(
       'AMOUNT_TOO_PRECISE',
-      `the amount ${amount} has more than the ${network.decimals} decimals of USDT on ${network.label}. ${NOTHING_WITHDRAWN}`,
+      `the amount ${amount} has more than the ${decimals} decimals of ${coin} on ${network.label}. ${NOTHING_WITHDRAWN}`,
     );
   }
 }
 
 /** Decisions 3 and 6: the figure sent to the exchange (amount + fee in fee mode 'deducted') at least the minimum. */
-function checkMinimum(label, amount, network, config, feeMode) {
+function checkMinimum(label, amount, network, config, feeMode, coin = 'USDT') {
   const deducted = feeMode === 'deducted';
   const sent = deducted ? addDecimal(amount, config.fee) : amount;
   if (compareDecimal(sent, config.minimum) < 0) {
     const what = deducted
-      ? `${amount} USDT plus ${label}'s fee of ${config.fee} USDT (${sent} USDT, the figure fundkit sends to ${label}) is`
-      : `${amount} USDT is`;
+      ? `${amount} ${coin} plus ${label}'s fee of ${config.fee} ${coin} (${sent} ${coin}, the figure fundkit sends to ${label}) is`
+      : `${amount} ${coin} is`;
     throw hold(
       'WITHDRAW_BELOW_MINIMUM',
-      `${what} below ${label}'s minimum withdrawal of ${config.minimum} USDT on ${network.label} ` +
+      `${what} below ${label}'s minimum withdrawal of ${config.minimum} ${coin} on ${network.label} ` +
         `(${config.minimumField}). ${NOTHING_WITHDRAWN}`,
     );
   }
 }
 
-function checkAvailable(label, amount, fee, available, source) {
+function checkAvailable(label, amount, fee, available, source, coin = 'USDT') {
   const debit = addDecimal(amount, fee);
   if (compareDecimal(available.amount, debit) < 0) {
     throw hold(
       'WITHDRAW_EXCEEDS_AVAILABLE',
-      `${amount} USDT and ${label}'s fee of ${fee} USDT (${debit} USDT) are more than the ${available.amount} USDT ` +
-        `available in the ${label} ${source.label} account (${available.field}). Move USDT there first, for example ` +
+      `${amount} ${coin} and ${label}'s fee of ${fee} ${coin} (${debit} ${coin}) are more than the ${available.amount} ${coin} ` +
+        `available in the ${label} ${source.label} account (${available.field}). Move ${coin} there first, for example ` +
         `with exchange_transfer. ${NOTHING_WITHDRAWN}`,
     );
   }
@@ -172,14 +174,19 @@ export async function prepareWithdrawal({
   const label = adapter.label;
   try {
     checkAmount(amount);
+    const coin = coinOf(exchange);
+    await adapter.checkAmount?.(amount);
     const context = await adapter.detect();
     const { network, config } = await chooseNetwork(adapter, context, exchange, requested);
-    checkPrecision(label, amount, network, config, adapter.feeMode);
-    checkMinimum(label, amount, network, config, adapter.feeMode);
+    checkPrecision(label, amount, network, config, adapter.feeMode, coin);
+    checkMinimum(label, amount, network, config, adapter.feeMode, coin);
     const source = adapter.source(context);
     const figure = await adapter.available(context);
     const available = { amount: figure.amount, field: figure.field, readAt: new Date(now()).toISOString() };
-    checkAvailable(label, amount, config.fee, available, source);
+    checkAvailable(label, amount, config.fee, available, source, coin);
+    // Spec "Hyperliquid and Aster in fundkit" v2, decisions 11 and 14: an Aster withdrawal's second step (the Aster
+    // wallet's native coin for its fee, read now; a shortfall holds and nothing is sent).
+    const route = adapter.planRoute ? await adapter.planRoute({ network, amount, config }) : null;
     const plan = buildWithdrawalPlan({
       exchange,
       exchangeLabel: label,
@@ -192,6 +199,7 @@ export async function prepareWithdrawal({
       hotWallet,
       amount,
       available,
+      route,
       now: now(),
     });
     journal.saveWithdrawal({
@@ -307,7 +315,7 @@ async function arrival(record, outcome, makeChain) {
       ...base,
       state: 'unknown',
       exchangeText:
-        `${label} reports the withdrawal as done with transaction ${hash}, but that transaction holds no USDT ` +
+        `${label} reports the withdrawal as done with transaction ${hash}, but that transaction holds no ${plan.token.symbol} ` +
         `transfer from ${plan.token.contract} to the hot wallet ${plan.hotWallet} on ${network.label}`,
     };
   }
@@ -319,7 +327,7 @@ async function arrival(record, outcome, makeChain) {
     arrivedUnits: units.toString(),
     ...(paid.length > 1
       ? {
-          note: `the transaction holds ${paid.length} USDT transfers to the hot wallet; their total is given`,
+          note: `the transaction holds ${paid.length} ${plan.token.symbol} transfers to the hot wallet; their total is given`,
         }
       : {}),
     blockNumber: String(receipt.blockNumber),
@@ -350,7 +358,8 @@ export function withdrawalAnswer(record, adapter = null) {
       : {}),
     ...(outcome.note ? { note: outcome.note } : {}),
   };
-  const what = `${plan.amount} USDT from ${label} to the hot wallet ${plan.hotWallet} on ${plan.network.label}`;
+  const coin = plan.token.symbol;
+  const what = `${plan.amount} ${coin} from ${label} to the hot wallet ${plan.hotWallet} on ${plan.network.label}`;
   switch (record.state) {
     case 'declined':
       return {
@@ -433,9 +442,9 @@ export function withdrawalAnswer(record, adapter = null) {
         arrivedAmount: outcome.arrivedAmount,
         ...(outcome.fee ? { exchangeFee: outcome.fee } : {}),
         message:
-          `${outcome.arrivedAmount} USDT arrived in the hot wallet ${plan.hotWallet} on ${plan.network.label} ` +
+          `${outcome.arrivedAmount} ${coin} arrived in the hot wallet ${plan.hotWallet} on ${plan.network.label} ` +
           `(transaction ${outcome.txHash}, read on chain)` +
-          `${outcome.fee ? `; ${label}'s record shows a fee of ${outcome.fee} USDT` : ''}.`,
+          `${outcome.fee ? `; ${label}'s record shows a fee of ${outcome.fee} ${coin}` : ''}.`,
       };
     default: {
       const why =
@@ -731,13 +740,15 @@ export async function confirmWithdrawal({
         if (feeChange > 0 || (feeChange < 0 && plan.feeMode === 'deducted')) {
           throw hold(
             'WITHDRAW_FEE_CHANGED',
-            `${label}'s withdrawal fee on ${plan.network.label} is now ${config.fee} USDT, ` +
-              `${feeChange > 0 ? 'above' : 'below'} the ${plan.fee} USDT of the plan` +
-              `${plan.feeMode === 'deducted' ? ` (fundkit sends the amount plus the plan's fee, ${plan.debit} USDT)` : ''}. ${NOTHING_WITHDRAWN}`,
+            `${label}'s withdrawal fee on ${plan.network.label} is now ${config.fee} ${plan.token.symbol}, ` +
+              `${feeChange > 0 ? 'above' : 'below'} the ${plan.fee} ${plan.token.symbol} of the plan` +
+              `${plan.feeMode === 'deducted' ? ` (fundkit sends the amount plus the plan's fee, ${plan.debit} ${plan.token.symbol})` : ''}. ${NOTHING_WITHDRAWN}`,
           );
         }
         figure = await adapter.available(context);
-        checkAvailable(label, plan.amount, config.fee, figure, adapter.source(context));
+        checkAvailable(label, plan.amount, config.fee, figure, adapter.source(context), plan.token.symbol);
+        // Decision 11: before step 1 of an Aster withdrawal, the Aster wallet's native coin covers step 2's fee.
+        await adapter.recheckRoute?.(plan);
       } catch (error) {
         return held(error);
       }

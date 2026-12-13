@@ -9,7 +9,7 @@
 
 import crypto from 'node:crypto';
 import { EXCHANGES } from '../credentials/exchanges.mjs';
-import { NETWORKS } from '../networks.mjs';
+import { coinOf, isNetworkToken, NETWORKS } from '../networks.mjs';
 import { planHash } from '../plan.mjs';
 import { DECIMAL } from '../venues/common.mjs';
 
@@ -64,12 +64,10 @@ function planDamage(plan, id, exchange) {
     fail('network', 'names no supported network');
   } else {
     if (plan.network.chainId !== network.chainId) fail('network.chainId', `is not ${network.chainId}`);
-    if (
-      !isObject(plan.token) ||
-      plan.token.contract !== network.usdt ||
-      plan.token.decimals !== network.decimals
-    ) {
-      fail('token', `is not USDT ${network.usdt} with ${network.decimals} decimals`);
+    // Spec "Hyperliquid and Aster in fundkit" v2, decision 8: the exchange's coin on the network (USDT for every
+    // record written before).
+    if (!isNetworkToken(network, plan.token) || plan.token.symbol !== coinOf(exchange)) {
+      fail('token', `is not the ${coinOf(exchange)} contract of ${network.label} with its decimals`);
     }
   }
   if (!['on_top', 'deducted', 'unverified'].includes(plan.feeMode)) {

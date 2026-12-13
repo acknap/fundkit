@@ -31,7 +31,7 @@ export function planHash(plan) {
  * The minimum as the plan records it. A published minimum of zero ("0", "0.00") is no minimum above
  * zero, and is shown so (follow-ups, decision 11).
  */
-export function planMinimum(minimum) {
+export function planMinimum(minimum, coin = 'USDT') {
   if (!minimum.known) return { known: false, value: null, field: minimum.field, text: MINIMUM_UNKNOWN };
   const zero = /^0+(?:\.0+)?$/.test(minimum.value);
   return {
@@ -40,18 +40,18 @@ export function planMinimum(minimum) {
     field: minimum.field,
     text: zero
       ? `Destination deposit minimum: no minimum above zero published (${minimum.field}: ${minimum.value}).`
-      : `Destination deposit minimum: ${minimum.value} USDT (${minimum.field}).`,
+      : `Destination deposit minimum: ${minimum.value} ${coin} (${minimum.field}).`,
   };
 }
 
 /** The dust threshold as the plan records it, or null. */
-export function planDust(dust) {
+export function planDust(dust, coin = 'USDT') {
   if (!dust) return null;
   return {
     value: dust.value,
     field: dust.field,
     text:
-      `Destination dust threshold: ${dust.value} USDT (${dust.field}; meaning undocumented, not the ` +
+      `Destination dust threshold: ${dust.value} ${coin} (${dust.field}; meaning undocumented, not the ` +
       'minimum). fundkit sends only amounts above it.',
   };
 }
@@ -70,8 +70,13 @@ export function buildPlan({
   dust = null,
   tokenContractNote = null,
   thenToTrading = null,
+  token = null,
+  route = null,
   now,
 }) {
+  // Spec "Hyperliquid and Aster in fundkit" v2, decision 8: the plan's coin is its `token` object (USDT unless given);
+  // no field of a USDT plan changes.
+  const coin = token ?? { symbol: 'USDT', contract: network.usdt, decimals: network.decimals };
   const plan = {
     planId: `tp-${crypto.randomBytes(16).toString('hex')}`,
     createdAt: new Date(now).toISOString(),
@@ -80,24 +85,27 @@ export function buildPlan({
     exchange,
     exchangeLabel,
     network: { key: network.key, label: network.label, chainId: network.chainId },
-    token: { symbol: 'USDT', contract: network.usdt, decimals: network.decimals },
+    token: { symbol: coin.symbol, contract: coin.contract, decimals: coin.decimals },
     depositAddress: { address: deposit.address, memo: null, source: deposit.source, readAt: deposit.readAt },
     amount,
     amountUnits: amountUnits.toString(),
-    // The USDT balance on this plan's network only (round 13: the card line names it).
+    // The token balance on this plan's network only (round 13: the card line names it).
     hotWalletBalance: balance,
     hotWalletBalanceNetwork: network.key,
     // Spec v3, D-G1: the native coin for the network fee on this plan's network
     // ({symbol, balance, estimatedFee, enough}; decimal strings in the native coin).
     hotWalletGas: gas,
-    depositMinimum: planMinimum(minimum),
-    depositDust: planDust(dust),
+    depositMinimum: planMinimum(minimum, coin.symbol),
+    depositDust: planDust(dust, coin.symbol),
     // Slice 2, decision 5: only for an exchange that publishes no USDT contract for the network
     // (absent otherwise, so Binance and Bybit plans are unchanged).
     ...(tokenContractNote ? { tokenContractNote } : {}),
     // Phase B, decision 7: present only when the owner asked to move the credited USDT to the trading
     // account afterwards ({account, mode, depositAccount, depositCreditsTrading}); part of the hash.
     ...(thenToTrading ? { thenToTrading } : {}),
+    // Spec "Hyperliquid and Aster in fundkit" v2, decisions 10 and 18: present only for a Hyperliquid plan (one CCTP
+    // deposit: {kind: 'cctp', ...}) or an Aster plan (two transfers: {kind: 'aster', ...}); part of the hash.
+    ...(route ? { route } : {}),
   };
   plan.hash = planHash(plan);
   return plan;
