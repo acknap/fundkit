@@ -13,8 +13,8 @@ owner's procedures are in [Troubleshooting](troubleshooting.md), the secrets in 
   [Exchange field types](#exchange-field-types) · [Deposit lookup](#deposit-lookup) ·
   [Deposit lookup (slice 2)](#deposit-lookup-slice-2)
 - [Transfers between accounts](#transfers-between-accounts) ·
-  [Withdrawals to the hot wallet](#withdrawals-to-the-hot-wallet) · [Hold and refusal codes](#hold-and-refusal-codes) ·
-  [Environment](#environment)
+  [Withdrawals to the hot wallet](#withdrawals-to-the-hot-wallet) · [Hyperliquid and Aster](#hyperliquid-and-aster) ·
+  [Hold and refusal codes](#hold-and-refusal-codes) · [Environment](#environment)
 
 ## Support
 
@@ -43,13 +43,22 @@ wallet](#withdrawals-to-the-hot-wallet).
 | MEXC | Arbitrum One | supported | supported |
 | WhiteBIT | BSC (BEP20) | supported | supported |
 | WhiteBIT | Arbitrum One | supported | supported |
+| Aster | BSC (BEP20) | supported, two steps | supported, two steps |
+| Aster | Arbitrum One | supported, two steps | supported, two steps |
+| Hyperliquid | BSC (BEP20) | no | no |
+| Hyperliquid | Arbitrum One | USDC, one Circle CCTP transaction | USDC, one withdraw3 |
+
+Hyperliquid and Aster (0.3.0) are not live-verified yet; their owner checks are listed in the pull request that added
+them. How they work: [Hyperliquid and Aster](#hyperliquid-and-aster).
 
 Bitget and KuCoin: Classic and unified (UTA) accounts (UTA top-ups are not live-verified). No sub-accounts.
 Transfers between each exchange's deposit and trading accounts (Phase B): [Transfers between
 accounts](#transfers-between-accounts). Withdrawals to the hot wallet (Phase C): [Withdrawals to the hot
 wallet](#withdrawals-to-the-hot-wallet).
 
-Only USDT. No TRON, TON or Solana; no automatic gas top-up (the hot wallet must hold some BNB or ETH for the
+Only USDT, and USDC for Hyperliquid: the owner counts 1 USDC as 1 USDT, and fundkit shows every amount in its own
+coin (a Hyperliquid plan, card, record and result names USDC; `exchange_balances` gives `availableUSDC` and
+`transferableUSDC` for Hyperliquid). fundkit never converts one into the other. No TRON, TON or Solana; no automatic gas top-up (the hot wallet must hold some BNB or ETH for the
 network fee; the plan shows it, see [Network fee](#network-fee)); no spending limits; nothing is ever sent or
 withdrawn without your approval on the card.
 
@@ -62,6 +71,10 @@ destination account (a live read). You may name one (`bsc` or `arbitrum`).
 | --- | --- | --- | --- | --- | --- |
 | 1 | `bsc` | 56 | `0x55d398326f99059fF775485246999027B3197955` | 18 | `https://bsc-dataseed.bnbchain.org` (`FUNDKIT_RPC_BSC`) |
 | 2 | `arbitrum` | 42161 | `0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9` | 6 | `https://arb1.arbitrum.io/rpc` (`FUNDKIT_RPC_ARBITRUM`) |
+
+Hyperliquid uses USDC on `arbitrum` only: `0xaf88d065e77c8cC2239327C5EDb3A432268e5831`, 6 decimals. HyperEVM (chain
+999) is read only, for the proofs of a Hyperliquid top-up: `https://rpc.hyperliquid.xyz/evm` (`FUNDKIT_RPC_HYPEREVM`).
+Aster's ids are the chain ids `56` / `42161`; Hyperliquid's are none / `Arbitrum`.
 
 Exchange network ids (BSC / Arbitrum One): Binance `BSC` / `ARBITRUM`, Bybit `BSC` / `ARBI` (ccxt 4.5.95); OKX
 none / `USDT-Arbitrum One` (OKX lists no USDT on BSC, so the default choice is Arbitrum One); Gate `BSC` /
@@ -735,6 +748,112 @@ Bitget `pending`, `success`, `fail`. KuCoin `PROCESSING`, `REVIEW`, `WALLET_PROC
 `TRM_MGT_REJECTED`, `ROLLBACK` failed. MEXC 1–6 and 10 pending, 7 success, 8, 9 failed. WhiteBIT 1, 2, 5, 6, 10–17, 26
 pending, 3, 7 success, 4 failed (the amount returns). Any other status is `unknown`.
 
+## Hyperliquid and Aster
+
+Spec "Hyperliquid and Aster in fundkit" (version 2, 0.3.0). Each of the two has an **exchange wallet** of its own, not
+the hot wallet: only fundkit's signer process reads its key from Doppler ([Secrets](secrets.md#hyperliquid-and-aster-wallets)),
+and the MCP process learns only its address. Without its key, every call for that exchange answers `CREDENTIALS_NEEDED`
+naming the missing secret (`missingSecrets`); nobody is asked to paste a wallet key, and manual entry is refused
+(`WALLET_KEY_NOT_ENTERED`). A secret added to Doppler later is found by the next call (a fresh signer reads it).
+
+**What the signer signs, and nothing else** (every other request is refused with a code; nothing it writes holds a key):
+
+| Key | Signs |
+| --- | --- |
+| hot wallet | an ERC-20 transfer of the network's USDT to an exchange deposit address or the Aster wallet; the Hyperliquid CCTP deposit on Arbitrum One, built entirely by the signer from the amount, the maximum fee (at most 1 USDC, below the amount) and the nonce, gas and fees |
+| Hyperliquid wallet | `withdraw3` on Mainnet to the hot wallet only; no transfer |
+| Aster wallet | an ERC-20 USDT transfer to the Aster vault of the network or to the hot wallet; the withdrawal `userSignature` (USDT, chain 56 or 42161, destination the Aster wallet); the Aster request signature when no API wallet is configured |
+| Aster API wallet | the Aster request signature (EIP-712 `AsterSignTransaction`, chain 1666) for `GET /fapi/v3/balance`, `GET /api/v3/account`, `POST /fapi/v3/aster/deposit-withdraw-history`, `POST /fapi/v3/aster/user-withdraw-info`, `POST /fapi/v3/aster/user-withdraw` and `POST /fapi/v3/asset/wallet/transfer`, each with its own parameters only |
+
+Fixed values in code: Hyperliquid API `https://api.hyperliquid.xyz`; Circle attestation API `https://iris-api.circle.com`;
+Arbitrum One USDC `0xaf88d065e77c8cC2239327C5EDb3A432268e5831` (EIP-712 domain `USD Coin`, `2`, 42161) and
+`CctpExtension` `0xA95d9c1F655341597C94393fDdc30cf3c08E4fcE`; HyperEVM (chain 999, CCTP domain 19) `CctpForwarder`
+`0xb21D281DEdb17AE5B501F6AA8256fe38C4e45757` and `CoreDepositWallet` `0x6B9E773128f453f5c2C60935Ee2DE2CBc5390A24`; Aster
+API `https://fapi.asterdex.com` and `https://sapi.asterdex.com`; Aster vaults `0x128463A60784c4D3f46c23Af3f65Ed859Ba87974`
+(BSC) and `0x9E36CB86a159d479cEd94Fa05036f235Ac40E1d5` (Arbitrum One).
+
+### Hyperliquid balances
+
+Read without a key by the Hyperliquid wallet's address (`POST /info`): `userAbstraction`, then for `unifiedAccount` the
+USDC `total` minus its `hold` in `spotClearinghouseState`, for `disabled` and `default` the `withdrawable` of
+`clearinghouseState`. Any other mode (for example `portfolioMargin`) is `BALANCE_UNREADABLE` with the mode named, and
+fundkit then tops up and withdraws nothing. `exchange_balances` gives `availableUSDC` and `transferableUSDC`, and
+`transferNeeded: false`: Hyperliquid needs no transfer between accounts (`exchange_transfer` answers `notNeeded`).
+
+### Hyperliquid top-up by Circle CCTP
+
+One transaction from the hot wallet on Arbitrum One to `CctpExtension.batchDepositForBurnWithAuth`: the hot wallet's
+USDC `ReceiveWithAuthorization` (to `CctpExtension`, valid from 0 to the signing time plus 15 minutes, a random 32-byte
+nonce) and one burn of the same amount to HyperEVM (domain 19), `mintRecipient` and `destinationCaller` the
+`CctpForwarder`, fast transfer (`minFinalityThreshold` 1000), the plan's maximum fee, and the 56-byte `hookData`
+(`cctp-forward`, version 0, length 24, the Hyperliquid wallet, dex 0: perpetuals). Before the card fundkit reads
+`GET /v2/burn/USDC/fees/3/19?forward=true&hyperCoreDeposit=true`: the plan's maximum fee is the `forwardFee.med` of the
+entry with `finalityThreshold` 1000; a missing entry, a `minimumFee` other than 0 or a fee above 1 USDC refuses the
+plan, and so does an amount below 2 USDC. The card shows one transaction, the amount, the maximum fee, the Hyperliquid
+wallet and the amount credited at most (the amount minus the fee). After the card the fee is read again
+(`CCTP_FEE_CHANGED` above the plan's). The deposit's call carries the signer's authorization, so its gas is not
+estimated: fundkit signs with 400,000 gas (real deposits used about 176,000) and shows the most that can cost.
+
+`topup_status` is `credited` only when **four proofs** agree: (1) the Arbitrum receipt shows success; (2) Circle
+(`GET /v2/messages/3?transactionHash=`) reports `status` `complete` and `forwardState` `COMPLETE` with a `forwardTxHash`,
+for a message that is this deposit (domain 19, the forwarder, this wallet's `hookData`, the plan's amount); (3) the
+HyperEVM receipt of that hash shows success, one `MintAndForward` of `CctpForwarder` to the Hyperliquid wallet with
+destination 0, and a `MessageReceived` nonce equal to Circle's `eventNonce`; (4) the wallet's
+`userNonFundingLedgerUpdates` lists one `send` from `CoreDepositWallet` of the minted amount, from 5 seconds before to
+120 seconds after the HyperEVM block time, that no other top-up record has claimed (the plan's record keeps its own
+claim under `hyperCore`). The answer states the credited amount and the fee. A missing proof is `pending`, a
+disagreeing one `unknown`, each with what Circle reports (`status`, `delayReason`, `forwardState`) and the state of each
+proof (`proofs`); a reverted Arbitrum receipt that Circle lists nothing for is `failed`. fundkit never relays a CCTP
+message itself.
+
+### Hyperliquid withdrawal
+
+One `withdraw3` action (`hyperliquidChain` Mainnet, destination the hot wallet, `time` in milliseconds as its nonce,
+journaled as the record's `clientId` before the one POST). Hyperliquid takes its 1 USDC fee from the action's amount
+(observed live: the ledger's `usdc` is what arrives), so fundkit sends the amount plus 1 USDC (fee mode `deducted`) and
+the amount arrives; an amount of 1 USDC or less is refused. `{"status":"ok"}` is `pending`; `{"status":"err",...}` is
+Hyperliquid's documented refusal (nothing withdrawn); anything else, or no answer, is `unknown`. `withdraw_status` finds
+the ledger's `withdraw` entry whose `nonce` is `time` × 1000 (listed after finalisation, about 4 minutes), takes its
+`hash` as the Arbitrum transaction, and is `arrived` only when that receipt shows a USDC `Transfer` to the hot wallet
+(the amount from the receipt, the fee from the ledger entry).
+
+### Aster balances and transfers
+
+The deposit account is the spot account (`GET /api/v3/account` on sapi, USDT `free`); the trading account is the
+perpetual account (`GET /fapi/v3/balance`, USDT `maxWithdrawAmount`). A transfer is one `POST
+/fapi/v3/asset/wallet/transfer` (`kindType` `SPOT_FUTURE` or `FUTURE_SPOT`, `clientTranId` the transfer id's 32 hex
+digits): `SUCCESS` is `done`, a documented error code `refused`, anything else `unknown`, and it stays `unknown`, because
+Aster documents no lookup of a transfer: check the Aster transfer history for the `clientTranId`.
+
+**Authorizing Aster requests.** Two ways, chosen by the Doppler config: an Aster API wallet (`ASTER_API_WALLET_PRIVATE_KEY`,
+registered on Aster's API-wallet page for the Aster wallet, with withdrawal permission and an IP whitelist of this
+server), or, without one, the Aster wallet key itself. The withdrawal's `userSignature` is always the Aster wallet's.
+
+### Aster top-up in two steps
+
+Two transfers of the same amount on one network: step 1 from the hot wallet to the Aster wallet, step 2 from the Aster
+wallet to the Aster vault of that network. The card shows both steps, both recipients and both network fees. Before
+step 1 (at prepare and again after the card) fundkit reads the Aster wallet's BNB or ETH: when it does not cover step
+2's estimated fee, nothing is sent (`INSUFFICIENT_GAS` names the wallet, the network and the amount). Each step is
+journaled with its nonce reservation before it is signed, broadcast once and never sent again; step 2 lives in the
+plan's record (`step2`), and the Aster wallet's nonces count across top-ups and withdrawals. Step 2 is signed only
+after step 1's receipt shows success and the USDT `Transfer` of the amount to the Aster wallet: `topup_confirm` waits up
+to 90 seconds for it (`step2` in its answer); otherwise `topup_status` performs step 2, once, when it sees that receipt
+(also after a restart). The credit comes from `POST /fapi/v3/aster/deposit-withdraw-history`: the `DEPOSIT` entry whose
+`txHash` is step 2's hash is `credited` for `SUCCESS` (naming the account, `spot` or `perp`), `pending` for
+`PROCESSING`, `held` for `FAILED`, `unknown` for any other state.
+
+### Aster withdrawal in two steps
+
+Before the card fundkit reads `POST /fapi/v3/aster/user-withdraw-info`: the network's `withdrawFee` (shown as the
+maximum fee; Aster documents no fee mode, so the amount is sent unchanged and the card says what may arrive) and the
+limits (`perpMaxWithdrawAmount`, `chainLimit`, the remaining daily limit: `WITHDRAW_LIMIT`). Step 1 is one `POST
+/fapi/v3/aster/user-withdraw` with `receiver` the Aster wallet, journaled before the POST. `withdraw_status` finds it in
+the deposit-withdraw history by `withdrawId` (or, when the POST's answer was lost, by a history match), proves its
+arrival with the receipt of its `txHash` (a USDT `Transfer` to the Aster wallet), and then performs step 2, once: an
+ERC-20 transfer of the arrived amount from the Aster wallet to the hot wallet. The withdrawal is `arrived` only when
+step 2's receipt shows the USDT `Transfer` to the hot wallet.
+
 ## Hold and refusal codes
 
 Every hold gives a plain reason. A hold before anything was signed, or after a signature was discarded unjournaled,
@@ -752,7 +871,18 @@ A withdrawal hold or refusal says that nothing was withdrawn (`nothingWithdrawn:
 
 | Code | Meaning |
 | --- | --- |
-| `UNKNOWN_EXCHANGE` | the exchange is not one of `binance`, `bybit`, `okx`, `gate`, `bitget`, `kucoin`, `mexc`, `whitebit` |
+| `UNKNOWN_EXCHANGE` | the exchange is not one of `binance`, `bybit`, `okx`, `gate`, `bitget`, `kucoin`, `mexc`, `whitebit`, `hyperliquid`, `aster` |
+| `WALLET_KEY_NOT_ENTERED` | manual entry was asked for Hyperliquid or Aster: their wallet keys come from Doppler only; no card asks for a wallet key |
+| `WALLET_NOT_CONFIGURED`, `WALLET_NOT_SEPARATE`, `WALLET_TRANSFER_REFUSED`, `RECIPIENT_REFUSED`, `DESTINATION_REFUSED`, `HYPERLIQUID_CHAIN_REFUSED`, `ASTER_REQUEST_REFUSED` | the signer refused: the wallet's key is not in the Doppler config; the wallet's key is the hot wallet's or another exchange wallet's; the Hyperliquid wallet signs no transfer; the Aster wallet pays only the Aster vault of the network or the hot wallet; withdraw3 goes only to the hot wallet and an Aster withdrawal only to the Aster wallet; withdraw3 is for Mainnet only; the Aster request is not one of the listed requests with their parameters. Nothing was signed ([Hyperliquid and Aster](#hyperliquid-and-aster)) |
+| `CCTP_FEE_TOO_HIGH`, `CCTP_AMOUNT_NOT_ABOVE_FEE` | the signer refused a CCTP deposit with a maximum fee above 1 USDC, or an amount that does not exceed it; `CCTP_AMOUNT_NOT_ABOVE_FEE` also holds a plan |
+| `CCTP_FEE_UNREADABLE`, `CCTP_FEE_REFUSED`, `CCTP_FEE_CHANGED`, `CIRCLE_UNAVAILABLE` | the Circle fee read failed, has no single fast-transfer entry or no whole forwardFee.med; the entry has a minimumFee other than 0 or a fee above 1 USDC; after the card the fee is above the plan's maximum (not signed, still confirmable); the Circle API could not be read |
+| `BALANCE_UNREADABLE` | Hyperliquid's balance is not read in this account mode (only unifiedAccount, disabled and default are); the mode is named; no top-up and no withdrawal in that mode |
+| `TRANSFER_NOT_NEEDED` | Hyperliquid needs no transfer between accounts; nothing was moved |
+| `WITHDRAW_LIMIT` | an Aster withdrawal plus its fee is above Aster's perpMaxWithdrawAmount, chainLimit or remaining daily limit (user-withdraw-info); nothing withdrawn |
+| `ASTER_WALLET_CHANGED` | the signer's Aster wallet is not the plan's (or is refused): step 2 is not signed |
+| `TOO_MANY_REQUESTS`, `INVALID_MESSAGE`, `UNSUPPORTED_OPERATION`, `ILLEGAL_CHARS`, `TOO_MANY_PARAMETERS`, `MANDATORY_PARAM_EMPTY_OR_MALFORMED`, `UNKNOWN_PARAM`, `UNREAD_PARAMETERS`, `PARAM_EMPTY`, `PARAM_NOT_REQUIRED`, `BAD_ASSET`, `BAD_ACCOUNT`, `BAD_PRECISION`, `WITHDRAW_NOT_NEGATIVE`, `INVALID_PARAMETER`, `BAD_API_KEY_FMT`, `BALANCE_NOT_SUFFICIENT`, `CROSS_BALANCE_INSUFFICIENT`, `AMOUNT_MUST_BE_POSITIVE`, `INVALID_CLIENT_TRAN_ID_LEN` | not fundkit codes: the names of Aster's documented error codes that fundkit takes as a refusal (`exchangeCode` holds the number) |
+| `SPOT_FUTURE`, `FUTURE_SPOT` | not fundkit codes: Aster's `kindType` of a transfer to and from the perpetual account |
+| `HYPERLIQUID_WALLET_PRIVATE_KEY`, `HYPERLIQUID_WALLET_EVM_ADDRESS`, `ASTER_WALLET_PRIVATE_KEY`, `ASTER_WALLET_EVM_ADDRESS`, `ASTER_API_WALLET_PRIVATE_KEY`, `ASTER_API_WALLET_EVM_ADDRESS`, `FUNDKIT_RPC_HYPEREVM` | not codes: the Doppler names of the exchange wallets ([Secrets](secrets.md#hyperliquid-and-aster-wallets)) and the HyperEVM RPC variable ([Environment](#environment)) |
 | `AMOUNT_INVALID`, `AMOUNT_NOT_POSITIVE` | the amount is not a plain positive decimal such as `2` or `10.5` |
 | `AMOUNT_TOO_PRECISE` | a non-zero digit beyond the decimal places the token has (18 on BSC, 6 on Arbitrum); trailing zeros are accepted. For a withdrawal also beyond the exchange's documented withdrawal precision or step, or `refused` by the exchange's documented precision code |
 | `NETWORK_UNSUPPORTED` | the named network is not `bsc` or `arbitrum` |
@@ -828,4 +958,5 @@ A withdrawal hold or refusal says that nothing was withdrawn (`nothingWithdrawn:
 | `FUNDKIT_STATE_DIR` | `${XDG_STATE_HOME:-$HOME/.local/state}/fundkit/v2` | the plan, transfer and withdrawal journal (`plans/`, `transfers/`, `withdrawals/`) |
 | `FUNDKIT_RPC_BSC` | `https://bsc-dataseed.bnbchain.org` | BNB Smart Chain RPC |
 | `FUNDKIT_RPC_ARBITRUM` | `https://arb1.arbitrum.io/rpc` | Arbitrum One RPC |
+| `FUNDKIT_RPC_HYPEREVM` | `https://rpc.hyperliquid.xyz/evm` | HyperEVM RPC, read only (the proofs of a Hyperliquid top-up) |
 | `FUNDKIT_DOPPLER_API` | `https://api.doppler.com` | tests only: a loopback fake Doppler (any other value is refused) |

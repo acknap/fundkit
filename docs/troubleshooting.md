@@ -14,6 +14,9 @@ here by section name (`unblock`). Every hold and refusal code is listed in
 - [A withdrawal that is unknown or pending](#a-withdrawal-that-is-unknown-or-pending)
 - [A damaged withdrawal record](#a-damaged-withdrawal-record)
 - [Credentials asked for again](#credentials-asked-for-again)
+- [A Hyperliquid top-up that stays pending](#a-hyperliquid-top-up-that-stays-pending)
+- [An Aster top-up between its steps](#an-aster-top-up-between-its-steps)
+- [An Aster withdrawal between its steps](#an-aster-withdrawal-between-its-steps)
 
 ## Too little BNB or ETH for the network fee
 
@@ -195,3 +198,39 @@ The owner:
 The same answer comes when the hot-wallet signer stopped and could not be started again: its message names the
 exchanges whose Doppler keys were dropped and says to connect the Doppler Service Token again.
 
+
+## A Hyperliquid top-up that stays pending
+
+A Hyperliquid top-up is one Circle CCTP transaction; `topup_status` is `credited` only when its four proofs agree
+([Reference](reference.md#hyperliquid-and-aster)) and names in `proofs` which one is still missing, with what Circle
+reports (`circle.status`, `delayReason`, `forwardState`). A fast transfer usually completes within a minute. While
+Circle reports `pending_confirmations` or `forwardState` `PENDING`, wait and call `topup_status` again. fundkit never
+relays the CCTP message itself and never sends the deposit again. If it stays `unknown` (a proof disagrees, for example a
+ledger entry already claimed by another plan), check the deposit in Circle's and Hyperliquid's own explorers with the
+transaction hash and the Hyperliquid wallet's ledger before acting.
+
+## An Aster top-up between its steps
+
+An Aster top-up has two transfers: step 1 (hot wallet to the Aster wallet) and step 2 (the Aster wallet to the Aster
+vault). Step 2 is sent once step 1's receipt shows the USDT in the Aster wallet: by `topup_confirm` within 90 seconds,
+otherwise by the next `topup_status` (also after a restart). When `topup_status` answers `pending` with `step2.status`
+`held`, step 2 was not sent; its `error` says why:
+
+- `INSUFFICIENT_GAS`: the Aster wallet holds too little BNB (BSC) or ETH (Arbitrum One) for step 2's network fee. Send
+  some to the Aster wallet, then call `topup_status` again.
+- `EARLIER_TRANSFER_UNRESOLVED` or `WALLET_BUSY`: another transaction of the Aster wallet is not mined yet, or another
+  call holds its lock. Call `topup_status` again once it is mined.
+- `ASTER_WALLET_CHANGED`: the signer's Aster wallet is not the plan's (the Doppler config changed, or its address secret
+  is refused). Restore the plan's Aster wallet key in Doppler.
+
+Until step 2 is sent, the USDT stays in the Aster wallet; do not move it by hand while the plan waits (fundkit would then
+find no USDT for step 2). A step 2 that `topup_status` reports as `failed` reverted on chain: the USDT stays in the Aster
+wallet and fundkit never sends step 2 again; move it to the Aster vault or back to the hot wallet yourself, after
+checking the explorer link.
+
+## An Aster withdrawal between its steps
+
+An Aster withdrawal pays the Aster wallet first; `withdraw_status` then proves the arrival on chain and sends the
+arrived amount from the Aster wallet to the hot wallet, once. A `pending` answer with a `note` saying that step 2 was not
+sent names the reason (most often too little BNB or ETH in the Aster wallet): fix it and call `withdraw_status` again.
+The withdrawal is `arrived` only when step 2's receipt shows the USDT reaching the hot wallet.

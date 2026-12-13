@@ -1,19 +1,16 @@
 # fundkit
 
-**Top up your own exchange accounts with USDT from one self-custody EVM hot wallet, from a chat with Claude.**
-
-A lightweight toolkit for moving funds between crypto wallets and exchanges.
+**Top up your own exchange accounts with USDT (USDC on Hyperliquid) from one self-custody EVM hot wallet, from a chat with Claude.**
 
 fundkit is an MCP server for Claude Code. You ask the assistant for a top-up; fundkit reads the deposit address
-from your exchange account, shows you one confirmation card, sends the on-chain transfer only after you approve
-it, and reports when the exchange credits it. Nothing is ever sent without your approval on the card. It also
-moves USDT between each exchange's deposit account and its trading account, and withdraws USDT from an exchange to
-the hot wallet after a card of its own.
+from your exchange account, shows you one confirmation card, sends only after you approve it, and reports when the
+exchange credits it. Nothing is ever sent without your approval on the card. It also moves USDT between each
+exchange's accounts, and withdraws from an exchange to the hot wallet after a card of its own.
 
-- **Phase A:** hot wallet → Binance, Bybit, OKX, Gate, Bitget, KuCoin, MEXC and WhiteBIT, USDT on BNB Smart Chain
-  and Arbitrum One (OKX: Arbitrum One only).
+- **Phase A:** hot wallet → Binance, Bybit, OKX, Gate, Bitget, KuCoin, MEXC and WhiteBIT (USDT, BSC and Arbitrum One).
 - **Phase B (0.1.0):** transfers between each exchange's deposit and trading accounts, without a card.
-- **Phase C (this release, 0.2.0):** withdrawals from each exchange to the hot wallet ([live status](#withdrawals-to-the-hot-wallet)).
+- **Phase C (0.2.0):** withdrawals from each exchange to the hot wallet ([live status](#withdrawals-to-the-hot-wallet)).
+- **This release (0.3.0):** [Hyperliquid and Aster](#hyperliquid-and-aster), each with an exchange wallet of its own.
 
 ## Support
 
@@ -21,8 +18,10 @@ the hot wallet after a card of its own.
 | --- | --- | --- |
 | Binance, Bybit, Gate, Bitget, KuCoin, MEXC, WhiteBIT | supported | supported |
 | OKX | no (OKX lists no USDT on BSC) | supported |
+| Aster | two steps (via the Aster wallet) | two steps (via the Aster wallet) |
+| Hyperliquid | no | USDC only, one Circle CCTP transaction |
 
-Only USDT, only your own accounts. Bitget and KuCoin: Classic and unified (UTA) accounts. No sub-accounts, no spending limits, no automatic gas top-up: the hot wallet needs some BNB (BSC) or ETH
+Only USDT (USDC for Hyperliquid; you count 1 USDC as 1 USDT, fundkit shows each amount in its own coin), only your own accounts. Bitget and KuCoin: Classic and unified (UTA) accounts. No sub-accounts, no spending limits, no automatic gas top-up: the hot wallet needs some BNB (BSC) or ETH
 (Arbitrum) for the network fee; the plan shows it and the fee, and fundkit checks it again before signing. The
 full table, the networks and their contracts are in the [reference](docs/reference.md#support).
 
@@ -31,9 +30,8 @@ full table, the networks and their contracts are in the [reference](docs/referen
 - Node.js 22 or later, on the machine whose IP address your exchange API keys are bound to.
 - Claude Code in T3 Code: the confirmation card is an MCP elicitation form, the private secret cards T3 Code's
   `request_secret` with file delivery.
-- A [Doppler](https://www.doppler.com/) config holding the hot wallet's key and your exchange API keys (reading,
-  transfer and, to withdraw, the withdrawal permission), see [Secrets](#secrets).
-- A hot wallet holding the USDT to send and some BNB or ETH for the network fee.
+- A [Doppler](https://www.doppler.com/) config with the wallet keys and your exchange API keys ([Secrets](#secrets)),
+  and a hot wallet holding the USDT (or USDC) to send and some BNB or ETH for the network fee.
 
 ## Install
 
@@ -44,12 +42,10 @@ npm ci
 claude mcp add fundkit -- node "$PWD/bin/fundkit.mjs" mcp
 ```
 
-In Claude Code, `/mcp` then lists the `fundkit` server with twelve tools: `topup_prepare`, `topup_confirm`,
-`topup_status`, `exchange_balances`, `exchange_transfer`, `exchange_transfer_status`, `withdraw_prepare`,
-`withdraw_confirm`, `withdraw_status`, `fundkit_credentials`, `fundkit_secret_submit`, `fundkit_secret_cancel`.
+In Claude Code, `/mcp` then lists the `fundkit` server with the twelve tools of [Tools](#tools).
 
-The RPC endpoints default to `https://bsc-dataseed.bnbchain.org` and `https://arb1.arbitrum.io/rpc`; set
-`FUNDKIT_RPC_BSC` or `FUNDKIT_RPC_ARBITRUM` to use your own, and `FUNDKIT_STATE_DIR` to move the journal
+The RPC endpoints default to public nodes; set `FUNDKIT_RPC_BSC`, `FUNDKIT_RPC_ARBITRUM` or `FUNDKIT_RPC_HYPEREVM`
+(read only, for the Hyperliquid proofs) to use your own, and `FUNDKIT_STATE_DIR` to move the journal
 ([Environment](docs/reference.md#environment)).
 
 ## Secrets
@@ -62,13 +58,13 @@ One Doppler config holds:
 | `OKX_PASSWORD`, `BITGET_PASSWORD`, `KUCOIN_PASSWORD` | the API passphrase of those exchanges |
 | `HOT_WALLET_PRIVATE_KEY` | the hot wallet's EVM private key, read only by fundkit's signer process |
 | `HOT_WALLET_EVM_ADDRESS` | optional: the hot wallet's address; the signer signs nothing while it differs from the key's |
+| `HYPERLIQUID_WALLET_PRIVATE_KEY`, `ASTER_WALLET_PRIVATE_KEY` | the key of the Hyperliquid wallet and of the Aster wallet (not the hot wallet), read only by the signer; optional `<EXCHANGE>_WALLET_EVM_ADDRESS` as above |
+| `ASTER_API_WALLET_PRIVATE_KEY` | optional: an Aster API wallet that signs Aster requests (with `ASTER_API_WALLET_EVM_ADDRESS`): [Secrets](docs/secrets.md#hyperliquid-and-aster-wallets) |
 
 fundkit asks for a read-only **Doppler Service Token** (`dp.st.…`) on a private card, so the value never reaches
-the chat, an MCP message or a log. A separate signer process alone reads `HOT_WALLET_PRIVATE_KEY`; the MCP process
-never holds the key, and nobody is ever asked to paste it. The exchange keys can also be entered by hand, one
-private card per value; sending still needs the Doppler Service Token for the signer, so manual entry asks for it
-first. Each exchange's permission, how the cards and the intake process work, and what each card takes:
-[Secrets](docs/secrets.md).
+the chat, an MCP message or a log. A separate signer process alone reads the wallet keys; the MCP process never holds
+one, and nobody is ever asked to paste one. The exchange API keys can also be entered by hand, one private card per
+value (the signer still needs the Doppler Service Token, so manual entry asks for it first): [Secrets](docs/secrets.md).
 
 The exchange keys and the Doppler session last only as long as fundkit's MCP process. When the client stops that
 process (T3 Code stops the process of an idle thread), the next call asks for the Doppler Service Token again:
@@ -104,13 +100,10 @@ Every field of every result, and every hold and refusal code: [Reference](docs/r
    plan expires. Approve it to send, decline or close it to send nothing.
 5. Ask for the status: `topup_status` follows the transfer until the exchange credits it.
 
-If fundkit holds instead, its answer says why in plain words and nothing is sent. For example:
-
-- `INSUFFICIENT_BALANCE` or `INSUFFICIENT_GAS`: the hot wallet holds too little USDT, or too little BNB/ETH for
-  the network fee. Top it up and prepare the plan again.
-- `CARD_NO_ANSWER`: the card got no answer. The plan stays valid until it expires; call `topup_confirm` again.
-- `EARLIER_TRANSFER_UNRESOLVED`, `WALLET_BUSY` or `PLAN_CORRUPT`: an earlier transfer, a lock or a damaged record
-  holds the wallet or the plan; `unblock` names the procedure in [Troubleshooting](docs/troubleshooting.md).
+If fundkit holds instead, its answer says why in plain words and nothing is sent: for example `INSUFFICIENT_BALANCE`
+or `INSUFFICIENT_GAS` (too little USDT, or BNB/ETH for the fee), `CARD_NO_ANSWER` (call `topup_confirm` again before
+the plan expires), or `EARLIER_TRANSFER_UNRESOLVED`, `WALLET_BUSY`, `PLAN_CORRUPT` (`unblock` names the procedure in
+[Troubleshooting](docs/troubleshooting.md)).
 
 ## How it keeps your funds safe
 
@@ -132,19 +125,26 @@ once, never for more than is available, `done` only on the exchange's evidence, 
 ## Withdrawals to the hot wallet
 
 Ask Claude "withdraw 20 USDT from Bybit to my hot wallet". The only destination is the hot wallet the signer reports;
-the amount is what arrives: the fee comes on top (Binance, MEXC and Bitget take it from the amount sent, so fundkit
-sends amount + fee; Gate documents no fee mode, and the card says so). Only your approval on the card sends, once.
-Live check of 2026-12-12: verified live to `arrived` on OKX, KuCoin, WhiteBIT (fee on top), MEXC and Binance (amount +
-fee sent), and Bitget with the amount sent unchanged (amount + fee and a UTA account not verified live); Bybit accepted
-one (fee on top), its reading to `arrived` is not verified live; Gate is not verified live. Save the hot wallet in each
-exchange's address book exactly as fundkit reports it (mixed case): [Withdrawal permissions](docs/secrets.md#withdrawal-permissions-and-the-hot-wallet-address);
-rules, codes and the live results: [Withdrawals to the hot wallet](docs/reference.md#withdrawals-to-the-hot-wallet).
+the amount is what arrives: the fee comes on top (Binance, MEXC, Bitget and Hyperliquid take it from the amount sent,
+so fundkit sends amount + fee; Gate and Aster document no fee mode, and the card says so). Only your approval on the
+card sends, once. Save the hot wallet in each exchange's address book exactly as fundkit reports it (mixed case):
+[Withdrawal permissions](docs/secrets.md#withdrawal-permissions-and-the-hot-wallet-address); rules, codes and the live
+results of 2026-12-12: [Withdrawals to the hot wallet](docs/reference.md#withdrawals-to-the-hot-wallet).
+
+## Hyperliquid and Aster
+
+Each has a wallet of its own, whose key only the signer reads from Doppler. **Hyperliquid** (USDC, Arbitrum One): a
+top-up is one Circle CCTP transaction from the hot wallet to the Hyperliquid wallet's perpetuals, with Circle's fee
+(read before the card) shown as its maximum; `credited` only when four proofs agree (the Arbitrum receipt, Circle, the
+HyperEVM mint and the Hyperliquid ledger). A withdrawal pays the hot wallet directly (1 USDC fee). **Aster** (USDT, BSC or
+Arbitrum One): a top-up is two transfers (hot wallet to the Aster wallet, then to the Aster vault once the first is
+mined); a withdrawal pays the Aster wallet, which then sends what arrived to the hot wallet. The Aster wallet needs
+BNB or ETH for its step. Details: [Hyperliquid and Aster](docs/reference.md#hyperliquid-and-aster).
 
 ## Learn more
 
-- [Reference](docs/reference.md): networks, every tool result field, the network fee, the card and its log lines,
-  how fundkit sends exactly once, exchange statuses and fields, and every hold and refusal code.
+- [Reference](docs/reference.md): networks, every result field, the fee, the card, sending exactly once, every code.
 - [Secrets](docs/secrets.md): the Doppler config, key permissions, private cards, the intake, refused values.
-- [Troubleshooting](docs/troubleshooting.md): too little BNB or ETH, unblocking a held wallet, a stuck wallet lock,
-  a damaged record, an unknown withdrawal, a locked Binance deposit and USDT in KuCoin's spot account.
-- [Development](docs/development.md): tests (with anvil from Foundry 1.10.1), lint, format and pinned dependencies.
+- [Troubleshooting](docs/troubleshooting.md): too little BNB or ETH, a held wallet, a stuck lock, a damaged record, an
+  unknown withdrawal, a locked Binance deposit, KuCoin's spot account, Hyperliquid and Aster routes.
+- [Development](docs/development.md): tests (anvil from Foundry 1.10.1), lint, format, pinned dependencies.

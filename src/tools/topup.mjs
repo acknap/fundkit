@@ -2126,8 +2126,21 @@ export function createTopupTools({
         };
       }
       if (step2.status === 'waiting' || step2.status === 'held') {
+        // Nothing of step 2 was sent. Held: step 1 arrived and step 2 waits for what `step2.error` names (pending).
+        // Waiting: step 1 shows no receipt here, which proves nothing; pending only while this node has it in its pool.
+        let state = 'pending';
+        if (step2.status === 'waiting') {
+          let seen = null;
+          try {
+            seen = await makeChain(network).transaction(record.tx.hash);
+          } catch {
+            seen = null;
+          }
+          state =
+            seen && (seen.blockNumber === null || seen.blockNumber === undefined) ? 'pending' : 'unknown';
+        }
         return {
-          status: step2.status === 'waiting' ? 'pending' : 'unknown',
+          status: state,
           ...base,
           step2,
           message: `Step 1 is journaled (${record.state}); ${step2.message}`,
