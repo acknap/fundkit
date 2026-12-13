@@ -23,15 +23,16 @@ export const TEST_KEY = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784
 export const TEST_KEY_ADDRESS = '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266';
 
 /**
- * Exchange-wallet test keys (anvil's default accounts 1, 2 and 3) and their addresses (spec "Hyperliquid and Aster in
- * fundkit" v2): the Hyperliquid wallet, the Aster wallet and the Aster API wallet. Never real wallets.
+ * Exchange-wallet test keys (anvil's default accounts 5, 6 and 7) and their addresses (spec "Hyperliquid and Aster in
+ * fundkit" v2): the Hyperliquid wallet, the Aster wallet and the Aster API wallet. Never real wallets; accounts
+ * 5 to 7, because tests/anvil.mjs deploys its stand-ins from account 1.
  */
-export const HYPERLIQUID_TEST_KEY = '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d';
-export const HYPERLIQUID_TEST_ADDRESS = '0x70997970C51812dc3A010C7d01b50e0d17dc79C8';
-export const ASTER_TEST_KEY = '0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a';
-export const ASTER_TEST_ADDRESS = '0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC';
-export const ASTER_API_TEST_KEY = '0x7c852118294e51e653712a81e05800f419141751be58f605c371e15141b007a6';
-export const ASTER_API_TEST_ADDRESS = '0x90F79bf6EB2c4f870365E785982E1f101E93b906';
+export const HYPERLIQUID_TEST_KEY = '0x8b3a350cf5c34c9194ca85829a2df0ec3153be0318b5e2d3348e872092edffba';
+export const HYPERLIQUID_TEST_ADDRESS = '0x9965507D1a55bcC2695C58ba16FB37d819B0A4dc';
+export const ASTER_TEST_KEY = '0x92db14e403b83dfe3df233f83dfa3a0d7096f21ca9b0d6d6b8d88b2b4ec1564e';
+export const ASTER_TEST_ADDRESS = '0x976EA74026E726554dB657fA54763abd0C3a0aa9';
+export const ASTER_API_TEST_KEY = '0x4bbbf85ce3377467afe5d46f804f221813b2bb87f24d81f60f1fcdbf7cbf4356';
+export const ASTER_API_TEST_ADDRESS = '0x14dC79964da2C08b23698B3D3cc7Ca32193d9955';
 /**
  * The names the signer asks Doppler for: the hot wallet, then the six exchange-wallet secrets (spec "Hyperliquid and
  * Aster in fundkit" v2, decision 2).

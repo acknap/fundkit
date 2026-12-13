@@ -1,0 +1,184 @@
+{
+  "contractName": "MockCctpExtension",
+  "source": "tests/fixtures/MockCctpExtension.sol",
+  "compiler": {
+    "solc": "0.8.30",
+    "optimizer": {
+      "enabled": true,
+      "runs": 200
+    },
+    "bytecodeHash": "none",
+    "via": "forge 1.10.1"
+  },
+  "abi": [
+    {
+      "type": "function",
+      "name": "batchDepositForBurnWithAuth",
+      "inputs": [
+        {
+          "name": "receiveWithAuthorizationData",
+          "type": "tuple",
+          "internalType": "struct MockCctpExtension.ReceiveWithAuthorizationData",
+          "components": [
+            {
+              "name": "amount",
+              "type": "uint256",
+              "internalType": "uint256"
+            },
+            {
+              "name": "authValidAfter",
+              "type": "uint256",
+              "internalType": "uint256"
+            },
+            {
+              "name": "authValidBefore",
+              "type": "uint256",
+              "internalType": "uint256"
+            },
+            {
+              "name": "authNonce",
+              "type": "bytes32",
+              "internalType": "bytes32"
+            },
+            {
+              "name": "v",
+              "type": "uint8",
+              "internalType": "uint8"
+            },
+            {
+              "name": "r",
+              "type": "bytes32",
+              "internalType": "bytes32"
+            },
+            {
+              "name": "s",
+              "type": "bytes32",
+              "internalType": "bytes32"
+            }
+          ]
+        },
+        {
+          "name": "depositForBurnData",
+          "type": "tuple",
+          "internalType": "struct MockCctpExtension.DepositForBurnWithHookData",
+          "components": [
+            {
+              "name": "amount",
+              "type": "uint256",
+              "internalType": "uint256"
+            },
+            {
+              "name": "destinationDomain",
+              "type": "uint32",
+              "internalType": "uint32"
+            },
+            {
+              "name": "mintRecipient",
+              "type": "bytes32",
+              "internalType": "bytes32"
+            },
+            {
+              "name": "destinationCaller",
+              "type": "bytes32",
+              "internalType": "bytes32"
+            },
+            {
+              "name": "maxFee",
+              "type": "uint256",
+              "internalType": "uint256"
+            },
+            {
+              "name": "minFinalityThreshold",
+              "type": "uint32",
+              "internalType": "uint32"
+            },
+            {
+              "name": "hookData",
+              "type": "bytes",
+              "internalType": "bytes"
+            }
+          ]
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
+      "name": "failing",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "bool",
+          "internalType": "bool"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "setFailing",
+      "inputs": [
+        {
+          "name": "value",
+          "type": "bool",
+          "internalType": "bool"
+        }
+      ],
+      "outputs": [],
+      "stateMutability": "nonpayable"
+    },
+    {
+      "type": "function",
+      "name": "token",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "address",
+          "internalType": "address"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "event",
+      "name": "BatchDepositForBurn",
+      "inputs": [
+        {
+          "name": "batchCount",
+          "type": "uint256",
+          "indexed": false,
+          "internalType": "uint256"
+        },
+        {
+          "name": "batchSize",
+          "type": "uint256",
+          "indexed": false,
+          "internalType": "uint256"
+        },
+        {
+          "name": "depositor",
+          "type": "address",
+          "indexed": false,
+          "internalType": "address"
+        },
+        {
+          "name": "mintRecipient",
+          "type": "bytes32",
+          "indexed": false,
+          "internalType": "bytes32"
+        },
+        {
+          "name": "destinationDomain",
+          "type": "uint32",
+          "indexed": false,
+          "internalType": "uint32"
+        }
+      ],
+      "anonymous": false
+    }
+  ],
+  "bytecode": "0x6080604052348015600e575f5ffd5b506104448061001c5f395ff3fe608060405234801561000f575f5ffd5b506004361061004a575f3560e01c8063049ddbf81461004e5780631118b8791461007057806395878db114610091578063fc0c546a146100a4575b5f5ffd5b61006e61005c366004610354565b5f805460ff1916911515919091179055565b005b5f5461007c9060ff1681565b60405190151581526020015b60405180910390f35b61006e61009f36600461038c565b6100d7565b6100bf73af88d065e77c8cc2239327c5edb3a432268e583181565b6040516001600160a01b039091168152602001610088565b5f5460ff161561012e5760405162461bcd60e51b815260206004820152601a60248201527f4d6f636b43637470457874656e73696f6e3a206661696c696e6700000000000060448201526064015b60405180910390fd5b813581351461017f5760405162461bcd60e51b815260206004820152601a60248201527f4d6f636b43637470457874656e73696f6e3a20616d6f756e74730000000000006044820152606401610125565b73af88d065e77c8cc2239327c5edb3a432268e583163ef55bec6333085356020870135604088013560608901356101bc60a08b0160808c016103d9565b6040516001600160e01b031960e08a901b1681526001600160a01b03978816600482015296909516602487015260448601939093526064850191909152608484015260a483015260ff1660c482015260a085013560e482015260c0850135610104820152610124015f604051808303815f87803b15801561023b575f5ffd5b505af115801561024d573d5f5f3e3d5ffd5b505060405163a9059cbb60e01b815261dead60048201528335602482015273af88d065e77c8cc2239327c5edb3a432268e5831925063a9059cbb91506044016020604051808303815f875af11580156102a8573d5f5f3e3d5ffd5b505050506040513d601f19601f820116820180604052508101906102cc91906103f9565b507f062ad660dc3a81d13bf6723b58905d872e600e13af94e3f31109b14d57ab129b6001823533604085018035906103079060208801610414565b6040805195865260208601949094526001600160a01b039290921684840152606084015263ffffffff166080830152519081900360a00190a15050565b8015158114610351575f5ffd5b50565b5f60208284031215610364575f5ffd5b813561036f81610344565b9392505050565b5f60e08284031215610386575f5ffd5b50919050565b5f5f610100838503121561039e575f5ffd5b6103a88484610376565b915060e083013567ffffffffffffffff8111156103c3575f5ffd5b6103cf85828601610376565b9150509250929050565b5f602082840312156103e9575f5ffd5b813560ff8116811461036f575f5ffd5b5f60208284031215610409575f5ffd5b815161036f81610344565b5f60208284031215610424575f5ffd5b813563ffffffff8116811461036f575f5ffdfea164736f6c634300081e000a"
+}

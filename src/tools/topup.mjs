@@ -25,13 +25,20 @@ import {
   NATIVE_DECIMALS,
   nodeText,
 } from '../chain.mjs';
-import { EXCHANGE_CHOICES, exchangeLabel, normalizeExchange } from '../credentials/exchanges.mjs';
+import { depositProblems } from '../cctp.mjs';
+import {
+  EXCHANGE_CHOICES,
+  exchangeLabel,
+  isWalletExchange,
+  normalizeExchange,
+} from '../credentials/exchanges.mjs';
 import { hold, isHold } from '../errors.mjs';
 import { redact } from '../log.mjs';
 import { coinOf, NETWORKS, explorerLink, tokenOf } from '../networks.mjs';
 import { buildPlan, canonicalJson, isExpired, isPlanId } from '../plan.mjs';
 import { inspectRecord, JOURNALED_HASH_SOURCE, planTokenContract, TX_STATES } from '../record.mjs';
 import { chooseNetwork } from '../venues/choose.mjs';
+import { CCTP_GAS_LIMIT } from '../venues/hyperliquid.mjs';
 import { LOOKUP_MARGIN_MS, sameHash } from '../venues/common.mjs';
 
 const NOTHING_SENT = 'Nothing was sent.';
@@ -192,8 +199,11 @@ export function createTopupTools({
       depositRules(label, network, { ...networkStatus, minimum }, args.amount, coin);
       // Decision 7: the trading account the credited USDT will move to, read now (mode fails closed). On unless
       // the caller passes thenToTrading false (topup-auto-transfer spec, decision 1).
+      // Hyperliquid and Aster: no automatic transfer (Hyperliquid needs none; an Aster credit names its account).
       const thenToTrading =
-        args.thenToTrading !== false && planThen ? await planThen(exchange, deposit) : null;
+        args.thenToTrading !== false && planThen && !isWalletExchange(exchange)
+          ? await planThen(exchange, deposit)
+          : null;
       if (deposit.address.toLowerCase() === signer.address.toLowerCase()) {
         throw hold(
           'ADDRESS_IS_HOT_WALLET',
@@ -211,13 +221,30 @@ export function createTopupTools({
             `${network.label}, less than ${args.amount} ${coin}`,
         );
       }
+      // Spec "Hyperliquid and Aster in fundkit" v2, decisions 10, 11 and 18 (d): the route of a wallet exchange (the
+      // Circle fee of a Hyperliquid deposit; the Aster wallet's step 2 and its native coin), read before the card.
+      const route = venue.planRoute
+        ? await fromExchange(label, 'read its route', () =>
+            venue.planRoute({
+              network,
+              token,
+              amount: args.amount,
+              amountUnits,
+              chain,
+              hotWallet: signer.address,
+            }),
+          )
+        : null;
       // Spec v3, D-G1/D-G2: the network fee and the native coin to pay it, or no plan.
-      const fee = await networkFee(chain, network, {
-        hotWallet: signer.address,
-        to: deposit.address,
-        amountUnits,
-        token,
-      });
+      const fee =
+        route?.kind === 'cctp'
+          ? await cctpNetworkFee(chain)
+          : await networkFee(chain, network, {
+              hotWallet: signer.address,
+              to: deposit.address,
+              amountUnits,
+              token,
+            });
       const native = await chain.nativeBalance(signer.address);
       if (native < fee.maxFee) {
         throw insufficientGas(
@@ -249,6 +276,8 @@ export function createTopupTools({
           ? `Token contract not confirmed by ${label}.`
           : null,
         thenToTrading,
+        token,
+        route,
         now: now(),
       });
       journal.save({ version: 1, state: 'prepared', plan });
@@ -285,6 +314,15 @@ export function createTopupTools({
     }
     const gasLimit = gasLimitFor(estimate);
     return { fees, gasLimit, maxFee: maxNetworkFee(gasLimit, fees) };
+  }
+
+  /**
+   * Decision 18: the fee strategy of the CCTP deposit. Its call carries the signer's authorization, so it is not
+   * estimated: the fixed gas limit CCTP_GAS_LIMIT (more than twice what real deposits used) x the node's fees.
+   */
+  async function cctpNetworkFee(chain) {
+    const fees = await chain.fees();
+    return { fees, gasLimit: CCTP_GAS_LIMIT, maxFee: maxNetworkFee(CCTP_GAS_LIMIT, fees) };
   }
 
   /** INSUFFICIENT_GAS (D-G2, D-G3): the balance, the required fee and the coin, in plain words. */
@@ -702,6 +740,10 @@ export function createTopupTools({
       );
     }
     await recheckAddressMinimum(plan, network, current, deposit);
+    // Decisions 11 and 18 (d): the route read again after the card (the Circle fee; the Aster wallet's native coin).
+    if (plan.route && venue.recheckRoute) {
+      await afterApproval(plan, () => venue.recheckRoute(plan, { chain }));
+    }
     await chain.checkChainId();
     await checkDecimals(chain, network, plan.token);
     const amountUnits = BigInt(plan.amountUnits);
@@ -920,12 +962,15 @@ export function createTopupTools({
     const { next, others, damagedHashes } = await walletNonces(plan, network, chain, { reclaim: true });
     const pending = await chain.nonce(plan.hotWallet);
     const nonce = next === null ? pending : Math.max(pending, next);
-    const fee = await networkFee(chain, network, {
-      hotWallet: plan.hotWallet,
-      to: plan.depositAddress.address,
-      amountUnits,
-      token: plan.token,
-    });
+    const fee =
+      plan.route?.kind === 'cctp'
+        ? await cctpNetworkFee(chain)
+        : await networkFee(chain, network, {
+            hotWallet: plan.hotWallet,
+            to: plan.depositAddress.address,
+            amountUnits,
+            token: plan.token,
+          });
     // This plan's own record, after the last RPC wait: still its intact `prepared` record.
     const ready = await stillPrepared(plan);
     if (ready.answer) {
@@ -977,16 +1022,25 @@ export function createTopupTools({
       );
     }
     if (isExpired(plan, now())) return expiredBeforeSigning(record, plan, 'before it was signed');
-    const signed = await signer.signTransfer({
-      chainId: network.chainId,
-      token: planTokenContract(plan, network),
-      to: plan.depositAddress.address,
-      amountUnits,
-      nonce,
-      gas: fee.gasLimit,
-      ...fee.fees,
-    });
-    checkSigned(signed, plan, network, nonce);
+    const signed =
+      plan.route?.kind === 'cctp'
+        ? await signer.signCctpDeposit({
+            amountUnits,
+            maxFeeUnits: BigInt(plan.route.maxFeeUnits),
+            nonce,
+            gas: fee.gasLimit,
+            ...fee.fees,
+          })
+        : await signer.signTransfer({
+            chainId: network.chainId,
+            token: planTokenContract(plan, network),
+            to: plan.depositAddress.address,
+            amountUnits,
+            nonce,
+            gas: fee.gasLimit,
+            ...fee.fees,
+          });
+    await checkSigned(signed, plan, network, nonce);
     // And once more before the signed transaction is journaled: if the plan expired while it was
     // being signed, the signature is dropped (never journaled, never broadcast).
     if (isExpired(plan, now())) {
@@ -1238,7 +1292,7 @@ export function createTopupTools({
    * Defense in depth: the signed transaction is exactly the plan's transfer with the reserved
    * nonce, and its hash is its own.
    */
-  function checkSigned(signed, plan, network, nonce) {
+  async function checkSigned(signed, plan, network, nonce) {
     const { raw } = signed;
     if (typeof signed.hash !== 'string' || signed.hash.toLowerCase() !== keccak256(raw).toLowerCase()) {
       throw hold(
@@ -1247,6 +1301,22 @@ export function createTopupTools({
       );
     }
     const tx = parseTransaction(raw);
+    if (plan.route?.kind === 'cctp') {
+      // Decision 18: every field of the deposit the signer built, checked against the plan before it is journaled.
+      const { problems } = await depositProblems(raw, {
+        hotWallet: plan.hotWallet,
+        recipient: plan.route.recipient,
+        amountUnits: plan.amountUnits,
+        maxFeeUnits: plan.route.maxFeeUnits,
+      });
+      if (problems.length > 0 || tx.nonce !== nonce) {
+        throw hold(
+          'SIGNED_TX_MISMATCH',
+          `the signed deposit does not match the plan (${problems.join('; ') || 'nonce'}). ${NOTHING_SENT}`,
+        );
+      }
+      return;
+    }
     const call = decodeFunctionData({ abi: erc20Abi, data: tx.data });
     const ok =
       tx.chainId === network.chainId &&
@@ -1265,6 +1335,7 @@ export function createTopupTools({
     const { record, error } = await loadPlan(planId);
     if (error) return error;
     const { plan } = record;
+    if (plan.route?.kind === 'cctp' && TX_STATES.includes(record.state)) return cctpStatus(record);
     if (record.state === 'prepared' || record.state === 'refused') {
       // An intact record before any signing attempt: the only kind that is ever "nothing sent".
       return {
@@ -1721,6 +1792,143 @@ export function createTopupTools({
             `The USDT is not credited to the account; contact ${label} support with the transaction hash.`
           : `${said}. This RPC node shows no successful receipt for the transaction, so check the explorer link ` +
             `to see whether the USDT left the hot wallet; if it did, contact ${label} support with the transaction hash.`,
+    };
+  }
+
+  /**
+   * The HyperCore ledger hashes other top-up records claimed for their credit (decision 18 (g)), lower case. Read from
+   * every record that parses, intact or not: a damaged record's claim only makes another credit less likely.
+   */
+  function otherClaims(planId) {
+    const claimed = new Set();
+    for (const entry of journal.list()) {
+      if (entry.id === planId) continue;
+      const hash = entry.record?.hyperCore?.ledgerHash;
+      if (typeof hash === 'string') claimed.add(hash.toLowerCase());
+    }
+    return claimed;
+  }
+
+  /**
+   * Decision 18 (g): the credit's ledger entry, journaled in this plan's record (its own field `hyperCore`) under the
+   * plan lock, only over this plan's intact record with this transaction. Returns whether the record holds it.
+   */
+  async function claimCredit(record, credit) {
+    if (record.hyperCore?.ledgerHash === credit.ledgerHash) return true;
+    const release = journal.lock(record.plan.planId);
+    if (!release) return false;
+    try {
+      const current = await loadPlan(record.plan.planId);
+      if (current.error || current.record.tx?.hash !== record.tx.hash) return false;
+      if (current.record.hyperCore) return current.record.hyperCore.ledgerHash === credit.ledgerHash;
+      journal.save({
+        ...current.record,
+        hyperCore: {
+          ledgerHash: credit.ledgerHash,
+          ledgerTime: credit.ledgerTime,
+          amount: credit.amount,
+          fee: credit.fee,
+          mintTxHash: credit.mintTxHash,
+          claimedAt: new Date(now()).toISOString(),
+        },
+      });
+      return true;
+    } finally {
+      release();
+    }
+  }
+
+  /**
+   * Decision 18 (g), (h): topup_status of a Hyperliquid CCTP deposit: `credited` only when the four proofs agree (and
+   * the ledger entry is journaled as this plan's), `failed` only for a reverted receipt Circle lists nothing for, and
+   * otherwise `pending` or `unknown` with what Circle reports. fundkit never relays the message.
+   */
+  async function cctpStatus(record) {
+    const { plan } = record;
+    const { planId } = plan;
+    const network = NETWORKS[plan.network.key];
+    const base = {
+      planId,
+      txHash: record.tx.hash,
+      explorer: explorerLink(network, record.tx.hash),
+      broadcast: record.state,
+      ...(failureDetail(record) ? { broadcastNote: failureDetail(record).slice(2, -1) } : {}),
+    };
+    const { venue, needed } = await venueFor(plan.exchange, { tool: 'topup_status', arguments: { planId } });
+    if (needed) {
+      return {
+        ...needed,
+        ...base,
+        message:
+          `The CCTP deposit ${record.tx.hash} is journaled (${record.state}); fundkit never sends it again. Its credit is ` +
+          `proved with the Hyperliquid wallet the signer gives: ${needed.message}.`,
+      };
+    }
+    let proof;
+    try {
+      proof = await venue.proveCredit(plan, record.tx.hash, {
+        claimed: otherClaims(planId),
+        ownClaim: record.hyperCore?.ledgerHash ?? null,
+      });
+    } catch (proofError) {
+      const message = redact(errorText(proofError), credentials.values());
+      return {
+        status: 'unknown',
+        ...base,
+        message: `the CCTP proofs could not be read now (${message}). Call topup_status again later; fundkit never sends this deposit again.`,
+      };
+    }
+    const reported = {
+      proofs: proof.proofs,
+      ...(proof.circle ? { circle: proof.circle } : {}),
+      ...(proof.unread ? { unavailable: [proof.unread] } : {}),
+    };
+    if (proof.state === 'credited') {
+      const claimed = await claimCredit(record, proof.credit);
+      if (!claimed) {
+        return {
+          status: 'unknown',
+          ...base,
+          ...reported,
+          message:
+            "the four proofs agree, but fundkit could not journal the ledger entry as this plan's (another call holds " +
+            'the plan, or its record changed). Call topup_status again; fundkit never sends this deposit again.',
+        };
+      }
+      return {
+        status: 'credited',
+        amount: proof.credit.amount,
+        fee: proof.credit.fee,
+        coin: 'USDC',
+        ...base,
+        ...reported,
+        hyperCore: {
+          ledgerHash: proof.credit.ledgerHash,
+          ledgerTime: proof.credit.ledgerTime,
+          mintTxHash: proof.credit.mintTxHash,
+        },
+        message:
+          `${proof.credit.amount} USDC credited to the Hyperliquid wallet ${plan.route.recipient} (perpetuals); Circle's ` +
+          `fee was ${proof.credit.fee} USDC. All four proofs agree: the Arbitrum receipt, Circle (complete, forwarded), ` +
+          'the HyperEVM mint and the Hyperliquid ledger.',
+      };
+    }
+    if (proof.state === 'failed') {
+      return {
+        status: 'failed',
+        ...base,
+        ...reported,
+        reason: REVERTED,
+        message: `${proof.reason}. fundkit never sends this deposit again.`,
+      };
+    }
+    return {
+      status: proof.state,
+      ...base,
+      ...reported,
+      message:
+        `${proof.reason}. fundkit never sends this deposit again and never relays the CCTP message itself; call ` +
+        'topup_status again later.',
     };
   }
 

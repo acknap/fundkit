@@ -43,10 +43,14 @@ export const TOOL_NAMES = Object.freeze([
  * - now: () => milliseconds, for plan expiry; default Date.now
  * - write: where log lines go; default stderr
  * - walletLockWaitMs: how long a confirm waits for the wallet+chain lock; default 30 s
+ * - makeChain: (network) => chain (src/chain.mjs shape); default createChain with `env` (tests answer HyperEVM)
+ * - fetch: the HTTP fetch of the Circle API reads (Hyperliquid CCTP); default globalThis.fetch
+ * - asterStepWaitMs: how long topup_confirm waits for step 1's receipt of an Aster top-up; default 90 s
  * The returned McpServer carries the state as `.fundkit` ({credentials, journal, log, env}).
  */
 export function createFundkitServer(options = {}) {
   const env = options.env ?? process.env;
+  const makeChain = options.makeChain ?? ((network) => createChain(network, { env }));
   let credentials = null;
   const log = createLogger({ write: options.write, secrets: () => credentials?.values() ?? [] });
   const launchSigner =
@@ -79,7 +83,8 @@ export function createFundkitServer(options = {}) {
           address: keys.wallet,
           apiWallet: keys.apiWallet ?? null,
           signer: () => credentials.ensureSigner(),
-          makeChain: (network) => createChain(network, { env }),
+          makeChain,
+          fetch: options.fetch ?? globalThis.fetch,
           env,
           now: options.now ?? Date.now,
         }
@@ -101,12 +106,13 @@ export function createFundkitServer(options = {}) {
         detectMode: true,
         wallet: walletOf(exchange, keys),
       }),
-    makeChain: (network) => createChain(network, { env }),
+    makeChain,
     now: options.now ?? Date.now,
     log,
     planThen: transfers.planThen,
     afterCredit: transfers.afterCredit,
     ...(options.walletLockWaitMs === undefined ? {} : { walletLockWaitMs: options.walletLockWaitMs }),
+    ...(options.asterStepWaitMs === undefined ? {} : { asterStepWaitMs: options.asterStepWaitMs }),
   });
   registerTopupTools(server, tools);
   registerCredentialTools(server, credentials);
@@ -117,7 +123,7 @@ export function createFundkitServer(options = {}) {
     journal,
     adapterFor: async (exchange, keys) =>
       createWithdrawalAdapter(exchange, await clientFor(exchange, keys), walletOf(exchange, keys)),
-    makeChain: (network) => createChain(network, { env }),
+    makeChain,
     log,
     now: options.now ?? Date.now,
   });

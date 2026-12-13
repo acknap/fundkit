@@ -50,7 +50,7 @@ export const APPROVE = () => ({ action: 'accept', content: { decision: 'approve'
  * `proxy.onRequest(body)` (optional, async) runs before each request is handled, for example to
  * move the test clock while a particular call is in flight.
  */
-async function faultyProxy(target, initialFault) {
+export async function faultyProxy(target, initialFault) {
   const proxy = {
     fault: initialFault,
     url: null,

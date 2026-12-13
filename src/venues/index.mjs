@@ -4,6 +4,7 @@ import { createBinanceVenue } from './binance.mjs';
 import { createBitgetVenue } from './bitget.mjs';
 import { createBybitVenue } from './bybit.mjs';
 import { createGateVenue } from './gate.mjs';
+import { createHyperliquidVenue } from './hyperliquid.mjs';
 import { createKucoinVenue } from './kucoin.mjs';
 import { createMexcVenue } from './mexc.mjs';
 import { createOkxVenue } from './okx.mjs';
@@ -21,6 +22,7 @@ const FACTORIES = Object.freeze({
   kucoin: createKucoinVenue,
   mexc: createMexcVenue,
   whitebit: createWhitebitVenue,
+  hyperliquid: createHyperliquidVenue,
 });
 
 /** The exchanges with a Classic and a unified account mode (decision 9). */
