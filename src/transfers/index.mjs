@@ -1,6 +1,7 @@
 // Transfer adapters by exchange id (Phase B). Each takes the exchange's signed ccxt client (the same one
 // the top-up venue uses) and calls the exchange's own endpoints; ccxt transfer() is never used.
 
+import { createAsterTransfers } from './aster.mjs';
 import { createBinanceTransfers } from './binance.mjs';
 import { createBitgetTransfers } from './bitget.mjs';
 import { createBybitTransfers } from './bybit.mjs';
@@ -22,6 +23,7 @@ const FACTORIES = Object.freeze({
   mexc: createMexcTransfers,
   whitebit: createWhitebitTransfers,
   hyperliquid: createHyperliquidTransfers,
+  aster: createAsterTransfers,
 });
 
 /** `wallet`: a wallet exchange's context (Hyperliquid, Aster: the exchange wallet and the signer), else undefined. */
