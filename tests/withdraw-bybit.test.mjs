@@ -5,8 +5,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { NETWORKS } from '../src/networks.mjs';
-import { answer, freshState, HOT_WALLET, lost, withdrawContract } from './withdraw-contract.mjs';
-import { prepareAndSend, withdrawRig } from './withdraw-rig.mjs';
+import { answer, freshState, HOT_WALLET, lost, TX, withdrawContract } from './withdraw-contract.mjs';
+import { fakeChain, prepareAndSend, receiptPaying, withdrawRig } from './withdraw-rig.mjs';
 
 const ok = (result) => ({ retCode: 0, retMsg: 'OK', result, retExtInfo: {}, time: Date.now() });
 const fail = (retCode, retMsg = 'refused') =>
@@ -53,12 +53,14 @@ function routes(state) {
       return ok({ id: String(ids) });
     },
     'GET /v5/asset/withdraw/query-record': (request) =>
-      ok({
-        rows: state.history.filter(
-          (entry) => !request.query.withdrawID || entry.withdrawId === request.query.withdrawID,
-        ),
-        nextPageCursor: '',
-      }),
+      state.records
+        ? ok(state.records(request))
+        : ok({
+            rows: state.history.filter(
+              (entry) => !request.query.withdrawID || entry.withdrawId === request.query.withdrawID,
+            ),
+            nextPageCursor: '',
+          }),
   };
 }
 
@@ -275,4 +277,156 @@ test('Bybit: a documented refusal code with HTTP 5XX stays unknown', async () =>
   const { sent } = await prepareAndSend(rig);
   assert.equal(sent.status, 'unknown', JSON.stringify(sent));
   assert.doesNotMatch(sent.message, /[Nn]othing was withdrawn/);
+});
+
+// Follow-up spec v1, decision 1: Bybit's record read. Its documentation example carries a non-empty
+// nextPageCursor even for a complete answer, and the owner's live check (build 283d137) saw one withdrawal listed
+// 10 times: the same page, read once per page of the limit.
+const RECORDS = ['GET', '/v5/asset/withdraw/query-record'];
+
+/** Every record read answers with the history rows that match its withdrawID, and the same non-empty cursor. */
+const repeatingCursor = (state) => (request) => ({
+  rows: state.history.filter(
+    (entry) => !request.query.withdrawID || entry.withdrawId === request.query.withdrawID,
+  ),
+  nextPageCursor: 'same-cursor',
+});
+
+const arbitrumChain = () =>
+  fakeChain({
+    receipts: {
+      [TX]: receiptPaying({ token: NETWORKS.arbitrum.usdt, to: HOT_WALLET, value: 10_000_000n }),
+    },
+  });
+
+test('Bybit, known id: one record read per lookup, its cursor is not followed, and the row decides (pending, then arrived)', async () => {
+  const state = freshState();
+  state.records = repeatingCursor(state);
+  const rig = await withdrawRig('bybit', routes(state));
+  const { planned, sent } = await prepareAndSend(rig, { network: 'arbitrum' });
+  assert.equal(sent.status, 'pending', JSON.stringify(sent));
+  const before = rig.sent(...RECORDS).length;
+  const pending = await rig.status(planned.withdrawalId);
+  assert.equal(pending.status, 'pending', JSON.stringify(pending));
+  const reads = rig.sent(...RECORDS).slice(before);
+  assert.equal(reads.length, 1);
+  assert.equal(reads[0].withdrawID, sent.exchangeId);
+  assert.equal(reads[0].cursor, undefined);
+  state.history[0].status = 'success';
+  state.history[0].txID = TX;
+  rig.chain = arbitrumChain();
+  const arrived = await rig.status(planned.withdrawalId);
+  assert.equal(arrived.status, 'arrived', JSON.stringify(arrived));
+  assert.equal(arrived.arrivedAmount, '10');
+  assert.equal(rig.sent(...RECORDS).length, before + 2);
+  assert.equal(rig.sent(...SENDS).length, 1);
+});
+
+test('Bybit, known id: a record that build 283d137 journaled as unknown (listed 10 times) reaches arrived on the next status', async () => {
+  const state = freshState();
+  state.records = repeatingCursor(state);
+  const rig = await withdrawRig('bybit', routes(state));
+  const { planned, sent } = await prepareAndSend(rig, { network: 'arbitrum' });
+  const id = sent.exchangeId;
+  // The record as resolveRecord at 283d137 saved it for this case.
+  const { record } = rig.journal.readWithdrawal(planned.withdrawalId);
+  rig.journal.saveWithdrawal({
+    ...record,
+    state: 'unknown',
+    outcome: {
+      exchangeId: id,
+      state: 'unknown',
+      notListed: false,
+      exchangeText: `Bybit accepted the withdrawal (id ${id}) but its withdrawal records list it 10 times`,
+      checkedAt: new Date().toISOString(),
+    },
+  });
+  assert.equal(rig.journal.readWithdrawal(planned.withdrawalId).record.state, 'unknown');
+  state.history[0].status = 'success';
+  state.history[0].txID = TX;
+  rig.chain = arbitrumChain();
+  const arrived = await rig.status(planned.withdrawalId);
+  assert.equal(arrived.status, 'arrived', JSON.stringify(arrived));
+  assert.equal(arrived.exchangeId, id);
+  assert.equal(rig.journal.readWithdrawal(planned.withdrawalId).record.state, 'arrived');
+  assert.equal(rig.sent(...SENDS).length, 1);
+});
+
+test('Bybit, paged read: the same page with the same cursor counts its row once and stops after 2 reads', async () => {
+  const state = freshState({ send: lost });
+  state.records = repeatingCursor(state);
+  const rig = await withdrawRig('bybit', routes(state));
+  const { planned, sent } = await prepareAndSend(rig);
+  assert.equal(sent.status, 'unknown');
+  state.history.push(row({ chain: 'BSC', amount: '10', address: HOT_WALLET }, '777'));
+  const before = rig.sent(...RECORDS).length;
+  const found = await rig.status(planned.withdrawalId);
+  assert.equal(found.status, 'pending', JSON.stringify(found));
+  assert.ok(rig.sent(...RECORDS).length - before <= 2, String(rig.sent(...RECORDS).length - before));
+  assert.equal(rig.sent(...SENDS).length, 1);
+});
+
+test('Bybit, paged read: a new cursor whose page adds no row ends the read', async () => {
+  const state = freshState({ send: lost });
+  let page = 0;
+  state.records = () => {
+    page += 1;
+    return { rows: [...state.history], nextPageCursor: `cursor-${page}` };
+  };
+  const rig = await withdrawRig('bybit', routes(state));
+  const { planned } = await prepareAndSend(rig);
+  state.history.push(row({ chain: 'BSC', amount: '10', address: HOT_WALLET }, '777'));
+  const before = rig.sent(...RECORDS).length;
+  const found = await rig.status(planned.withdrawalId);
+  assert.equal(found.status, 'pending', JSON.stringify(found));
+  assert.equal(rig.sent(...RECORDS).length - before, 2);
+});
+
+test('Bybit, paged read: two different pages are both read', async () => {
+  const state = freshState({ send: lost });
+  const other = row({ chain: 'BSC', amount: '3', address: HOT_WALLET }, '700');
+  state.records = (request) =>
+    request.query.cursor === 'page-2'
+      ? { rows: state.history, nextPageCursor: '' }
+      : { rows: [other], nextPageCursor: 'page-2' };
+  const rig = await withdrawRig('bybit', routes(state));
+  const { planned } = await prepareAndSend(rig);
+  state.history.push(row({ chain: 'BSC', amount: '10', address: HOT_WALLET }, '777'));
+  const before = rig.sent(...RECORDS).length;
+  const found = await rig.status(planned.withdrawalId);
+  assert.equal(found.status, 'pending', JSON.stringify(found));
+  const reads = rig.sent(...RECORDS).slice(before);
+  assert.deepEqual(
+    reads.map((read) => read.cursor),
+    [undefined, 'page-2'],
+  );
+});
+
+test('Bybit: two rows with one withdrawId that differ in status answer unknown, in both reads', async () => {
+  // Known id.
+  const known = freshState();
+  known.records = () => ({
+    rows: [known.history[0], { ...known.history[0], status: 'success', txID: TX }],
+    nextPageCursor: '',
+  });
+  const rig = await withdrawRig('bybit', routes(known));
+  const { planned, sent } = await prepareAndSend(rig);
+  assert.equal(sent.status, 'pending');
+  const conflicting = await rig.status(planned.withdrawalId);
+  assert.equal(conflicting.status, 'unknown', JSON.stringify(conflicting));
+  assert.equal(conflicting.exchangeId, sent.exchangeId);
+  // The same rows, identical: counted once.
+  known.records = () => ({ rows: [known.history[0], { ...known.history[0] }], nextPageCursor: '' });
+  assert.equal((await rig.status(planned.withdrawalId)).status, 'pending');
+  // Paged read (the answer was lost).
+  const paged = freshState({ send: lost });
+  const lostRig = await withdrawRig('bybit', routes(paged));
+  const lostOne = await prepareAndSend(lostRig);
+  const found = row({ chain: 'BSC', amount: '10', address: HOT_WALLET }, '777');
+  paged.history.push(found, { ...found, status: 'Reject' });
+  const unsure = await lostRig.status(lostOne.planned.withdrawalId);
+  assert.equal(unsure.status, 'unknown', JSON.stringify(unsure));
+  paged.history.pop();
+  assert.equal((await lostRig.status(lostOne.planned.withdrawalId)).status, 'pending');
+  assert.equal(lostRig.sent(...SENDS).length, 1);
 });

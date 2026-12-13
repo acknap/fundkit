@@ -15,7 +15,11 @@
 // - https://bybit-exchange.github.io/docs/v5/asset/withdraw/withdraw-record: GET /v5/asset/withdraw/query-record
 //   {withdrawID, coin, withdrawType (0 on chain), startTime, endTime ("less than 30 days"), limit (1-50), cursor};
 //   rows {withdrawId, txID, chain, amount, withdrawFee, status, toAddress, createTime (ms, string)}. A row carries no
-//   requestId, so a withdrawal whose answer was lost is matched by address, chain, amount and time.
+//   requestId, so a withdrawal whose answer was lost is matched by address, chain, amount and time. The page's
+//   example answer carries a non-empty nextPageCursor although it is complete; the owner's live check (build
+//   283d137, 2026-12-12) saw one withdrawal listed 10 times when the cursor was followed. So a read by withdrawID is
+//   one request, the history read stops on an empty or repeated cursor or a page with no new row, and rows with
+//   one withdrawId count once (two that differ in a field fundkit decides on are unknown).
 // - https://bybit-exchange.github.io/docs/v5/enum#withdrawstatus: SecurityCheck, Pending, success, CancelByUser,
 //   Reject, Fail, BlockchainConfirmed, MoreInformationRequired, Unknown ("a rare status").
 // - https://bybit-exchange.github.io/docs/v5/error (source: docs/v5/error.mdx in
@@ -175,6 +179,22 @@ const STATUS = Object.freeze({
 });
 const MONTH_MS = 30 * 24 * 60 * 60_000;
 const PAGES = 10;
+// The record fields fundkit decides on: two rows with one withdrawId that differ in one of them are unknown.
+const DECIDING = ['status', 'amount', 'chain', 'toAddress', 'txID'];
+
+/** A row's withdrawId as a key, or null when it has none (such a row is never merged with another). */
+function idOf(row) {
+  const id = row?.withdrawId;
+  return (typeof id === 'string' && id !== '') || typeof id === 'number' ? String(id) : null;
+}
+
+function conflictOutcome(id, extra = {}) {
+  return {
+    state: 'unknown',
+    ...extra,
+    exchangeText: `the Bybit withdrawal records list withdrawal ${id} more than once with different status, amount, chain, address or transaction id`,
+  };
+}
 
 /** `answer.result`, or a BAD_RESPONSE hold (ccxt raises on a non-zero retCode itself). */
 function resultOf(answer, what) {
@@ -201,22 +221,45 @@ export function createBybitWithdrawals(client, transfers) {
     return outcome;
   }
 
-  async function records(params) {
+  /**
+   * The rows of one or more record pages, each withdrawId counted once (follow-up spec v1, decision 1): `conflict`
+   * when two rows with one withdrawId differ in a field fundkit decides on. With `paged`, `nextPageCursor` is
+   * followed until it is empty, repeats a cursor of this read, or its page adds no new row (end of list), up to
+   * PAGES pages; without it, one request (Bybit's example answers carry a non-empty cursor even when complete).
+   */
+  async function records(params, { paged }) {
     const rows = [];
+    const byId = new Map();
+    const used = new Set();
+    let conflict = null;
     let cursor;
     for (let page = 0; page < PAGES; page += 1) {
       const result = resultOf(
         await client.privateGetV5AssetWithdrawQueryRecord({ ...params, ...(cursor ? { cursor } : {}) }),
         'the Bybit withdrawal records',
       );
-      rows.push(...rowsOf(result.rows, 'the Bybit withdrawal records'));
-      cursor =
+      let added = 0;
+      for (const row of rowsOf(result.rows, 'the Bybit withdrawal records')) {
+        const id = idOf(row);
+        const seen = id === null ? undefined : byId.get(id);
+        if (seen) {
+          if (!conflict && DECIDING.some((field) => seen[field] !== row[field])) conflict = id;
+          continue;
+        }
+        if (id !== null) byId.set(id, row);
+        rows.push(row);
+        added += 1;
+      }
+      if (!paged) return { rows, conflict, complete: true };
+      const next =
         typeof result.nextPageCursor === 'string' && result.nextPageCursor !== ''
           ? result.nextPageCursor
           : null;
-      if (!cursor) return { rows, complete: true };
+      if (!next || used.has(next) || added === 0) return { rows, conflict, complete: true };
+      used.add(next);
+      cursor = next;
     }
-    return { rows, complete: false };
+    return { rows, conflict, complete: false };
   }
 
   return {
@@ -321,24 +364,29 @@ export function createBybitWithdrawals(client, transfers) {
       const { plan } = record;
       const id = record.outcome?.exchangeId;
       if (id) {
-        const { rows } = await records({ withdrawID: id });
+        const { rows, conflict } = await records({ withdrawID: id }, { paged: false });
+        if (conflict !== null) return conflictOutcome(conflict, { exchangeId: id });
         const own = rows.filter((row) => String(row.withdrawId) === id);
         if (own.length === 1) return rowOutcome(own[0]);
         return {
           state: 'unknown',
-          notListed: own.length === 0,
+          notListed: true,
           exchangeId: id,
-          exchangeText: `Bybit accepted the withdrawal (id ${id}) but its withdrawal records list ${own.length === 0 ? 'it not yet' : `it ${own.length} times`}`,
+          exchangeText: `Bybit accepted the withdrawal (id ${id}) but its withdrawal records do not list it yet`,
         };
       }
       const start = Date.parse(record.journaledAt) - CLOCK_SLACK_MS;
-      const { rows, complete } = await records({
-        coin: COIN,
-        withdrawType: 0,
-        startTime: start,
-        endTime: Math.min(Date.now(), start + MONTH_MS - CLOCK_SLACK_MS),
-        limit: 50,
-      });
+      const { rows, conflict, complete } = await records(
+        {
+          coin: COIN,
+          withdrawType: 0,
+          startTime: start,
+          endTime: Math.min(Date.now(), start + MONTH_MS - CLOCK_SLACK_MS),
+          limit: 50,
+        },
+        { paged: true },
+      );
+      if (conflict !== null) return conflictOutcome(conflict);
       const matching = rows.filter(
         (row) =>
           row.chain === plan.network.exchangeChain &&

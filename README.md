@@ -13,7 +13,7 @@ the hot wallet after a card of its own.
 - **Phase A:** hot wallet → Binance, Bybit, OKX, Gate, Bitget, KuCoin, MEXC and WhiteBIT, USDT on BNB Smart Chain
   and Arbitrum One (OKX: Arbitrum One only).
 - **Phase B (0.1.0):** transfers between each exchange's deposit and trading accounts, without a card.
-- **Phase C (this release, 0.2.0):** withdrawals from each exchange to the hot wallet (not live-verified yet).
+- **Phase C (this release, 0.2.0):** withdrawals from each exchange to the hot wallet ([live status](#withdrawals-to-the-hot-wallet)).
 
 ## Support
 
@@ -60,11 +60,11 @@ One Doppler config holds:
 | --- | --- |
 | `<EXCHANGE>_APIKEY`, `<EXCHANGE>_SECRET` | an API key of each exchange you use (`BINANCE_`, `BYBIT_`, `OKX_`, `GATE_`, `BITGET_`, `KUCOIN_`, `MEXC_`, `WHITEBIT_`) with reading, its [transfer permission](docs/secrets.md#transfer-permissions) and, to withdraw, its [withdrawal permission](docs/secrets.md#withdrawal-permissions-and-the-hot-wallet-address), IP-bound to this server |
 | `OKX_PASSWORD`, `BITGET_PASSWORD`, `KUCOIN_PASSWORD` | the API passphrase of those exchanges |
-| `WALLET_PRIVATE_KEY` | the hot wallet's EVM private key, read only by fundkit's signer process |
-| `WALLET_EVM_ADDRESS` | optional: the hot wallet's address; the signer signs nothing while it differs from the key's |
+| `HOT_WALLET_PRIVATE_KEY` | the hot wallet's EVM private key, read only by fundkit's signer process |
+| `HOT_WALLET_EVM_ADDRESS` | optional: the hot wallet's address; the signer signs nothing while it differs from the key's |
 
 fundkit asks for a read-only **Doppler Service Token** (`dp.st.…`) on a private card, so the value never reaches
-the chat, an MCP message or a log. A separate signer process alone reads `WALLET_PRIVATE_KEY`; the MCP process
+the chat, an MCP message or a log. A separate signer process alone reads `HOT_WALLET_PRIVATE_KEY`; the MCP process
 never holds the key, and nobody is ever asked to paste it. The exchange keys can also be entered by hand, one
 private card per value; sending still needs the Doppler Service Token for the signer, so manual entry asks for it
 first. Each exchange's permission, how the cards and the intake process work, and what each card takes:
@@ -132,19 +132,19 @@ rules: [Transfers between accounts](docs/reference.md#transfers-between-accounts
 ## Withdrawals to the hot wallet
 
 Ask Claude "withdraw 20 USDT from Bybit to my hot wallet". The only destination is the hot wallet the signer reports;
-the amount is what arrives: the fee comes on top (Binance and MEXC take it from the amount sent, so fundkit sends
-amount + fee; Gate and Bitget document no fee mode, and the card says so). Only your approval on the card sends, once.
-Prepare the address first: [Withdrawal permissions](docs/secrets.md#withdrawal-permissions-and-the-hot-wallet-address);
-rules and codes: [Withdrawals to the hot wallet](docs/reference.md#withdrawals-to-the-hot-wallet).
+the amount is what arrives: the fee comes on top (Binance, MEXC and Bitget take it from the amount sent, so fundkit
+sends amount + fee; Gate documents no fee mode, and the card says so). Only your approval on the card sends, once.
+Live check of 2026-12-12: verified live to `arrived` on OKX, KuCoin, WhiteBIT (fee on top), MEXC and Binance (amount +
+fee sent), and Bitget with the amount sent unchanged (amount + fee and a UTA account not verified live); Bybit accepted
+one (fee on top), its reading to `arrived` is not verified live; Gate is not verified live. Save the hot wallet in each
+exchange's address book exactly as fundkit reports it (mixed case): [Withdrawal permissions](docs/secrets.md#withdrawal-permissions-and-the-hot-wallet-address);
+rules, codes and the live results: [Withdrawals to the hot wallet](docs/reference.md#withdrawals-to-the-hot-wallet).
 
 ## Learn more
 
-- [Reference](docs/reference.md): networks and contracts, every tool result field, the network fee, the
-  confirmation card and its log lines, how fundkit sends exactly once, exchange statuses and fields, and every
-  hold and refusal code.
-- [Secrets](docs/secrets.md): the Doppler config, each exchange's key permission, private cards and the intake
-  process, and which values fundkit refuses.
+- [Reference](docs/reference.md): networks, every tool result field, the network fee, the card and its log lines,
+  how fundkit sends exactly once, exchange statuses and fields, and every hold and refusal code.
+- [Secrets](docs/secrets.md): the Doppler config, key permissions, private cards, the intake, refused values.
 - [Troubleshooting](docs/troubleshooting.md): too little BNB or ETH, unblocking a held wallet, a wallet lock that
   will not clear, a damaged journal, transfer or withdrawal record, and an unknown withdrawal.
-- [Development](docs/development.md): tests (with anvil from Foundry 1.10.1), lint, format and pinned
-  dependencies.
+- [Development](docs/development.md): tests (with anvil from Foundry 1.10.1), lint, format and pinned dependencies.

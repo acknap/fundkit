@@ -8,14 +8,14 @@
 //                   "nonce":0,"gas":"…", "gasPrice":"…" | "maxFeePerGas":"…","maxPriorityFeePerGas":"…"}
 //   answers        {"id":…,"ok":true,…} or {"id":…,"ok":false,"code":"…","message":"…"}
 //
-// It fetches only WALLET_PRIVATE_KEY and, if present, WALLET_EVM_ADDRESS from Doppler, builds the ERC-20
+// It fetches only HOT_WALLET_PRIVATE_KEY and, if present, HOT_WALLET_EVM_ADDRESS from Doppler, builds the ERC-20
 // transfer(to, amount) calldata itself and signs only for a configured network's chain id and USDT
-// contract. When WALLET_EVM_ADDRESS is present in the config (an empty or whitespace-only value,
+// contract. When HOT_WALLET_EVM_ADDRESS is present in the config (an empty or whitespace-only value,
 // or a value that is not a string, included) and is not the address derived from the key (compared case-insensitively), it signs
 // nothing: every signTransfer answers WALLET_ADDRESS_MISMATCH. Only a config that omits the name
 // signs without the check. Nothing
 // it writes (stdout or stderr) ever contains the key: every message is a fixed text chosen here,
-// never the text of a caught error, and WALLET_EVM_ADDRESS is repeated only when it is an address.
+// never the text of a caught error, and HOT_WALLET_EVM_ADDRESS is repeated only when it is an address.
 
 import readline from 'node:readline';
 import { encodeFunctionData, erc20Abi, keccak256 } from 'viem';
@@ -93,7 +93,7 @@ function accountFrom(raw) {
 }
 
 /**
- * The refusal every signTransfer gets when WALLET_EVM_ADDRESS is present (`configured` is a string,
+ * The refusal every signTransfer gets when HOT_WALLET_EVM_ADDRESS is present (`configured` is a string,
  * possibly empty) and is not `account`'s address, or null when the config omits it (undefined).
  * The configured value is named only when it has the form of an address (it could hold anything,
  * the key included).

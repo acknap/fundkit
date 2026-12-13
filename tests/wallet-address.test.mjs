@@ -1,6 +1,6 @@
-// Spec v5, change 2: the wallet's Doppler secrets are WALLET_PRIVATE_KEY (the EVM private key) and
-// WALLET_EVM_ADDRESS (its 0x address). Only the signer fetches them. The signer derives the address
-// from the key; when WALLET_EVM_ADDRESS is present and differs (compared case-insensitively), it
+// Spec v5, change 2: the wallet's Doppler secrets are HOT_WALLET_PRIVATE_KEY (the EVM private key) and
+// HOT_WALLET_EVM_ADDRESS (its 0x address). Only the signer fetches them. The signer derives the address
+// from the key; when HOT_WALLET_EVM_ADDRESS is present and differs (compared case-insensitively), it
 // signs nothing and answers WALLET_ADDRESS_MISMATCH, naming both addresses and never the key. When
 // the config omits the name, the signer works as before; a name present with an empty or
 // whitespace-only value is present and not an address: refused (repair round 11).
@@ -29,7 +29,10 @@ const TRANSFER = {
 
 async function signerWith(t, secrets) {
   const token = testToken();
-  const doppler = await startFakeDoppler({ token, secrets: { WALLET_PRIVATE_KEY: TEST_KEY, ...secrets } });
+  const doppler = await startFakeDoppler({
+    token,
+    secrets: { HOT_WALLET_PRIVATE_KEY: TEST_KEY, ...secrets },
+  });
   t.after(() => doppler.close());
   const lines = [];
   const signer = await startSigner(token, {
@@ -40,17 +43,17 @@ async function signerWith(t, secrets) {
   return { signer, doppler, lines };
 }
 
-test('signer: WALLET_EVM_ADDRESS equal to the derived address (any letter case) -> signs', async (t) => {
+test('signer: HOT_WALLET_EVM_ADDRESS equal to the derived address (any letter case) -> signs', async (t) => {
   for (const configured of [
     TEST_KEY_ADDRESS,
     TEST_KEY_ADDRESS.toLowerCase(),
     `0x${TEST_KEY_ADDRESS.slice(2).toUpperCase()}`,
   ]) {
-    const { signer, doppler } = await signerWith(t, { WALLET_EVM_ADDRESS: configured });
+    const { signer, doppler } = await signerWith(t, { HOT_WALLET_EVM_ADDRESS: configured });
     assert.equal(signer.address, TEST_KEY_ADDRESS);
     assert.deepEqual(
       doppler.requests.map((request) => request.names),
-      [['WALLET_PRIVATE_KEY', 'WALLET_EVM_ADDRESS']],
+      [['HOT_WALLET_PRIVATE_KEY', 'HOT_WALLET_EVM_ADDRESS']],
     );
     const signed = await signer.signTransfer(TRANSFER);
     assert.match(signed.raw, /^0x[0-9a-f]+$/, configured);
@@ -58,24 +61,24 @@ test('signer: WALLET_EVM_ADDRESS equal to the derived address (any letter case) 
   }
 });
 
-test('signer: WALLET_EVM_ADDRESS absent -> signs as before', async (t) => {
+test('signer: HOT_WALLET_EVM_ADDRESS absent -> signs as before', async (t) => {
   const { signer, doppler } = await signerWith(t, {});
   assert.equal(signer.address, TEST_KEY_ADDRESS);
   assert.deepEqual(
     doppler.requests.map((request) => request.names),
-    [['WALLET_PRIVATE_KEY', 'WALLET_EVM_ADDRESS']],
+    [['HOT_WALLET_PRIVATE_KEY', 'HOT_WALLET_EVM_ADDRESS']],
   );
   assert.match((await signer.signTransfer(TRANSFER)).raw, /^0x[0-9a-f]+$/);
 });
 
-test('signer: WALLET_EVM_ADDRESS differs -> every signTransfer refused with WALLET_ADDRESS_MISMATCH naming both addresses, never the key', async (t) => {
-  const { signer, lines } = await signerWith(t, { WALLET_EVM_ADDRESS: OTHER });
+test('signer: HOT_WALLET_EVM_ADDRESS differs -> every signTransfer refused with WALLET_ADDRESS_MISMATCH naming both addresses, never the key', async (t) => {
+  const { signer, lines } = await signerWith(t, { HOT_WALLET_EVM_ADDRESS: OTHER });
   for (const request of [TRANSFER, { ...TRANSFER, nonce: 1 }]) {
     await assert.rejects(signer.signTransfer(request), (error) => {
       assert.equal(error.code, 'WALLET_ADDRESS_MISMATCH');
       assert.ok(error.message.includes(OTHER), error.message);
       assert.ok(error.message.includes(TEST_KEY_ADDRESS), error.message);
-      assert.ok(error.message.includes('WALLET_EVM_ADDRESS'), error.message);
+      assert.ok(error.message.includes('HOT_WALLET_EVM_ADDRESS'), error.message);
       assert.ok(!error.message.toLowerCase().includes(BARE), 'the message contains the key');
       return true;
     });
@@ -83,9 +86,9 @@ test('signer: WALLET_EVM_ADDRESS differs -> every signTransfer refused with WALL
   for (const line of lines) assert.ok(!line.toLowerCase().includes(BARE), line);
 });
 
-test('signer: WALLET_EVM_ADDRESS that is not an address (here: the key itself) -> refused, its value never echoed', async (t) => {
+test('signer: HOT_WALLET_EVM_ADDRESS that is not an address (here: the key itself) -> refused, its value never echoed', async (t) => {
   for (const configured of [TEST_KEY, 'not an address', `${TEST_KEY_ADDRESS}00`]) {
-    const { signer, lines } = await signerWith(t, { WALLET_EVM_ADDRESS: configured });
+    const { signer, lines } = await signerWith(t, { HOT_WALLET_EVM_ADDRESS: configured });
     await assert.rejects(signer.signTransfer(TRANSFER), (error) => {
       assert.equal(error.code, 'WALLET_ADDRESS_MISMATCH');
       assert.ok(error.message.includes(TEST_KEY_ADDRESS), error.message);
@@ -97,9 +100,9 @@ test('signer: WALLET_EVM_ADDRESS that is not an address (here: the key itself) -
   }
 });
 
-test('topup_confirm with a mismatched WALLET_EVM_ADDRESS -> WALLET_ADDRESS_MISMATCH, zero signatures, zero broadcasts, zero transfers', async (t) => {
+test('topup_confirm with a mismatched HOT_WALLET_EVM_ADDRESS -> WALLET_ADDRESS_MISMATCH, zero signatures, zero broadcasts, zero transfers', async (t) => {
   const w = await world(t, { rpcProxy: true });
-  w.doppler.secrets.WALLET_EVM_ADDRESS = OTHER;
+  w.doppler.secrets.HOT_WALLET_EVM_ADDRESS = OTHER;
   let broadcasts = 0;
   w.proxy.onRequest = async (data) => {
     if (data.includes('eth_sendRawTransaction')) broadcasts += 1;
@@ -120,9 +123,9 @@ test('topup_confirm with a mismatched WALLET_EVM_ADDRESS -> WALLET_ADDRESS_MISMA
   for (const text of [JSON.stringify(answer), ...w.logs]) assert.ok(!text.toLowerCase().includes(BARE));
 });
 
-test('topup_confirm with a matching WALLET_EVM_ADDRESS -> sent once', async (t) => {
+test('topup_confirm with a matching HOT_WALLET_EVM_ADDRESS -> sent once', async (t) => {
   const w = await world(t);
-  w.doppler.secrets.WALLET_EVM_ADDRESS = TEST_KEY_ADDRESS.toLowerCase();
+  w.doppler.secrets.HOT_WALLET_EVM_ADDRESS = TEST_KEY_ADDRESS.toLowerCase();
   const session = await w.open();
   const { plan } = (await prepare(session, { exchange: 'binance', amount: '1' })).answer;
   const answer = (await confirm(session, plan.planId)).answer;
@@ -130,9 +133,9 @@ test('topup_confirm with a matching WALLET_EVM_ADDRESS -> sent once', async (t) 
   assert.equal((await w.outgoing()).length, 1);
 });
 
-test('signer: WALLET_EVM_ADDRESS present with an empty or whitespace-only value -> refused, never signs; omitted -> signs', async (t) => {
+test('signer: HOT_WALLET_EVM_ADDRESS present with an empty or whitespace-only value -> refused, never signs; omitted -> signs', async (t) => {
   for (const configured of ['', ' ', '\t\n ']) {
-    const { signer, lines } = await signerWith(t, { WALLET_EVM_ADDRESS: configured });
+    const { signer, lines } = await signerWith(t, { HOT_WALLET_EVM_ADDRESS: configured });
     let signatures = 0;
     for (const request of [TRANSFER, { ...TRANSFER, nonce: 1 }]) {
       await assert.rejects(
@@ -142,7 +145,7 @@ test('signer: WALLET_EVM_ADDRESS present with an empty or whitespace-only value 
         }),
         (error) => {
           assert.equal(error.code, 'WALLET_ADDRESS_MISMATCH', JSON.stringify(configured));
-          assert.ok(error.message.includes('WALLET_EVM_ADDRESS'), error.message);
+          assert.ok(error.message.includes('HOT_WALLET_EVM_ADDRESS'), error.message);
           assert.ok(error.message.includes(TEST_KEY_ADDRESS), error.message);
           assert.ok(!error.message.toLowerCase().includes(BARE), 'the message contains the key');
           return true;
@@ -157,9 +160,9 @@ test('signer: WALLET_EVM_ADDRESS present with an empty or whitespace-only value 
   assert.match((await signer.signTransfer(TRANSFER)).raw, /^0x[0-9a-f]+$/);
 });
 
-test('topup_confirm with WALLET_EVM_ADDRESS present but empty -> WALLET_ADDRESS_MISMATCH, zero signatures, zero broadcasts, zero transfers', async (t) => {
+test('topup_confirm with HOT_WALLET_EVM_ADDRESS present but empty -> WALLET_ADDRESS_MISMATCH, zero signatures, zero broadcasts, zero transfers', async (t) => {
   const w = await world(t, { rpcProxy: true });
-  w.doppler.secrets.WALLET_EVM_ADDRESS = '';
+  w.doppler.secrets.HOT_WALLET_EVM_ADDRESS = '';
   let broadcasts = 0;
   w.proxy.onRequest = async (data) => {
     if (data.includes('eth_sendRawTransaction')) broadcasts += 1;
@@ -178,13 +181,13 @@ test('topup_confirm with WALLET_EVM_ADDRESS present but empty -> WALLET_ADDRESS_
   assert.equal(await w.hotTxCount(), 0);
 });
 
-// Repair round 12, item 3: on a82c99d a WALLET_EVM_ADDRESS present with a non-string JSON value was
+// Repair round 12, item 3: on a82c99d a HOT_WALLET_EVM_ADDRESS present with a non-string JSON value was
 // treated as absent, and the signer signed without the check. Present with any value that is not
 // an address string: refused, never signs, and the value is never echoed.
-test('signer: WALLET_EVM_ADDRESS present with a non-string JSON value (null, a number, false, an object) -> refused, zero signatures, value never echoed', async (t) => {
+test('signer: HOT_WALLET_EVM_ADDRESS present with a non-string JSON value (null, a number, false, an object) -> refused, zero signatures, value never echoed', async (t) => {
   const marker = 'MARKER-not-an-address';
   for (const configured of [null, 987654321, false, { address: marker }]) {
-    const { signer, lines } = await signerWith(t, { WALLET_EVM_ADDRESS: configured });
+    const { signer, lines } = await signerWith(t, { HOT_WALLET_EVM_ADDRESS: configured });
     let signatures = 0;
     await assert.rejects(
       signer.signTransfer(TRANSFER).then((signed) => {
@@ -193,7 +196,7 @@ test('signer: WALLET_EVM_ADDRESS present with a non-string JSON value (null, a n
       }),
       (error) => {
         assert.equal(error.code, 'WALLET_ADDRESS_MISMATCH', JSON.stringify(configured));
-        assert.ok(error.message.includes('WALLET_EVM_ADDRESS'), error.message);
+        assert.ok(error.message.includes('HOT_WALLET_EVM_ADDRESS'), error.message);
         assert.ok(error.message.includes(TEST_KEY_ADDRESS), error.message);
         assert.ok(!error.message.includes(marker), error.message);
         assert.ok(!error.message.includes('987654321'), error.message);

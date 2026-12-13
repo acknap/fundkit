@@ -26,8 +26,8 @@ const NOT_CODES = [
   'NO_PROXY',
   'NODE_EXTRA_CA_CERTS',
   'SSL_CERT_FILE',
-  'WALLET_PRIVATE_KEY',
-  'WALLET_EVM_ADDRESS',
+  'HOT_WALLET_PRIVATE_KEY',
+  'HOT_WALLET_EVM_ADDRESS',
 ];
 
 function sourceFiles(dir) {

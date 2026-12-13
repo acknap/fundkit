@@ -1,7 +1,12 @@
 // Bitget withdrawals of USDT on chain (`transferType=on_chain`) to the hot wallet with a clientOid: from spot in the
 // Classic account (v2), from the funding account in the unified trading account (v3, `accountType=funding`) (spec
-// Phase C, decision 5). Bitget documents no fee mode for `size`: fundkit sends the amount unchanged and the plan and
-// the card say the fee mode is unverified. Mode detection and the available USDT are Phase B's.
+// Phase C, decision 5). Bitget documents no fee mode for `size`; the owner's live check on 2026-12-12 (Classic, spot,
+// BEP20: 5 USDT requested and debited, 4.99 arrived, the record's fee "-0.01") showed that it takes the fee from the
+// size. So the fee mode is `deducted` (follow-up spec v1, decision 5): fundkit sends amount + fee (the plan's debit)
+// so that the amount arrives; the minimum and the precision are decided on that figure, and any fee change after the
+// card holds (WITHDRAW_FEE_CHANGED). A record journaled with the fee mode `unverified` (build 283d137 and earlier)
+// sends its amount unchanged. The record's fee is reported without its leading minus, by string handling only.
+// Mode detection and the available USDT are Phase B's.
 //
 // Sources (read 2026-12-11/12):
 // - https://www.bitget.com/docs/catalog/classic-spot-account/classic-spot-account: POST /api/v2/spot/wallet/withdrawal
@@ -44,8 +49,14 @@ import {
   statusOutcome,
   txHashOf,
 } from './common.mjs';
+import { amountSent } from './plan.mjs';
 
 const LABEL = 'Bitget';
+
+/** The record's fee as a decimal string without its leading minus ("-0.01" is "0.01"); any other text as it is. */
+function feeText(fee) {
+  return /^-\d+(?:\.\d+)?$/.test(fee) ? fee.slice(1) : fee;
+}
 const ADDRESS_ACTION =
   'Add the hot wallet to the Bitget withdrawal address book for this chain on the website, then prepare again';
 const IP = "this server's IP on the key's IP whitelist";
@@ -107,9 +118,9 @@ export function createBitgetWithdrawals(client, transfers) {
   return {
     exchange: 'bitget',
     label: LABEL,
-    feeMode: 'unverified',
+    feeMode: 'deducted',
     feeModeText:
-      'Bitget does not document whether the fee is added to the size or taken from it; fundkit sends the amount unchanged',
+      'Bitget takes the fee from the amount sent (observed live on 2026-12-12); fundkit sends the amount plus the fee, so that the amount arrives',
     whereToCheck: 'the Bitget withdrawal records (Assets > History > Withdrawals)',
     detect: () => transfers.detect(),
     source: (context) =>
@@ -174,7 +185,7 @@ export function createBitgetWithdrawals(client, transfers) {
         transferType: 'on_chain',
         address: plan.hotWallet,
         chain: plan.network.exchangeChain,
-        size: plan.amount,
+        size: amountSent(plan),
         clientOid: record.clientId,
         ...(uta ? { accountType: 'funding' } : {}),
       };
@@ -244,7 +255,7 @@ export function createBitgetWithdrawals(client, transfers) {
         const hash = uta ? row.recordId : row.tradeId;
         outcome.txId = typeof hash === 'string' ? hash : null;
         outcome.txHash = txHashOf(hash);
-        if (typeof row.fee === 'string') outcome.fee = row.fee;
+        if (typeof row.fee === 'string') outcome.fee = feeText(row.fee);
       }
       return outcome;
     },

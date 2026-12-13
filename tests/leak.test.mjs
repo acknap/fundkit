@@ -74,7 +74,7 @@ test('the hot-wallet key never appears in any tool result, MCP message, log line
   const manual = await call(session, 'fundkit_credentials', { provider: 'manual', exchanges: ['binance'] });
   let step = manual.secretStep;
   assert.equal(step.request.label, 'Doppler Service Token');
-  for (const value of [TEST_KEY, BARE, `"${TEST_KEY}",`, `WALLET_PRIVATE_KEY=${TEST_KEY}`]) {
+  for (const value of [TEST_KEY, BARE, `"${TEST_KEY}",`, `HOT_WALLET_PRIVATE_KEY=${TEST_KEY}`]) {
     const refused = await call(session, 'fundkit_secret_submit', {
       stepId: step.stepId,
       file: deliverSecret(privateDir(), value),
@@ -97,7 +97,7 @@ test('the hot-wallet key never appears in any tool result, MCP message, log line
   assert.equal(wrongToken.error, 'TOKEN_FORMAT');
 
   // The real Doppler path with a malformed key that contains the key's hex: the signer refuses it.
-  w.doppler.secrets.WALLET_PRIVATE_KEY = `${TEST_KEY}ff`;
+  w.doppler.secrets.HOT_WALLET_PRIVATE_KEY = `${TEST_KEY}ff`;
   const badKeyCard = await call(session, 'fundkit_credentials', {
     provider: 'doppler',
     exchanges: ['binance'],
@@ -107,11 +107,11 @@ test('the hot-wallet key never appears in any tool result, MCP message, log line
     file: deliverSecret(privateDir(), w.token),
   });
   assert.equal(badKey.error, 'KEY_MALFORMED');
-  w.doppler.secrets.WALLET_PRIVATE_KEY = TEST_KEY;
+  w.doppler.secrets.HOT_WALLET_PRIVATE_KEY = TEST_KEY;
 
-  // Spec v5: WALLET_EVM_ADDRESS that is not the key's address (here it holds the key itself): the
+  // Spec v5: HOT_WALLET_EVM_ADDRESS that is not the key's address (here it holds the key itself): the
   // signer starts, signs nothing, and its WALLET_ADDRESS_MISMATCH answer never repeats the value.
-  w.doppler.secrets.WALLET_EVM_ADDRESS = TEST_KEY;
+  w.doppler.secrets.HOT_WALLET_EVM_ADDRESS = TEST_KEY;
   const okCard = await call(session, 'fundkit_credentials', {
     provider: 'doppler',
     exchanges: ['binance', 'bybit'],
@@ -127,21 +127,21 @@ test('the hot-wallet key never appears in any tool result, MCP message, log line
     'WALLET_ADDRESS_MISMATCH',
   );
   // A different address: the same refusal, naming both addresses.
-  w.doppler.secrets.WALLET_EVM_ADDRESS = '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed';
+  w.doppler.secrets.HOT_WALLET_EVM_ADDRESS = '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed';
   await session.app.credentials.signer().close();
   assert.equal(
     (await call(session, 'topup_confirm', { planId: mismatchPlan.plan.planId })).error,
     'WALLET_ADDRESS_MISMATCH',
   );
   // Present but empty (repair round 12, item 4): the same refusal, over MCP.
-  w.doppler.secrets.WALLET_EVM_ADDRESS = '';
+  w.doppler.secrets.HOT_WALLET_EVM_ADDRESS = '';
   await session.app.credentials.signer().close();
   assert.equal(
     (await call(session, 'topup_confirm', { planId: mismatchPlan.plan.planId })).error,
     'WALLET_ADDRESS_MISMATCH',
   );
   // Absent again: the restarted signer signs as before.
-  delete w.doppler.secrets.WALLET_EVM_ADDRESS;
+  delete w.doppler.secrets.HOT_WALLET_EVM_ADDRESS;
   await session.app.credentials.signer().close();
 
   // Success paths with the good key, then error paths of the top-up tools.
@@ -373,7 +373,7 @@ test('a refused Doppler value holding the key, a partial connect and manual entr
   const refusedValue = `gate ${BARE}`;
   const doppler = await startFakeDoppler({
     token,
-    secrets: { ...FAKE_KEYS, WALLET_PRIVATE_KEY: TEST_KEY, GATE_SECRET: refusedValue },
+    secrets: { ...FAKE_KEYS, HOT_WALLET_PRIVATE_KEY: TEST_KEY, GATE_SECRET: refusedValue },
   });
   t.after(() => doppler.close());
   const env = { PATH: process.env.PATH, FUNDKIT_DOPPLER_API: doppler.url };
@@ -901,6 +901,91 @@ test("Phase C: a Bybit refusal's retMsg that echoes the key and the secret is re
     'utf8',
   );
   assert.match(record, /apiKey \[redacted\] sign \[redacted\]/);
+  for (const file of filesUnder(w.stateDir)) {
+    if (fs.statSync(file).isFile()) sweep([fs.readFileSync(file, 'utf8')], `journal file ${file}`);
+  }
+});
+
+// Follow-up spec v1, decision 2: a Gate parameter refusal (HTTP 400, INVALID_PARAM_VALUE) quotes Gate's message in
+// exchangeText. A message that echoes the Gate API key and secret is redacted in the withdraw_confirm and
+// withdraw_status results, the MCP messages, the log, the process output and the withdrawals/ record.
+test("Phase C follow-up: a Gate parameter refusal's message that echoes the key and the secret is redacted", async (t) => {
+  const { wiredVenue } = await import('./wired.mjs');
+  const { NETWORKS } = await import('../src/networks.mjs');
+  const output = captureProcessOutput(t);
+  const SECRETS = [TEST_KEY, BARE, ...Object.values(FAKE_KEYS)];
+  const routes = {
+    'GET /api/v4/unified/unified_mode': { mode: 'classic', settings: {} },
+    'GET /api/v4/spot/accounts': [{ currency: 'USDT', available: '50', locked: '0' }],
+    'GET /api/v4/wallet/currency_chains': ['bsc', 'arbitrum'].map((key) => ({
+      chain: NETWORKS[key].ids.gate,
+      contract_address: NETWORKS[key].usdt,
+      is_disabled: 0,
+      is_withdraw_disabled: 0,
+      decimal: '6',
+      withdraw_amount_min: '1',
+    })),
+    'GET /api/v4/wallet/withdraw_status': [
+      {
+        currency: 'USDT',
+        withdraw_amount_mini: '1',
+        withdraw_fix_on_chains: { BSC: '0.8', ARBEVM: '0.8' },
+        withdraw_percent_on_chains: { BSC: '0%', ARBEVM: '0%' },
+      },
+    ],
+    'POST /api/v4/withdrawals': {
+      status: 400,
+      text: JSON.stringify({
+        label: 'INVALID_PARAM_VALUE',
+        message: `Invalid address: key ${FAKE_KEYS.GATE_APIKEY} sign ${FAKE_KEYS.GATE_SECRET}`,
+      }),
+    },
+    'GET /api/v4/wallet/withdrawals': [],
+  };
+  const gate = await wiredVenue('gate', routes);
+  gate.client.enableRateLimit = false;
+  const w = await world(t, { exchangeClients: { gate: gate.client } });
+  const results = [];
+  const session = await w.open();
+  const call = async (name, args) => {
+    const result = await session.call(name, args);
+    results.push(JSON.stringify(result));
+    return body(result);
+  };
+
+  const planned = await call('withdraw_prepare', { exchange: 'gate', amount: '2' });
+  assert.equal(planned.status, 'planned', JSON.stringify(planned));
+  const refused = await call('withdraw_confirm', { withdrawalId: planned.withdrawalId });
+  assert.equal(refused.status, 'refused', JSON.stringify(refused));
+  assert.equal(refused.error, 'WITHDRAW_REFUSED');
+  assert.match(refused.exchangeText, /Gate says "Invalid address: key \[redacted\] sign \[redacted\]"/);
+  assert.match(refused.message, /key \[redacted\] sign \[redacted\]/);
+  const status = await call('withdraw_status', { withdrawalId: planned.withdrawalId });
+  assert.equal(status.status, 'refused', JSON.stringify(status));
+  assert.match(status.exchangeText, /key \[redacted\] sign \[redacted\]/);
+  assert.equal(gate.requests.filter((request) => request.path === '/api/v4/withdrawals').length, 1);
+  await session.close();
+
+  const sweep = (texts, where) => {
+    for (const text of texts) {
+      const value = String(text);
+      for (const secret of SECRETS) {
+        const at = value.indexOf(secret);
+        assert.ok(at < 0, `${where} contains ${secret}: …${value.slice(Math.max(0, at - 160), at + 80)}…`);
+        assert.ok(!value.includes(encodeURIComponent(secret)), `${where} contains a secret (URL-encoded)`);
+      }
+      assert.ok(!value.toLowerCase().includes(BARE), `${where} contains the hot-wallet key`);
+    }
+  };
+  sweep(results, 'a tool result');
+  sweep(session.messages, 'an MCP message');
+  sweep(w.logs, 'a log line');
+  sweep(output, 'process output');
+  const record = fs.readFileSync(
+    path.join(w.stateDir, 'withdrawals', `${planned.withdrawalId}.json`),
+    'utf8',
+  );
+  assert.match(record, /key \[redacted\] sign \[redacted\]/);
   for (const file of filesUnder(w.stateDir)) {
     if (fs.statSync(file).isFile()) sweep([fs.readFileSync(file, 'utf8')], `journal file ${file}`);
   }
