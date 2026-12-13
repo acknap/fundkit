@@ -29,7 +29,8 @@ owner's procedures in [docs/troubleshooting.md](docs/troubleshooting.md), and te
   own signing of KuCoin `/api/ua/v2`; `http.mjs` puts the HTTP status and the raw response body on a failed call's error (`errorBody` reads the body
   first: ccxt drops it when it matches an error by its message).
 - `src/tools/transfer.mjs`: `exchange_balances`, `exchange_transfer`, `exchange_transfer_status`, and the hooks
-  `topup_prepare` (`planThen`, for `thenToTrading`) and `topup_status` (`afterCredit`, the automatic transfer) call.
+  `topup_prepare` (`planThen`, for `thenToTrading`, on unless the caller passes `false`) and `topup_status`
+  (`afterCredit`, the automatic transfer) call.
 - `src/withdrawals/`: Phase C. One adapter per exchange (`<exchange>.mjs`: the network configuration read (enabled
   flag, fee, minimum, precision), the one withdraw call, the lookup by fundkit's id or a history match), each with
   its doc sources in a header comment, over the same signed ccxt client, reusing the transfer adapter's mode
@@ -141,7 +142,17 @@ owner's procedures in [docs/troubleshooting.md](docs/troubleshooting.md), and te
   Outcomes: `done` only on documented evidence, `pending` only on a documented pending status, `refused` only on a
   documented refusal code (and only then "nothing was moved"); anything else is `unknown` and never says that
   nothing moved. A plan with `thenToTrading` gets at most one transfer, `tr-` + the plan id's hex, created under the
-  plan lock on the final credit only. Every new tool or path is added to `tests/leak.test.mjs`.
+  plan lock on the final credit only; a plan journaled without it (the default was `false` before) gets none. Its
+  source: Binance the deposit record's `walletType` wallet; KuCoin Classic the account the address's `to` named at
+  prepare (case-insensitive `MAIN` or `TRADE`; `CONTRACT` needs none; anything else `TRANSFER_SOURCE_UNKNOWN`,
+  journaled, nothing sent; KuCoin documents `main`/`trade`, `CONTRACT` (Arbitrum) and `TRADE` (BSC) were observed
+  live on 2026-12-13). While Binance's deposit status is 6 (credited, not unlocked: the venue's non-enumerable
+  `locked`), `topup_status` answers `credited` with `depositLocked` and `then.status` `waitingUnlock`: nothing is
+  sent or journaled until status 1 (a transfer sent at status 6 got the undocumented `331020` once). A Binance
+  transfer code `CODES` does not list is `unknown` and quotes Binance's `msg` (a JSON string) in `exchangeText`.
+  `exchange_transfer`'s `from: "spot"` is KuCoin Classic `to_trading` only (`TRADE` → `CONTRACT`, limited by
+  `TRADE`'s `available`, resolved on the `TRADE` ledger rows); anywhere else `TRANSFER_SOURCE_UNSUPPORTED`, nothing
+  sent. Every new tool or path is added to `tests/leak.test.mjs`.
 - Withdrawals (Phase C): no tool takes an address; the destination is the signer's address (EIP-55), recorded in the
   plan and compared with the signer's current address just before the send (`HOT_WALLET_CHANGED`). The amount is
   what arrives. Three fee modes (`feeMode`): `on_top`, Bybit `feeType=0`, OKX `amt`, KuCoin `feeDeductType=EXTERNAL`,

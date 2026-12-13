@@ -16,6 +16,8 @@ function failing(error) {
  * address: the deposit address (both reads), addressListAddress / gatedAddress: override one read
  * addressListCoin: the address row's `coin` (default 'ETH'); addressRows: the whole address list
  * tag: the address tag; deposits: rows for sapiGetCapitalDepositHisrec; restrictions: key check.
+ * Transfers (Phase B, classic account): spotFree, fundingFree, futuresMax (the figures, decimal strings);
+ * transfers: the universal transfers sent (their history rows); transferError: thrown by the transfer call.
  */
 export function fakeBinanceClient(state = {}) {
   const calls = [];
@@ -25,6 +27,11 @@ export function fakeBinanceClient(state = {}) {
     address: DEPOSIT_ADDRESS,
     tag: '',
     deposits: [],
+    spotFree: '100',
+    fundingFree: '0',
+    futuresMax: '50',
+    transfers: [],
+    transferError: null,
     ...state,
   };
   const row = (key) => {
@@ -120,6 +127,48 @@ export function fakeBinanceClient(state = {}) {
         .sort((a, b) => (b.insertTime ?? now) - (a.insertTime ?? now))
         .slice(offset, offset + limit);
     },
+    // Phase B transfers of a classic account (src/transfers/binance.mjs), as Binance answers them.
+    async sapiGetPortfolioAccount() {
+      calls.push(['sapiGetPortfolioAccount']);
+      failing(s.error);
+      throw new Error('binance {"code":-21001,"msg":"Request ID is not a Portfolio Margin Account."}');
+    },
+    async sapiV3PostAssetGetUserAsset(params) {
+      calls.push(['sapiV3PostAssetGetUserAsset', params]);
+      failing(s.error);
+      return [{ asset: 'USDT', free: s.spotFree, locked: '0', freeze: '0', withdrawing: '0' }];
+    },
+    async sapiPostAssetGetFundingAsset(params) {
+      calls.push(['sapiPostAssetGetFundingAsset', params]);
+      failing(s.error);
+      return [{ asset: 'USDT', free: s.fundingFree, locked: '0', freeze: '0', withdrawing: '0' }];
+    },
+    async fapiPrivateV3GetBalance() {
+      calls.push(['fapiPrivateV3GetBalance']);
+      failing(s.error);
+      return [{ asset: 'USDT', balance: s.futuresMax, maxWithdrawAmount: s.futuresMax }];
+    },
+    async sapiPostAssetTransfer(params) {
+      calls.push(['sapiPostAssetTransfer', params]);
+      failing(s.error);
+      failing(s.transferError);
+      const tranId = 13526853623 + s.transfers.length;
+      s.transfers.push({
+        asset: params.asset,
+        amount: params.amount,
+        type: params.type,
+        status: 'CONFIRMED',
+        tranId,
+        timestamp: Date.now(),
+      });
+      return { tranId };
+    },
+    async sapiGetAssetTransfer(params) {
+      calls.push(['sapiGetAssetTransfer', params]);
+      failing(s.error);
+      const rows = s.transfers.filter((entry) => entry.type === params.type);
+      return { total: rows.length, rows };
+    },
   };
 }
 
@@ -162,6 +211,10 @@ export function fakeBybitClient(state = {}) {
     address: DEPOSIT_ADDRESS,
     tag: '',
     deposits: [],
+    unifiedMarginStatus: 5,
+    fundTransferable: '100',
+    unifiedTransferable: '50',
+    transfers: [],
     ...state,
   };
   const chainRow = (key) => {
@@ -254,6 +307,38 @@ export function fakeBybitClient(state = {}) {
       const page = rows.slice(offset, offset + limit);
       const next = offset + limit < rows.length ? String(offset + limit) : '';
       return { retCode: 0, retMsg: 'success', result: { rows: page, nextPageCursor: next } };
+    },
+    // Phase B transfers of a unified trading account (src/transfers/bybit.mjs), as Bybit answers them.
+    async privateGetV5AccountInfo() {
+      calls.push(['privateGetV5AccountInfo']);
+      failing(s.error);
+      return { retCode: 0, retMsg: 'OK', result: { unifiedMarginStatus: s.unifiedMarginStatus } };
+    },
+    async privateGetV5AssetTransferQueryAccountCoinBalance(params) {
+      calls.push(['privateGetV5AssetTransferQueryAccountCoinBalance', params]);
+      failing(s.error);
+      return {
+        retCode: 0,
+        retMsg: 'success',
+        result: { accountType: 'FUND', balance: { coin: 'USDT', transferBalance: s.fundTransferable } },
+      };
+    },
+    async privateGetV5AccountWithdrawal(params) {
+      calls.push(['privateGetV5AccountWithdrawal', params]);
+      failing(s.error);
+      return { retCode: 0, retMsg: 'success', result: { availableWithdrawal: s.unifiedTransferable } };
+    },
+    async privatePostV5AssetTransferInterTransfer(params) {
+      calls.push(['privatePostV5AssetTransferInterTransfer', params]);
+      failing(s.error);
+      s.transfers.push({ ...params, status: 'SUCCESS' });
+      return { retCode: 0, retMsg: 'success', result: { transferId: params.transferId, status: 'SUCCESS' } };
+    },
+    async privateGetV5AssetTransferQueryInterTransferList(params) {
+      calls.push(['privateGetV5AssetTransferQueryInterTransferList', params]);
+      failing(s.error);
+      const list = s.transfers.filter((entry) => entry.transferId === params.transferId);
+      return { retCode: 0, retMsg: 'success', result: { list, nextPageCursor: '' } };
     },
   };
 }

@@ -22,8 +22,8 @@ export function registerTopupTools(server, tools) {
           .boolean()
           .optional()
           .describe(
-            'true: once the exchange finally credits the deposit, move the credited USDT to its trading account ' +
-              '(one automatic transfer, no further card). Default false.',
+            'Default true: once the exchange finally credits the deposit, move the credited USDT to its trading ' +
+              'account (one automatic transfer, no further card). false: leave it where it was credited.',
           ),
       },
     },
@@ -48,7 +48,8 @@ export function registerTopupTools(server, tools) {
     {
       description:
         "Status of a sent top-up: the on-chain receipt and the exchange's deposit record matched by " +
-        'transaction hash: pending, credited (amount), held (the exchange status text) or failed.',
+        'transaction hash: pending, credited (amount; depositLocked while Binance has not unlocked it yet), held ' +
+        '(the exchange status text) or failed; `then`: the automatic transfer to the trading account.',
       inputSchema: { planId: z.string() },
     },
     async (args) => jsonResult(await tools.status(args)),

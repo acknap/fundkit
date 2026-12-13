@@ -121,6 +121,11 @@ export function createTransferTools({ credentials, journal, adapterFor, log, now
     const trading = context.needed
       ? await figure('trading', () => adapter.tradingTransferable(context))
       : { amount: null, field: null, problem: {} };
+    // KuCoin Classic: the Spot account (TRADE) as well, where some deposit addresses credit.
+    const spotAccount = adapter.spotAccount?.(context) ?? null;
+    const spot = spotAccount
+      ? await figure('spot', () => adapter.depositAvailable(context, spotAccount))
+      : null;
     return {
       exchange,
       mode: context.mode,
@@ -137,6 +142,17 @@ export function createTransferTools({ credentials, journal, adapterFor, log, now
         field: trading.field,
         ...trading.problem,
       },
+      ...(spot
+        ? {
+            spot: {
+              account: spotAccount,
+              label: 'spot account',
+              availableUSDT: spot.amount,
+              field: spot.field,
+              ...spot.problem,
+            },
+          }
+        : {}),
       transferNeeded: context.needed,
       ...(context.needed
         ? {}
@@ -152,6 +168,22 @@ export function createTransferTools({ credentials, journal, adapterFor, log, now
   async function transfer(args) {
     const exchange = normalizeExchange(args.exchange);
     if (!exchange) return unknownExchange();
+    // `from: "spot"`: KuCoin Classic's Spot account (TRADE) to the Futures account only; anything else is held
+    // before any read (a KuCoin unified account is held by the adapter once the mode is read).
+    if (
+      args.from !== undefined &&
+      (args.from !== 'spot' || exchange !== 'kucoin' || args.direction !== 'to_trading')
+    ) {
+      return {
+        error: 'TRANSFER_SOURCE_UNSUPPORTED',
+        hold: true,
+        message:
+          `from ${JSON.stringify(args.from)} is not supported here: from "spot" moves USDT from the KuCoin Spot ` +
+          'account (TRADE) to the Futures account of a KuCoin Classic account only (exchange "kucoin", ' +
+          'direction "to_trading"). Nothing was moved.',
+        nothingMoved: true,
+      };
+    }
     const { adapter, needed } = await adapterOf(exchange, {
       tool: 'exchange_transfer',
       arguments: { ...args },
@@ -163,6 +195,7 @@ export function createTransferTools({ credentials, journal, adapterFor, log, now
       exchange,
       direction: args.direction,
       amount: args.amount,
+      ...(args.from === 'spot' ? { depositAccount: 'TRADE' } : {}),
       scrub,
       now,
     });
@@ -270,6 +303,17 @@ export function createTransferTools({ credentials, journal, adapterFor, log, now
           message: `${label} credits this deposit address to the trading account (${plan.thenToTrading.depositAccount}); no transfer is needed.`,
         };
       }
+      if (deposit.locked) {
+        // Binance status 6 (topup-auto-transfer spec, decision 4): nothing is sent or journaled until the
+        // deposit is unlocked; a later topup_status that sees it unlocked sends the transfer.
+        return {
+          status: 'waitingUnlock',
+          nothingMoved: true,
+          message:
+            `the automatic transfer to the ${label} trading account (${plan.thenToTrading.account}) waits until ` +
+            `${label} unlocks the deposit; nothing is sent or journaled until then. Call topup_status again later.`,
+        };
+      }
       if (typeof deposit.amount !== 'string') {
         return {
           status: 'noAmount',
@@ -283,6 +327,18 @@ export function createTransferTools({ credentials, journal, adapterFor, log, now
       });
       if (needed) return needed;
       let depositAccount;
+      if (plan.exchange === 'kucoin' && plan.thenToTrading.mode === 'classic') {
+        // The account KuCoin's address `to` named at prepare (case-insensitive): MAIN or TRADE (CONTRACT
+        // needs no transfer, above); any other or a missing value is not guessed.
+        const named = plan.thenToTrading.depositAccount;
+        depositAccount = typeof named === 'string' ? named.toUpperCase() : null;
+        if (depositAccount !== 'MAIN' && depositAccount !== 'TRADE') {
+          return journalHeld(plan, transferId, deposit.amount, {
+            error: 'TRANSFER_SOURCE_UNKNOWN',
+            message: `the KuCoin deposit address names the account ${JSON.stringify(named ?? null)} (to), not MAIN, TRADE or CONTRACT, so fundkit does not guess where the deposit landed. Nothing was moved.`,
+          });
+        }
+      }
       if (plan.exchange === 'binance') {
         depositAccount = deposit.creditedTo;
         if (depositAccount !== 'MAIN' && depositAccount !== 'FUNDING') {
@@ -334,7 +390,8 @@ export function registerTransferTools(server, tools) {
       description:
         "Read one of the owner's exchange accounts: the detected account mode, the deposit and trading account " +
         'names, the USDT available in the deposit account, the USDT transferable out of the trading account, and ' +
-        'whether a transfer between them is needed in this mode. Moves nothing.',
+        'whether a transfer between them is needed in this mode; for KuCoin Classic also the USDT available in ' +
+        'the spot account (TRADE). Moves nothing.',
       inputSchema: { exchange: z.string().describe(EXCHANGE_CHOICES) },
     },
     async (args) => jsonResult(await tools.balances(args)),
@@ -351,6 +408,13 @@ export function registerTransferTools(server, tools) {
         exchange: z.string().describe(EXCHANGE_CHOICES),
         direction: z.enum(['to_trading', 'to_deposit']),
         amount: z.string().describe('Exact decimal USDT amount, e.g. "2" or "10.5", or "max"'),
+        from: z
+          .enum(['spot'])
+          .optional()
+          .describe(
+            'Optional, KuCoin Classic with to_trading only: "spot" moves from the spot account (TRADE) instead of ' +
+              'the deposit account (MAIN); anywhere else it is held (TRANSFER_SOURCE_UNSUPPORTED).',
+          ),
       },
     },
     async (args) => jsonResult(await tools.transfer(args)),

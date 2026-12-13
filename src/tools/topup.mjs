@@ -181,9 +181,10 @@ export function createTopupTools({
       // A minimum the address read publishes (Gate, WhiteBIT) applies as well: the higher one holds.
       const minimum = higherMinimum(networkStatus.minimum, deposit.minimum);
       depositRules(label, network, { ...networkStatus, minimum }, args.amount);
-      // Decision 7: the trading account the credited USDT will move to, read now (mode fails closed).
+      // Decision 7: the trading account the credited USDT will move to, read now (mode fails closed). On unless
+      // the caller passes thenToTrading false (topup-auto-transfer spec, decision 1).
       const thenToTrading =
-        args.thenToTrading === true && planThen ? await planThen(exchange, deposit) : null;
+        args.thenToTrading !== false && planThen ? await planThen(exchange, deposit) : null;
       if (deposit.address.toLowerCase() === signer.address.toLowerCase()) {
         throw hold(
           'ADDRESS_IS_HOT_WALLET',
@@ -1676,6 +1677,15 @@ export function createTopupTools({
       let note = {};
       if (deposit.status === 'pending' && deposit.provisional) {
         note = { exchangeNote: `credited provisionally by ${label}; waiting for its final confirmation` };
+      } else if (deposit.status === 'credited' && deposit.locked) {
+        // Binance status 6: credited, not unlocked yet (topup-auto-transfer spec, decision 4).
+        note = {
+          depositLocked: true,
+          message:
+            `${label} has credited the deposit, but ${label} has not unlocked this deposit yet ` +
+            `(${deposit.exchangeStatus.text}): the USDT is on the exchange and cannot be moved or withdrawn ` +
+            'until it is unlocked. Call topup_status again later.',
+        };
       } else if (deposit.status === 'held') {
         note = {
           exchangeNote:
