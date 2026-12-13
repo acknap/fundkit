@@ -32,6 +32,20 @@ export const ASTER_TEST_KEY = '0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870f
 export const ASTER_TEST_ADDRESS = '0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC';
 export const ASTER_API_TEST_KEY = '0x7c852118294e51e653712a81e05800f419141751be58f605c371e15141b007a6';
 export const ASTER_API_TEST_ADDRESS = '0x90F79bf6EB2c4f870365E785982E1f101E93b906';
+/**
+ * The names the signer asks Doppler for: the hot wallet, then the six exchange-wallet secrets (spec "Hyperliquid and
+ * Aster in fundkit" v2, decision 2).
+ */
+export const SIGNER_SECRET_NAMES = Object.freeze([
+  'HOT_WALLET_PRIVATE_KEY',
+  'HOT_WALLET_EVM_ADDRESS',
+  'HYPERLIQUID_WALLET_PRIVATE_KEY',
+  'HYPERLIQUID_WALLET_EVM_ADDRESS',
+  'ASTER_WALLET_PRIVATE_KEY',
+  'ASTER_WALLET_EVM_ADDRESS',
+  'ASTER_API_WALLET_PRIVATE_KEY',
+  'ASTER_API_WALLET_EVM_ADDRESS',
+]);
 /** The Doppler secrets of the three exchange wallets, as a config holds them. */
 export const WALLET_TEST_SECRETS = Object.freeze({
   HYPERLIQUID_WALLET_PRIVATE_KEY: HYPERLIQUID_TEST_KEY,

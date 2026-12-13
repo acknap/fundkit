@@ -3,6 +3,7 @@
 import crypto from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { createChain } from './chain.mjs';
+import { isWalletExchange } from './credentials/exchanges.mjs';
 import { CredentialSession } from './credentials/session.mjs';
 import { registerCredentialTools } from './credentials/tools.mjs';
 import { defaultStateDir, Journal } from './journal.mjs';
@@ -57,20 +58,37 @@ export function createFundkitServer(options = {}) {
   // One exchange client per exchange for the session, rebuilt only when its credentials change.
   const exchangeClients = new Map();
   const clientFor = async (exchange, keys) => {
-    const id = crypto
-      .createHash('sha256')
-      .update(`${keys.apiKey}\0${keys.secret}\0${keys.password ?? ''}`)
-      .digest('hex');
+    // A wallet exchange's client carries no credential (its requests are signed by the signer): one per wallet.
+    const material = isWalletExchange(exchange)
+      ? `wallet\0${keys.wallet}\0${keys.apiWallet ?? ''}`
+      : `${keys.apiKey}\0${keys.secret}\0${keys.password ?? ''}`;
+    const id = crypto.createHash('sha256').update(material).digest('hex');
     const known = exchangeClients.get(exchange);
     if (known?.id === id) return known.client;
     const client = await makeExchangeClient(exchange, keys);
     exchangeClients.set(exchange, { id, client });
     return client;
   };
+  /**
+   * Spec "Hyperliquid and Aster in fundkit" v2: what a wallet exchange's adapters get besides the client: the exchange
+   * wallet's address (and the Aster API wallet's), the running signer (which holds every key), and the chains.
+   */
+  const walletOf = (exchange, keys) =>
+    isWalletExchange(exchange)
+      ? {
+          address: keys.wallet,
+          apiWallet: keys.apiWallet ?? null,
+          signer: () => credentials.ensureSigner(),
+          makeChain: (network) => createChain(network, { env }),
+          env,
+          now: options.now ?? Date.now,
+        }
+      : undefined;
   const transfers = createTransferTools({
     credentials,
     journal,
-    adapterFor: async (exchange, keys) => createTransferAdapter(exchange, await clientFor(exchange, keys)),
+    adapterFor: async (exchange, keys) =>
+      createTransferAdapter(exchange, await clientFor(exchange, keys), walletOf(exchange, keys)),
     log,
     now: options.now ?? Date.now,
   });
@@ -79,7 +97,10 @@ export function createFundkitServer(options = {}) {
     credentials,
     journal,
     makeVenue: async (exchange, keys) =>
-      createVenue(exchange, await clientFor(exchange, keys), { detectMode: true }),
+      createVenue(exchange, await clientFor(exchange, keys), {
+        detectMode: true,
+        wallet: walletOf(exchange, keys),
+      }),
     makeChain: (network) => createChain(network, { env }),
     now: options.now ?? Date.now,
     log,
@@ -94,7 +115,8 @@ export function createFundkitServer(options = {}) {
     server,
     credentials,
     journal,
-    adapterFor: async (exchange, keys) => createWithdrawalAdapter(exchange, await clientFor(exchange, keys)),
+    adapterFor: async (exchange, keys) =>
+      createWithdrawalAdapter(exchange, await clientFor(exchange, keys), walletOf(exchange, keys)),
     makeChain: (network) => createChain(network, { env }),
     log,
     now: options.now ?? Date.now,

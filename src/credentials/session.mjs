@@ -11,7 +11,14 @@
 import crypto from 'node:crypto';
 import { DopplerClient, dopplerApiBase } from './doppler.mjs';
 import { codedError } from '../errors.mjs';
-import { dopplerNames, EXCHANGE_CHOICES, exchangeLabel, exchangeList } from './exchanges.mjs';
+import {
+  dopplerNames,
+  EXCHANGE_CHOICES,
+  exchangeLabel,
+  exchangeList,
+  isWalletExchange,
+  WALLET_SECRETS,
+} from './exchanges.mjs';
 import { fieldLabel, manualFields } from './fields.mjs';
 import { CONTENT_REFUSALS } from './intake.mjs';
 import { runIntake } from './intake-client.mjs';
@@ -32,6 +39,18 @@ export function boundedResume(resume) {
   if (!resume || typeof resume !== 'object' || typeof resume.tool !== 'string') return null;
   const text = JSON.stringify({ tool: resume.tool, arguments: resume.arguments ?? {} });
   return text.length <= RESUME_LIMIT ? JSON.parse(text) : null;
+}
+
+/** The signer's exchange wallets as the owner may see them: addresses and refusal codes, never more. */
+function walletAddresses(wallets) {
+  return Object.fromEntries(
+    Object.entries(wallets).map(([id, wallet]) => [
+      id,
+      wallet.problem
+        ? { ...(wallet.address ? { address: wallet.address } : {}), refused: wallet.problem.code }
+        : wallet.address,
+    ]),
+  );
 }
 
 export class CredentialSession {
@@ -135,6 +154,7 @@ export class CredentialSession {
    * reason in `lastProblem` (and a refusal for `refusal`).
    */
   async keysFor(exchange) {
+    if (isWalletExchange(exchange)) return this.#walletFor(exchange);
     const known = this.#keys.get(exchange);
     if (known) return { ...known };
     if (!this.#doppler) return null;
@@ -153,6 +173,61 @@ export class CredentialSession {
     }
     const loaded = this.#keys.get(exchange);
     return loaded ? { ...loaded } : null;
+  }
+
+  /**
+   * A wallet exchange's "credentials" (spec "Hyperliquid and Aster in fundkit" v2, decisions 2 and 3): the addresses of
+   * its exchange wallet (and, for Aster, the API wallet) as the signer derived them from the keys only it holds, as
+   * {wallet, apiWallet, source: 'signer'}; or null with `lastProblem` naming the missing secret or the signer's refusal.
+   * A wallet the running signer lacks is looked for once more with a fresh signer (the secret may have been added to
+   * the Doppler config since it started); the running signer is replaced only when the new one started.
+   */
+  async #walletFor(exchange) {
+    const label = exchangeLabel(exchange);
+    const names = WALLET_SECRETS[exchange];
+    let signer = await this.ensureSigner();
+    if (!signer) {
+      this.lastProblem = this.#doppler
+        ? `${label}: the wallet signer is not running, so ${names.key} cannot be read; connect the Doppler Service Token again`
+        : `${label}: fundkit's signer process reads ${names.key} from Doppler, and this session has no Doppler Service Token`;
+      return null;
+    }
+    if (!signer.wallets?.[exchange] && this.#doppler && this.#startSigner) {
+      signer = (await this.#refreshSigner()) ?? signer;
+    }
+    const wallet = signer.wallets?.[exchange];
+    if (!wallet) {
+      this.lastProblem =
+        `${label}: ${names.key} is not in the Doppler config, so fundkit has no ${label} wallet. Add it there ` +
+        `(only the signer process reads it; never paste it into a card or the chat), then call again`;
+      return null;
+    }
+    if (wallet.problem) {
+      this.lastProblem = `${label}: ${wallet.problem.message} (${wallet.problem.code})`;
+      return null;
+    }
+    const api = exchange === 'aster' ? (signer.wallets.asterApi ?? null) : null;
+    if (api?.problem) {
+      this.lastProblem = `${label}: ${api.problem.message} (${api.problem.code})`;
+      return null;
+    }
+    return { wallet: wallet.address, apiWallet: api?.address ?? null, source: 'signer' };
+  }
+
+  /** A new signer from the Doppler session, adopted in place of the running one; null when it did not start. */
+  async #refreshSigner() {
+    let fresh;
+    try {
+      fresh = await this.#startSigner(this.#doppler.token());
+    } catch (error) {
+      this.#log(`signer reload failed (${error.code ?? 'error'}); the running signer is kept`);
+      return null;
+    }
+    const old = this.#signer;
+    this.#adoptSigner(fresh);
+    this.#log('signer reloaded from Doppler');
+    await old?.close?.();
+    return fresh;
   }
 
   /** Why the last Doppler read refused `exchange`'s value (never the value), or null. */
@@ -183,6 +258,9 @@ export class CredentialSession {
 
   /** The answer when `exchanges` have no credentials: one choice before any secret card. */
   credentialsNeeded(exchanges, { resume = null, why = null, code = 'CREDENTIALS_NEEDED', message } = {}) {
+    if (exchanges.length > 0 && exchanges.every(isWalletExchange)) {
+      return this.#walletNeeded(exchanges, { resume, why, code, message });
+    }
     return {
       error: code,
       message:
@@ -193,6 +271,47 @@ export class CredentialSession {
       next:
         'Show choiceStep now (one question, two options, Doppler Service Token first). Nothing was read or ' +
         'sent; only the option the operator selects runs.',
+    };
+  }
+
+  /**
+   * Decision 3: a wallet exchange without its usable wallet. No card asks for a wallet key: without a Doppler session
+   * the answer opens the Doppler Service Token card (the signer reads the wallet secrets from that config); with one,
+   * it names the secret to add to Doppler (or the signer's refusal) and opens nothing.
+   */
+  #walletNeeded(exchanges, { resume, why, code, message }) {
+    const missingSecrets = exchanges.map((exchange) => WALLET_SECRETS[exchange].key);
+    const text =
+      message ??
+      why ??
+      `${exchanges.map(exchangeLabel).join(', ')}: no exchange wallet in this session (${missingSecrets.join(', ')} ` +
+        'in the Doppler config, read only by the signer process)';
+    const base = {
+      error: code,
+      message: text,
+      missing: exchanges,
+      missingSecrets,
+      walletExchange: true,
+      ...(resume ? { resume } : {}),
+    };
+    if (this.#doppler) {
+      return {
+        ...base,
+        next:
+          'Tell the owner in one sentence which Doppler secret is missing or refused and that a wallet key is never ' +
+          'pasted into a card or the chat. Nothing was read or sent. Once the owner has fixed the Doppler config, call ' +
+          'resume.tool with resume.arguments.',
+      };
+    }
+    return {
+      ...base,
+      then: {
+        tool: 'fundkit_credentials',
+        arguments: { provider: 'doppler', exchanges, ...(resume ? { resume } : {}) },
+      },
+      next:
+        'Call `then` now (it opens one private card for the Doppler Service Token; the signer process reads the ' +
+        'wallet key from that Doppler config). Never ask for a wallet key itself. Nothing was read or sent.',
     };
   }
 
@@ -212,6 +331,18 @@ export class CredentialSession {
       return this.#secretNeeded(provider, tokenSecretStep(step));
     }
     if (provider !== 'manual') return { error: 'BAD_REQUEST', message: 'provider must be doppler or manual' };
+    const wallets = list.filter(isWalletExchange);
+    if (wallets.length > 0) {
+      // Decision 3: nobody is asked to paste a wallet key; the exchange wallets come from Doppler only.
+      return {
+        error: 'WALLET_KEY_NOT_ENTERED',
+        message:
+          `${wallets.map(exchangeLabel).join(', ')} ${wallets.length === 1 ? 'uses' : 'use'} an exchange wallet whose key ` +
+          `only fundkit's signer process reads from Doppler (${wallets.map((exchange) => WALLET_SECRETS[exchange].key).join(', ')}); ` +
+          'no card asks for a wallet key. Connect the Doppler Service Token instead (provider "doppler").',
+        nothingKept: true,
+      };
+    }
     const needed = list.filter((exchange) => this.#keys.get(exchange)?.source !== 'manual');
     if (!this.#doppler) {
       // Sending needs the Doppler Service Token anyway: it comes first, then the key cards
@@ -328,7 +459,9 @@ export class CredentialSession {
     // Before manual entry (decision 6) the exchange keys are not read from Doppler.
     const wanted = manual
       ? []
-      : step.exchanges.filter((exchange) => this.#keys.get(exchange)?.source !== 'manual');
+      : step.exchanges.filter(
+          (exchange) => !isWalletExchange(exchange) && this.#keys.get(exchange)?.source !== 'manual',
+        );
     let refused = [];
     try {
       doppler = new DopplerClient(value, { env: this.#env });
@@ -345,7 +478,14 @@ export class CredentialSession {
     }
     this.#doppler = doppler;
     this.#log('Doppler connected from a card');
-    const hotWallet = this.#signer ? { hotWallet: this.#signer.address } : {};
+    const hotWallet = this.#signer
+      ? {
+          hotWallet: this.#signer.address,
+          ...(Object.keys(this.#signer.wallets ?? {}).length > 0
+            ? { exchangeWallets: walletAddresses(this.#signer.wallets) }
+            : {}),
+        }
+      : {};
     if (manual) {
       return this.#startManual(step.exchanges, this.#remaining(manual), step.resume, {
         doppler: 'connected',

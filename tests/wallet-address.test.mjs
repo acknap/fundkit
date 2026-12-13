@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { NETWORKS } from '../src/networks.mjs';
 import { startSigner } from '../src/signer/client.mjs';
-import { startFakeDoppler, TEST_KEY, TEST_KEY_ADDRESS, testToken } from './helpers.mjs';
+import { startFakeDoppler, TEST_KEY, TEST_KEY_ADDRESS, testToken, SIGNER_SECRET_NAMES } from './helpers.mjs';
 import { confirm, prepare, world } from './world.mjs';
 
 const BARE = TEST_KEY.slice(2).toLowerCase();
@@ -53,7 +53,7 @@ test('signer: HOT_WALLET_EVM_ADDRESS equal to the derived address (any letter ca
     assert.equal(signer.address, TEST_KEY_ADDRESS);
     assert.deepEqual(
       doppler.requests.map((request) => request.names),
-      [['HOT_WALLET_PRIVATE_KEY', 'HOT_WALLET_EVM_ADDRESS']],
+      [[...SIGNER_SECRET_NAMES]],
     );
     const signed = await signer.signTransfer(TRANSFER);
     assert.match(signed.raw, /^0x[0-9a-f]+$/, configured);
@@ -66,7 +66,7 @@ test('signer: HOT_WALLET_EVM_ADDRESS absent -> signs as before', async (t) => {
   assert.equal(signer.address, TEST_KEY_ADDRESS);
   assert.deepEqual(
     doppler.requests.map((request) => request.names),
-    [['HOT_WALLET_PRIVATE_KEY', 'HOT_WALLET_EVM_ADDRESS']],
+    [[...SIGNER_SECRET_NAMES]],
   );
   assert.match((await signer.signTransfer(TRANSFER)).raw, /^0x[0-9a-f]+$/);
 });
