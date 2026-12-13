@@ -597,6 +597,87 @@ test('Phase B: exchange_balances, exchange_transfer, exchange_transfer_status an
   assert.ok(fs.readdirSync(path.join(w.stateDir, 'transfers')).length >= 4);
 });
 
+// Automatic transfer spec (KuCoin spot, Binance unlock), decisions 2 and 3: exchange_balances with the KuCoin Spot
+// account, exchange_transfer with from "spot" (done, held on another exchange or direction, and a KuCoin error that
+// quotes the passphrase and the secret), exchange_transfer_status, and the automatic transfer from TRADE.
+test('KuCoin spot: from "spot", the Spot balance and the automatic transfer from TRADE never leak a secret', async (t) => {
+  const { kucoinRoutes, kucoinDeposit, okxRoutes } = await import('./exchange-fakes.mjs');
+  const { wiredVenue } = await import('./wired.mjs');
+  const output = captureProcessOutput(t);
+  const SECRETS = [TEST_KEY, BARE, ...Object.values(FAKE_KEYS)];
+  const state = { kucoinTo: 'TRADE', kucoinTradeAvailable: '482.06' };
+  const routes = kucoinRoutes(state);
+  const kucoin = await wiredVenue('kucoin', routes, { password: FAKE_KEYS.KUCOIN_PASSWORD });
+  const okx = await wiredVenue('okx', okxRoutes(state), { password: FAKE_KEYS.OKX_PASSWORD });
+  for (const venue of [kucoin, okx]) venue.client.enableRateLimit = false;
+  const w = await world(t, { balance: '20', exchangeClients: { kucoin: kucoin.client, okx: okx.client } });
+  const results = [];
+  const session = await w.open();
+  const call = async (name, args) => {
+    const result = await session.call(name, args);
+    results.push(JSON.stringify(result));
+    return body(result);
+  };
+
+  const balances = await call('exchange_balances', { exchange: 'kucoin' });
+  assert.equal(balances.spot.availableUSDT, '482.06', JSON.stringify(balances));
+  const spot = { exchange: 'kucoin', direction: 'to_trading', amount: '2', from: 'spot' };
+  const done = await call('exchange_transfer', spot);
+  assert.equal(done.status, 'done', JSON.stringify(done));
+  await call('exchange_transfer_status', { transferId: done.transferId });
+  assert.equal(
+    (await call('exchange_transfer', { ...spot, exchange: 'okx' })).error,
+    'TRANSFER_SOURCE_UNSUPPORTED',
+  );
+  assert.equal(
+    (await call('exchange_transfer', { ...spot, direction: 'to_deposit' })).error,
+    'TRANSFER_SOURCE_UNSUPPORTED',
+  );
+  // KuCoin answers the transfer with an undocumented code whose msg quotes the passphrase and the secret.
+  const send = routes['POST /api/v3/accounts/universal-transfer'];
+  routes['POST /api/v3/accounts/universal-transfer'] = () => ({
+    status: 400,
+    text: JSON.stringify({
+      code: '400100',
+      msg: `bad passphrase ${FAKE_KEYS.KUCOIN_PASSWORD} for ${FAKE_KEYS.KUCOIN_SECRET}`,
+    }),
+  });
+  const echoed = await call('exchange_transfer', { ...spot, amount: '3' });
+  assert.equal(echoed.status, 'unknown', JSON.stringify(echoed));
+  await call('exchange_transfer_status', { transferId: echoed.transferId });
+  routes['POST /api/v3/accounts/universal-transfer'] = send;
+
+  // The automatic transfer of a default plan whose address credits TRADE.
+  const planned = await call('topup_prepare', { exchange: 'kucoin', amount: '2' });
+  assert.equal(planned.status, 'planned', JSON.stringify(planned));
+  const sent = await call('topup_confirm', { planId: planned.plan.planId });
+  assert.equal(sent.status, 'sent', JSON.stringify(sent));
+  state.kucoinDeposits.push(kucoinDeposit(sent.txHash, { amount: '2' }));
+  const credited = await call('topup_status', { planId: planned.plan.planId });
+  assert.equal(credited.then.status, 'done', JSON.stringify(credited.then));
+  assert.equal(credited.then.from, 'TRADE');
+  await call('topup_status', { planId: planned.plan.planId });
+
+  const sweep = (texts, where) => {
+    for (const text of texts) {
+      const value = String(text);
+      for (const secret of SECRETS) {
+        assert.ok(!value.includes(secret), `${where} contains a secret: ${value.slice(0, 160)}`);
+        assert.ok(!value.includes(encodeURIComponent(secret)), `${where} contains a secret (URL-encoded)`);
+      }
+      assert.ok(!value.toLowerCase().includes(BARE), `${where} contains the hot-wallet key`);
+    }
+  };
+  sweep(results, 'a tool result');
+  sweep(session.messages, 'an MCP message');
+  sweep(w.logs, 'a log line');
+  sweep(output, 'process output');
+  for (const file of filesUnder(w.stateDir)) {
+    if (fs.statSync(file).isFile()) sweep([fs.readFileSync(file, 'utf8')], `journal file ${file}`);
+  }
+  assert.ok(fs.readdirSync(path.join(w.stateDir, 'transfers')).length >= 3);
+});
+
 // Phase B follow-ups, decision 1: Gate answers HTTP 401 INVALID_KEY with a message that quotes the API key
 // and the secret (Gate has no passphrase) to the transfer lookup by tx_id (GET /wallet/transfers?tx_id=) and
 // to the futures account-book read. Gate's label and message reach no result of exchange_transfer or

@@ -216,6 +216,11 @@ export function createKucoinTransfers(client) {
         : { from: context.trading, to: deposit };
     },
 
+    /** The Spot account exchange_balances also reports: TRADE in a Classic account, none in a unified one. */
+    spotAccount(context) {
+      return context.mode === 'classic' ? 'TRADE' : null;
+    },
+
     async depositAvailable(context, account = context.deposit) {
       if (context.mode === 'uta') {
         const data = dataOf(
