@@ -1,0 +1,29 @@
+{
+  "source": "POST https://api.hyperliquid.xyz/info, recorded 2026-12-13T21:28:24Z for addresses taken from public CCTP deposits (BatchDepositForBurn logs of CctpExtension on Arbitrum One); raw response texts",
+  "accounts": {
+    "portfolioMargin": {
+      "user": "0xd7af999ed56440aa63cf6eccb94bac7893c720fa",
+      "userAbstraction": "\"portfolioMargin\"",
+      "clearinghouseState": "{\"marginSummary\":{\"accountValue\":\"0.0\",\"totalNtlPos\":\"0.0\",\"totalRawUsd\":\"0.0\",\"totalMarginUsed\":\"0.0\"},\"crossMarginSummary\":{\"accountValue\":\"0.0\",\"totalNtlPos\":\"0.0\",\"totalRawUsd\":\"0.0\",\"totalMarginUsed\":\"0.0\"},\"crossMaintenanceMarginUsed\":\"0.0\",\"withdrawable\":\"0.0\",\"assetPositions\":[],\"time\":1797197304970}",
+      "spotClearinghouseState": "{\"portfolioMarginEnabled\":true,\"balances\":[{\"coin\":\"USDC\",\"token\":0,\"total\":\"15169.78245982\",\"hold\":\"11009.60492033\",\"entryNtl\":\"0.0\",\"ltv\":\"0.0\",\"supplied\":\"4238.1775395\"}],\"portfolioMarginRatio\":\"0.190673688\",\"tokenToPortfolioBorrowRatio\":[[0,\"0.0\"]],\"tokenToPortfolioSupplyRatio\":[],\"tokenToAvailableAfterMaintenance\":[[0,\"5442.37754037\"],[150,\"0.0\"],[197,\"0.0\"],[268,\"0.0\"],[360,\"0.0\"]]}"
+    },
+    "unifiedAccount": {
+      "user": "0x51ed2f046f2a8abbf32171b3ad4cb5e144f87a67",
+      "userAbstraction": "\"unifiedAccount\"",
+      "clearinghouseState": "{\"marginSummary\":{\"accountValue\":\"0.0\",\"totalNtlPos\":\"0.0\",\"totalRawUsd\":\"0.0\",\"totalMarginUsed\":\"0.0\"},\"crossMarginSummary\":{\"accountValue\":\"0.0\",\"totalNtlPos\":\"0.0\",\"totalRawUsd\":\"0.0\",\"totalMarginUsed\":\"0.0\"},\"crossMaintenanceMarginUsed\":\"0.0\",\"withdrawable\":\"0.0\",\"assetPositions\":[],\"time\":1797197305784}",
+      "spotClearinghouseState": "{\"balances\":[{\"coin\":\"USDC\",\"token\":0,\"total\":\"1198.8\",\"hold\":\"0.0\",\"entryNtl\":\"0.0\"}],\"tokenToAvailableAfterMaintenance\":[[0,\"1198.8\"]]}"
+    },
+    "default": {
+      "user": "0x93a068fdb64b83abfd954da5d7f08862bbf6560e",
+      "userAbstraction": "\"default\"",
+      "clearinghouseState": "{\"marginSummary\":{\"accountValue\":\"0.0\",\"totalNtlPos\":\"0.0\",\"totalRawUsd\":\"0.0\",\"totalMarginUsed\":\"0.0\"},\"crossMarginSummary\":{\"accountValue\":\"0.0\",\"totalNtlPos\":\"0.0\",\"totalRawUsd\":\"0.0\",\"totalMarginUsed\":\"0.0\"},\"crossMaintenanceMarginUsed\":\"0.0\",\"withdrawable\":\"0.0\",\"assetPositions\":[],\"time\":1797197306456}",
+      "spotClearinghouseState": "{\"balances\":[{\"coin\":\"USDC\",\"token\":0,\"total\":\"3.2970305\",\"hold\":\"0.0\",\"entryNtl\":\"0.0\"},{\"coin\":\"HXMR\",\"token\":1339,\"total\":\"0.1286398892\",\"hold\":\"0.0\",\"entryNtl\":\"45.4832945\"}]}"
+    },
+    "disabled": {
+      "user": "0x0cacb99efff2b7b67862b5181007fe8ef3c62336",
+      "userAbstraction": "\"disabled\"",
+      "clearinghouseState": "{\"marginSummary\":{\"accountValue\":\"115.76\",\"totalNtlPos\":\"0.0\",\"totalRawUsd\":\"115.76\",\"totalMarginUsed\":\"0.0\"},\"crossMarginSummary\":{\"accountValue\":\"115.76\",\"totalNtlPos\":\"0.0\",\"totalRawUsd\":\"115.76\",\"totalMarginUsed\":\"0.0\"},\"crossMaintenanceMarginUsed\":\"0.0\",\"withdrawable\":\"115.76\",\"assetPositions\":[],\"time\":1797197307261}",
+      "spotClearinghouseState": "{\"balances\":[]}"
+    }
+  }
+}

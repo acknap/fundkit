@@ -5,6 +5,7 @@ import { createBinanceTransfers } from './binance.mjs';
 import { createBitgetTransfers } from './bitget.mjs';
 import { createBybitTransfers } from './bybit.mjs';
 import { createGateTransfers } from './gate.mjs';
+import { createHyperliquidTransfers } from './hyperliquid.mjs';
 import { recordHttpStatus } from './http.mjs';
 import { createKucoinTransfers } from './kucoin.mjs';
 import { createMexcTransfers } from './mexc.mjs';
@@ -20,10 +21,14 @@ const FACTORIES = Object.freeze({
   kucoin: createKucoinTransfers,
   mexc: createMexcTransfers,
   whitebit: createWhitebitTransfers,
+  hyperliquid: createHyperliquidTransfers,
 });
 
-export function createTransferAdapter(exchange, client) {
+/** `wallet`: a wallet exchange's context (Hyperliquid, Aster: the exchange wallet and the signer), else undefined. */
+export function createTransferAdapter(exchange, client, wallet) {
   const factory = FACTORIES[exchange];
   if (!factory) throw new Error(`unsupported exchange ${exchange}`);
-  return factory(recordHttpStatus(client));
+  return wallet === undefined
+    ? factory(recordHttpStatus(client))
+    : factory(recordHttpStatus(client), { wallet });
 }
