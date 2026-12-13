@@ -18,6 +18,7 @@ import { parseTransaction, decodeFunctionData, erc20Abi, keccak256 } from 'viem'
 import { compareDecimal, formatUnits, parseAmount } from '../amount.mjs';
 import { askApproval } from '../card.mjs';
 import {
+  tokenTransfers,
   errorText,
   gasLimitFor,
   isInsufficientFunds,
@@ -39,6 +40,7 @@ import { buildPlan, canonicalJson, isExpired, isPlanId } from '../plan.mjs';
 import { inspectRecord, JOURNALED_HASH_SOURCE, planTokenContract, TX_STATES } from '../record.mjs';
 import { chooseNetwork } from '../venues/choose.mjs';
 import { CCTP_GAS_LIMIT } from '../venues/hyperliquid.mjs';
+import { sendWalletStep } from '../wallet-transfer.mjs';
 import { LOOKUP_MARGIN_MS, sameHash } from '../venues/common.mjs';
 
 const NOTHING_SENT = 'Nothing was sent.';
@@ -60,6 +62,8 @@ export const CONFIRM_ALONE = 'Call topup_confirm alone, never in the same batch 
 
 /** How long a confirm waits for another confirm on the same wallet and chain (signing, broadcast). */
 const WALLET_LOCK_WAIT_MS = 30_000;
+/** Spec "Hyperliquid and Aster in fundkit" v2, decision 13: how long topup_confirm waits for step 1's receipt. */
+const ASTER_STEP_WAIT_MS = 90_000;
 
 function holdBody(error, extra = {}) {
   return {
@@ -82,6 +86,7 @@ export function createTopupTools({
   now,
   log,
   walletLockWaitMs = WALLET_LOCK_WAIT_MS,
+  asterStepWaitMs = ASTER_STEP_WAIT_MS,
   // Phase B, decision 7 (src/tools/transfer.mjs): what a plan with thenToTrading records at prepare, and the
   // automatic transfer once topup_status sees the final credit.
   planThen = null,
@@ -630,7 +635,18 @@ export function createTopupTools({
     // everything else is unknown with the hash.
     const progress = { signed: null };
     try {
-      return await confirmLocked(planId, progress, signal);
+      const answer = await confirmLocked(planId, progress, signal);
+      // Decision 13: an Aster top-up's step 2, once step 1's receipt shows the USDT arrived (waiting up to 90 s), still
+      // under the plan lock. A repeated confirm never sends it; topup_status does when this wait ends without it.
+      if (
+        loaded.record.plan.route?.kind === 'aster' &&
+        !answer.already &&
+        (answer.status === 'sent' || answer.status === 'unknown') &&
+        answer.txHash
+      ) {
+        return { ...answer, step2: await asterStepTwo(planId, { waitMs: asterStepWaitMs }) };
+      }
+      return answer;
     } catch (error) {
       if (progress.signed) {
         const message = redact(errorText(error), credentials.values());
@@ -1336,6 +1352,7 @@ export function createTopupTools({
     if (error) return error;
     const { plan } = record;
     if (plan.route?.kind === 'cctp' && TX_STATES.includes(record.state)) return cctpStatus(record);
+    if (plan.route?.kind === 'aster' && TX_STATES.includes(record.state)) return asterStatus(record);
     if (record.state === 'prepared' || record.state === 'refused') {
       // An intact record before any signing attempt: the only kind that is ever "nothing sent".
       return {
@@ -1929,6 +1946,281 @@ export function createTopupTools({
       message:
         `${proof.reason}. fundkit never sends this deposit again and never relays the CCTP message itself; call ` +
         'topup_status again later.',
+    };
+  }
+
+  /** The answer part for an Aster plan's journaled step 2. */
+  function stepTwoSummary(record) {
+    const { step2, plan } = record;
+    const network = NETWORKS[plan.network.key];
+    const hash = step2.tx.hash;
+    return {
+      status: step2.state === 'broadcast' ? 'sent' : 'unknown',
+      txHash: hash,
+      explorer: explorerLink(network, hash),
+      from: plan.route.wallet,
+      to: plan.route.vault,
+      ...(step2.failure ? { broadcastNote: step2.failure.message } : {}),
+    };
+  }
+
+  /**
+   * Decisions 12 and 13: step 2 of an Aster top-up (the Aster wallet to the Aster vault), signed only once step 1's
+   * receipt shows success and the USDT Transfer of the plan's amount from the hot wallet to the Aster wallet. Waits up
+   * to `waitMs` for that receipt. The caller holds the plan lock. A step 2 already journaled is answered, never sent
+   * again. Returns {status: 'sent' | 'unknown' | 'waiting' | 'blocked' | 'held', ...}.
+   */
+  async function asterStepTwo(planId, { waitMs = 0 } = {}) {
+    const loaded = await loadPlan(planId);
+    if (loaded.error) return { status: 'unknown', message: loaded.error.message };
+    const { record } = loaded;
+    const { plan } = record;
+    if (record.step2 && record.step2.state !== 'reserved') return stepTwoSummary(record);
+    const network = NETWORKS[plan.network.key];
+    const chain = makeChain(network);
+    const deadline = Date.now() + waitMs;
+    let receipt = null;
+    let readFailure = null;
+    for (;;) {
+      try {
+        receipt = await chain.receipt(record.tx.hash);
+        readFailure = null;
+      } catch (readError) {
+        readFailure = redact(errorText(readError), credentials.values());
+      }
+      if (receipt || Date.now() >= deadline) break;
+      await new Promise((resolve) =>
+        setTimeout(resolve, Math.min(2_000, Math.max(50, deadline - Date.now()))),
+      );
+    }
+    if (!receipt) {
+      return {
+        status: 'waiting',
+        message:
+          `step 1 (${record.tx.hash}) shows no receipt ${readFailure ? `(the read failed: ${readFailure})` : 'yet'}, so step 2 is not ` +
+          'signed; topup_status sends it once step 1 shows the USDT in the Aster wallet.',
+      };
+    }
+    if (receipt.status !== 'success') {
+      return {
+        status: 'blocked',
+        reverted: receipt.status === 'reverted',
+        message: `step 1's receipt reports ${receipt.status === 'reverted' ? 'a revert' : 'no recognisable status'}, so step 2 is never sent.`,
+      };
+    }
+    const amount = BigInt(plan.amountUnits);
+    const arrived = tokenTransfers(receipt, plan.token.contract).some(
+      (transfer) =>
+        transfer.from.toLowerCase() === plan.hotWallet.toLowerCase() &&
+        transfer.to.toLowerCase() === plan.route.wallet.toLowerCase() &&
+        transfer.value === amount,
+    );
+    if (!arrived) {
+      return {
+        status: 'blocked',
+        message: `step 1's receipt holds no ${plan.token.symbol} Transfer of ${plan.amount} from the hot wallet to the Aster wallet, so step 2 is not sent.`,
+      };
+    }
+    const signer = await credentials.ensureSigner();
+    if (!signer) {
+      return {
+        status: 'waiting',
+        error: 'HOT_WALLET_LOCKED',
+        message: 'the wallet signer is not running; connect the Doppler Service Token and call topup_status.',
+      };
+    }
+    if (signer.wallets?.aster?.address !== plan.route.wallet) {
+      return {
+        status: 'held',
+        error: 'ASTER_WALLET_CHANGED',
+        message: `the signer's Aster wallet is not the plan's ${plan.route.wallet} (or it is refused), so step 2 is not signed.`,
+      };
+    }
+    try {
+      const out = await sendWalletStep({
+        journal,
+        chain,
+        network,
+        token: plan.token,
+        wallet: plan.route.wallet,
+        to: plan.route.vault,
+        amountUnits: amount,
+        signer,
+        owner: { planId, planHash: plan.hash },
+        load: async () => {
+          const current = await loadPlan(planId);
+          if (
+            current.error ||
+            current.record.plan.hash !== plan.hash ||
+            current.record.tx?.hash !== record.tx.hash
+          ) {
+            return null;
+          }
+          return current.record;
+        },
+        save: (next) => journal.save(next),
+        read: () => journal.read(planId)?.text ?? null,
+        log,
+        now,
+      });
+      log(`plan ${planId} step 2 ${out.state}: ${out.hash}`);
+      const current = await loadPlan(planId);
+      if (!current.error && current.record.step2?.tx) return stepTwoSummary(current.record);
+      return { status: 'unknown', txHash: out.hash, explorer: explorerLink(network, out.hash) };
+    } catch (stepError) {
+      const current = await loadPlan(planId);
+      if (!current.error && current.record.step2?.tx) {
+        return { ...stepTwoSummary(current.record), status: 'unknown' };
+      }
+      const message = redact(
+        isHold(stepError) ? stepError.message : errorText(stepError),
+        credentials.values(),
+      );
+      return {
+        status: 'held',
+        error: typeof stepError?.code === 'string' ? stepError.code : 'UNEXPECTED_ERROR',
+        message: `${message}. Step 2 was not sent; topup_status tries it again.`,
+      };
+    }
+  }
+
+  /**
+   * Decisions 13 and 22: topup_status of an Aster top-up. Before step 2: step 1's receipt, and step 2 sent once when it
+   * shows the arrival. After: the DEPOSIT entry of the Aster history whose txHash is step 2's hash (credited for
+   * SUCCESS, pending for PROCESSING, held for FAILED, unknown otherwise), naming the account it credited.
+   */
+  async function asterStatus(record) {
+    const { plan } = record;
+    const { planId } = plan;
+    const network = NETWORKS[plan.network.key];
+    const base = {
+      planId,
+      txHash: record.tx.hash,
+      explorer: explorerLink(network, record.tx.hash),
+      broadcast: record.state,
+      ...(failureDetail(record) ? { broadcastNote: failureDetail(record).slice(2, -1) } : {}),
+    };
+    let current = record;
+    if (!record.step2 || record.step2.state === 'reserved') {
+      const release = journal.lock(planId);
+      if (!release) {
+        return {
+          status: 'pending',
+          ...base,
+          message: `another call holds plan ${planId} now; call topup_status again.`,
+        };
+      }
+      let step2;
+      try {
+        step2 = await asterStepTwo(planId, { waitMs: 0 });
+      } finally {
+        release();
+      }
+      if (step2.status === 'blocked') {
+        return {
+          status: step2.reverted ? 'failed' : 'unknown',
+          ...base,
+          step2,
+          ...(step2.reverted ? { reason: REVERTED } : {}),
+          message: `${step2.message} fundkit never sends step 1 again.`,
+        };
+      }
+      if (step2.status === 'waiting' || step2.status === 'held') {
+        return {
+          status: step2.status === 'waiting' ? 'pending' : 'unknown',
+          ...base,
+          step2,
+          message: `Step 1 is journaled (${record.state}); ${step2.message}`,
+        };
+      }
+      const reloaded = await loadPlan(planId);
+      if (reloaded.error) return reloaded.error;
+      current = reloaded.record;
+      if (!current.step2?.tx) {
+        return { status: 'unknown', ...base, step2, message: step2.message ?? 'step 2 is not journaled' };
+      }
+    }
+    const step2 = stepTwoSummary(current);
+    const { venue, needed } = await venueFor(plan.exchange, { tool: 'topup_status', arguments: { planId } });
+    if (needed) {
+      return {
+        ...needed,
+        ...base,
+        step2,
+        message: `Step 2 (${step2.txHash}) is journaled; the Aster credit is read once connected: ${needed.message}.`,
+      };
+    }
+    let entry;
+    try {
+      entry = await venue.findStepTwo(step2.txHash);
+    } catch (readError) {
+      const message = redact(errorText(readError), credentials.values());
+      return {
+        status: 'unknown',
+        ...base,
+        step2,
+        unavailable: [
+          {
+            part: 'exchange',
+            error: typeof readError?.code === 'string' ? readError.code : 'READ_FAILED',
+            message,
+          },
+        ],
+        message: `The Aster history could not be read now (${message}); call topup_status again. fundkit never sends either step again.`,
+      };
+    }
+    if (entry) {
+      const answer = {
+        status: entry.status,
+        ...base,
+        step2,
+        exchangeStatus: entry.exchangeStatus,
+        account: entry.account,
+      };
+      if (entry.status === 'credited') {
+        return {
+          ...answer,
+          amount: entry.amount,
+          message: `Aster credited ${entry.amount ?? plan.amount} USDT to the ${entry.account ?? 'named'} account (deposit ${step2.txHash}).`,
+        };
+      }
+      if (entry.status === 'held') {
+        return {
+          ...answer,
+          exchangeRejected: true,
+          message: `Aster reports the deposit of step 2 as FAILED; contact Aster support with ${step2.txHash}. fundkit never sends it again.`,
+        };
+      }
+      return { ...answer, ...(entry.reason ? { message: entry.reason } : {}) };
+    }
+    // Not listed: step 2's receipt tells what is known.
+    const chain = makeChain(network);
+    let receipt = null;
+    try {
+      receipt = await chain.receipt(step2.txHash);
+    } catch {
+      receipt = undefined;
+    }
+    if (receipt?.status === 'reverted') {
+      return {
+        status: 'failed',
+        ...base,
+        step2,
+        reason: REVERTED,
+        message:
+          `step 2 (${step2.txHash}) reverted and Aster lists no deposit with its hash: the USDT stays in the Aster wallet ` +
+          `${plan.route.wallet}. fundkit never sends step 2 again; see docs/troubleshooting.md, section "An Aster top-up between its steps".`,
+      };
+    }
+    return {
+      status: receipt?.status === 'success' ? 'pending' : 'unknown',
+      ...base,
+      step2,
+      exchange: 'Aster lists no deposit with the hash of step 2 yet',
+      message:
+        receipt?.status === 'success'
+          ? 'Step 2 is mined with success; Aster lists no deposit with its hash yet. Call topup_status again later.'
+          : 'This RPC node shows no successful receipt of step 2 yet, and Aster lists no deposit with its hash. Check the explorer link; fundkit never sends it again.',
     };
   }
 

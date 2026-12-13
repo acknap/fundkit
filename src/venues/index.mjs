@@ -1,5 +1,6 @@
 // Exchange adapters by ccxt id. Each takes an injected ccxt-like client.
 
+import { createAsterVenue } from './aster.mjs';
 import { createBinanceVenue } from './binance.mjs';
 import { createBitgetVenue } from './bitget.mjs';
 import { createBybitVenue } from './bybit.mjs';
@@ -23,6 +24,7 @@ const FACTORIES = Object.freeze({
   mexc: createMexcVenue,
   whitebit: createWhitebitVenue,
   hyperliquid: createHyperliquidVenue,
+  aster: createAsterVenue,
 });
 
 /** The exchanges with a Classic and a unified account mode (decision 9). */
