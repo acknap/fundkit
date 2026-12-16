@@ -1,6 +1,6 @@
 // The wallet signer: a separate OS process. It is the only process that ever holds a wallet key: the hot-wallet key
 // and, when the Doppler config has them, the exchange-wallet keys of Hyperliquid and Aster and the Aster API wallet
-// key (spec "Hyperliquid and Aster in fundkit" v2, decisions 2, 4 and 5).
+// key (spec "Hyperliquid and Aster in fundkit" v3, decisions 2, 4 and 5).
 //
 // Protocol (line-delimited JSON):
 //   stdin line 1   {"token": "<Doppler Service Token>"}
@@ -24,8 +24,8 @@
 //   (derived here from its own key) as the HyperCore recipient (src/cctp.mjs).
 // - the Hyperliquid wallet key: the withdraw3 action on Mainnet to the hot-wallet address only; no transfer.
 // - the Aster wallet key: an ERC-20 USDT transfer to the Aster vault of the network or to the hot wallet; the
-//   withdrawal userSignature (USDT, chain 56 or 42161, destination the Aster wallet); and the Aster request signature
-//   when no API wallet is configured.
+//   withdrawal userSignature (USDT, chain 56 or 42161, destination the Aster wallet); no Aster V3 request (Aster accepts
+//   one only from an API wallet that the account approved).
 // - the Aster API wallet key: the Aster request signature for the requests of src/aster.mjs SIGNED_REQUESTS only.
 //
 // When a wallet's address secret (HOT_WALLET_EVM_ADDRESS, <EXCHANGE>_WALLET_EVM_ADDRESS) is present in the config (an
@@ -389,15 +389,19 @@ function asterNonce() {
   return nonce.toString();
 }
 
-/** The key that signs Aster requests: the API wallet when configured, else the Aster wallet (decision 5 (d)). */
-function asterSigner() {
-  const user = usable('aster');
-  return { user, signer: wallets.asterApi ? usable('asterApi') : user };
+/**
+ * Decision 5 (d): the account (the Aster wallet) and the only key that signs its V3 requests, the API wallet's. A
+ * request that names another wallet to sign with is refused, and so is every request without a usable API wallet.
+ */
+function asterSigner(request) {
+  if (request.wallet !== undefined && request.wallet !== 'asterApi') {
+    throw new Refusal('ASTER_REQUEST_REFUSED', 'only the Aster API wallet key signs an Aster request');
+  }
+  return { user: usable('aster'), signer: usable('asterApi') };
 }
 
 /** The signed body of an Aster V3 request: `params`, then nonce, user and signer, then the signature. */
-async function signedAsterBody(params) {
-  const { user, signer } = asterSigner();
+async function signedAsterBody(params, { user, signer }) {
   const nonce = asterNonce();
   const message = queryString({ ...params, nonce, user: user.address, signer: signer.address });
   let signature;
@@ -441,15 +445,17 @@ async function signAsterRequest(request) {
     }
     ordered[name] = value;
   }
-  return signedAsterBody(ordered);
+  return signedAsterBody(ordered, asterSigner(request));
 }
 
 /**
  * Decisions 5 (c) and 23: the Aster withdrawal of USDT on chain 56 or 42161 to the Aster wallet. The signer builds the
  * userSignature with the Aster wallet key (destination: the Aster wallet) and the request signature (decision 5 (d)).
+ * Without a usable API wallet neither is made.
  */
 async function signAsterWithdraw(request) {
-  const account = usable('aster');
+  const pair = asterSigner(request);
+  const account = pair.user;
   const chainId = request.chainId;
   if (chainId !== 56 && chainId !== 42161) {
     throw new Refusal('CHAIN_NOT_CONFIGURED', 'the Aster withdrawal is signed for chain 56 or 42161 only');
@@ -492,15 +498,18 @@ async function signAsterWithdraw(request) {
   } catch {
     throw new Refusal('SIGN_FAILED', 'the Aster withdrawal could not be signed');
   }
-  const out = await signedAsterBody({
-    chainId: String(chainId),
-    asset: 'USDT',
-    amount,
-    fee,
-    receiver: account.address,
-    userNonce,
-    userSignature,
-  });
+  const out = await signedAsterBody(
+    {
+      chainId: String(chainId),
+      asset: 'USDT',
+      amount,
+      fee,
+      receiver: account.address,
+      userNonce,
+      userSignature,
+    },
+    pair,
+  );
   return { ...out, userNonce, receiver: account.address };
 }
 

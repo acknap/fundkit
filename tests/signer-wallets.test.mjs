@@ -281,7 +281,7 @@ async function requestSigner(message, signature) {
   });
 }
 
-test('decision 5 (d): the Aster request signature covers only the listed requests, by the API wallet when configured', async (t) => {
+test('decision 5 (d): the Aster request signature covers only the listed requests, by the API wallet', async (t) => {
   const { signer } = await signerWith(t, WALLET_TEST_SECRETS);
   const seen = new Set();
   for (const key of [
@@ -353,12 +353,64 @@ test('decision 5 (d): the Aster request signature covers only the listed request
   );
 });
 
-test('decision 5 (d): without an API wallet the Aster wallet key signs the requests', async (t) => {
+test('decision 5 (d): the Aster wallet key signs no Aster request; without the API wallet every one is refused', async (t) => {
   const { signer } = await signerWith(t, { ASTER_WALLET_PRIVATE_KEY: ASTER_TEST_KEY });
-  const signed = await signer.signAsterRequest({ method: 'GET', path: '/fapi/v3/balance' });
-  const { message, params, signature } = parseBody(signed.body);
-  assert.equal(params.signer, ASTER_TEST_ADDRESS);
-  assert.equal(await requestSigner(message, signature), ASTER_TEST_ADDRESS);
+  assert.deepEqual(signer.wallets, { aster: { address: ASTER_TEST_ADDRESS } });
+  const transferParams = {
+    amount: '1',
+    asset: 'USDT',
+    clientTranId: 'ab'.repeat(16),
+    kindType: 'SPOT_FUTURE',
+  };
+  const attempts = [
+    ...Object.keys(aster.SIGNED_REQUESTS)
+      .filter((key) => key !== 'POST /fapi/v3/aster/user-withdraw')
+      .map((key) => {
+        const [method, path] = key.split(' ');
+        const params = path.endsWith('/wallet/transfer') ? transferParams : {};
+        return () => signer.signAsterRequest({ method, path, params });
+      }),
+    () => signer.signAsterWithdraw({ chainId: 56, amount: '10', fee: '0.5' }),
+  ];
+  assert.equal(attempts.length, 6);
+  for (const attempt of attempts) {
+    await assert.rejects(attempt, (error) => {
+      assert.equal(error.code, 'WALLET_NOT_CONFIGURED', `${error.code}: ${error.message}`);
+      assert.match(error.message, /ASTER_API_WALLET_PRIVATE_KEY/);
+      assertNoKey(error.message, 'refusal');
+      return true;
+    });
+  }
+  // The Aster wallet key still signs its transfer (decision 5 (a)).
+  await signer.signTransfer({ ...transfer(NETWORKS.bsc), wallet: 'aster', to: aster.ASTER_VAULTS[56] });
+});
+
+test('decision 5 (d): a request to be signed with the Aster wallet key is refused, also when that key is stored as the API wallet', async (t) => {
+  const run = async (secrets) => {
+    const token = testToken();
+    const doppler = await startFakeDoppler({
+      token,
+      secrets: { HOT_WALLET_PRIVATE_KEY: TEST_KEY, ...secrets },
+    });
+    t.after(() => doppler.close());
+    const { lines } = await runChild(doppler.url, token, [
+      { id: 1, op: 'signAsterRequest', wallet: 'aster', method: 'GET', path: '/fapi/v3/balance', params: {} },
+      { id: 2, op: 'signAsterWithdraw', wallet: 'aster', chainId: 56, amount: '1', fee: '0.5' },
+      { id: 3, op: 'signAsterRequest', method: 'GET', path: '/fapi/v3/balance', params: {} },
+    ]);
+    return lines.slice(1);
+  };
+  const named = await run(WALLET_TEST_SECRETS);
+  for (const line of named.slice(0, 2)) {
+    assert.equal(line.ok, false, JSON.stringify(line));
+    assert.equal(line.code, 'ASTER_REQUEST_REFUSED');
+    assert.equal(line.body, undefined);
+  }
+  assert.equal(named[2].ok, true);
+  assert.equal(named[2].signer, ASTER_API_TEST_ADDRESS);
+  const same = await run({ ...WALLET_TEST_SECRETS, ASTER_API_WALLET_PRIVATE_KEY: ASTER_TEST_KEY });
+  assert.equal(same[2].ok, false);
+  assert.equal(same[2].code, 'WALLET_NOT_SEPARATE');
 });
 
 test('decision 5 (c): the Aster userSignature is for USDT on chain 56 or 42161 to the Aster wallet, by the Aster wallet key', async (t) => {

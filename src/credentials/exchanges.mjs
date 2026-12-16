@@ -6,8 +6,9 @@
 //
 // Hyperliquid and Aster are wallet exchanges (spec "Hyperliquid and Aster in fundkit" v2, decisions 1 to 3): they
 // have no API key pair. Each has its own exchange wallet whose key only the signer process reads from Doppler
-// (<EXCHANGE>_WALLET_PRIVATE_KEY, with the optional <EXCHANGE>_WALLET_EVM_ADDRESS; Aster also the optional API
-// wallet ASTER_API_WALLET_PRIVATE_KEY and ASTER_API_WALLET_EVM_ADDRESS). The MCP process learns only the addresses.
+// (<EXCHANGE>_WALLET_PRIVATE_KEY, with the optional <EXCHANGE>_WALLET_EVM_ADDRESS). Aster needs its API wallet too
+// (spec v3: ASTER_API_WALLET_PRIVATE_KEY, with the optional ASTER_API_WALLET_EVM_ADDRESS). The MCP process learns only
+// the addresses.
 
 export const EXCHANGES = Object.freeze({
   binance: Object.freeze({ label: 'Binance', passphrase: false }),
@@ -33,7 +34,7 @@ export function isWalletExchange(exchange) {
 /**
  * The Doppler names of the exchange wallets, by signer wallet id (decision 2). `key` is required for the wallet to
  * exist; `address` is optional and, when present, must be the key's address (else every operation of that wallet is
- * refused, WALLET_ADDRESS_MISMATCH). `asterApi` is the optional Aster API wallet that signs Aster requests.
+ * refused, WALLET_ADDRESS_MISMATCH). `asterApi` is the Aster API wallet, the only key that signs Aster requests.
  */
 export const WALLET_SECRETS = Object.freeze({
   hyperliquid: Object.freeze({
@@ -43,6 +44,11 @@ export const WALLET_SECRETS = Object.freeze({
   aster: Object.freeze({ key: 'ASTER_WALLET_PRIVATE_KEY', address: 'ASTER_WALLET_EVM_ADDRESS' }),
   asterApi: Object.freeze({ key: 'ASTER_API_WALLET_PRIVATE_KEY', address: 'ASTER_API_WALLET_EVM_ADDRESS' }),
 });
+
+/** The signer wallet ids a wallet exchange needs, all of them (spec v3, decision 3): Aster also its API wallet. */
+export function walletIds(exchange) {
+  return exchange === 'aster' ? ['aster', 'asterApi'] : [exchange];
+}
 
 /** The exchange ids in a sentence: "binance, bybit, ... or whitebit". */
 export const EXCHANGE_CHOICES = `${Object.keys(EXCHANGES).slice(0, -1).join(', ')} or ${Object.keys(EXCHANGES).at(-1)}`;

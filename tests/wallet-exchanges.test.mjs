@@ -94,9 +94,10 @@ test('decision 1: fundkit_credentials accepts up to ten exchanges; every tool na
 test('decision 3: without Doppler, a wallet exchange answers CREDENTIALS_NEEDED naming its secret and opens the Doppler card only', async (t) => {
   const session = await connect({ env: {} });
   t.after(() => session.close());
-  for (const [exchange, secret] of [
+  for (const [exchange, ...secrets] of [
     ['hyperliquid', 'HYPERLIQUID_WALLET_PRIVATE_KEY'],
-    ['aster', 'ASTER_WALLET_PRIVATE_KEY'],
+    // Spec v3, decision 2: Aster needs both of its keys.
+    ['aster', 'ASTER_WALLET_PRIVATE_KEY', 'ASTER_API_WALLET_PRIVATE_KEY'],
   ]) {
     for (const [tool, args] of [
       ['topup_prepare', { exchange, amount: '5' }],
@@ -106,8 +107,8 @@ test('decision 3: without Doppler, a wallet exchange answers CREDENTIALS_NEEDED 
     ]) {
       const answer = body(await session.call(tool, args));
       assert.equal(answer.error, 'CREDENTIALS_NEEDED', `${tool} ${exchange}: ${JSON.stringify(answer)}`);
-      assert.match(answer.message, new RegExp(secret));
-      assert.deepEqual(answer.missingSecrets, [secret]);
+      for (const secret of secrets) assert.match(answer.message, new RegExp(secret));
+      assert.deepEqual(answer.missingSecrets, secrets);
       assert.equal(answer.then.tool, 'fundkit_credentials');
       assert.equal(answer.then.arguments.provider, 'doppler');
       assert.equal(answer.choiceStep, undefined, 'no manual option for a wallet');

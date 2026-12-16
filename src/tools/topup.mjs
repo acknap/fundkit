@@ -2100,8 +2100,19 @@ export function createTopupTools({
       broadcast: record.state,
       ...(failureDetail(record) ? { broadcastNote: failureDetail(record).slice(2, -1) } : {}),
     };
+    const { venue, needed } = await venueFor(plan.exchange, { tool: 'topup_status', arguments: { planId } });
     let current = record;
     if (!record.step2 || record.step2.state === 'reserved') {
+      // Spec v3, decision 3: without both Aster keys nothing is signed, step 2 included.
+      if (needed) {
+        return {
+          ...needed,
+          ...base,
+          message:
+            `Step 1 (${record.tx.hash}) is journaled (${record.state}) and step 2 is not signed; topup_status sends it ` +
+            `once the Aster keys are there: ${needed.message}.`,
+        };
+      }
       const release = journal.lock(planId);
       if (!release) {
         return {
@@ -2154,7 +2165,6 @@ export function createTopupTools({
       }
     }
     const step2 = stepTwoSummary(current);
-    const { venue, needed } = await venueFor(plan.exchange, { tool: 'topup_status', arguments: { planId } });
     if (needed) {
       return {
         ...needed,

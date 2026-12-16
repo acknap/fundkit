@@ -48,7 +48,7 @@ function names(exchanges) {
 const ALL_EXCHANGE_SECRETS = Object.keys(EXCHANGES).flatMap(dopplerNames).join(', ');
 /**
  * The exchange-wallet secrets only the signer process reads, each when present (spec "Hyperliquid and Aster in
- * fundkit" v2, decision 2): the Hyperliquid and Aster wallets and the optional Aster API wallet.
+ * fundkit" v2, decision 2): the Hyperliquid and Aster wallets and the Aster API wallet.
  */
 const WALLET_EXCHANGE_SECRETS = Object.values(WALLET_SECRETS)
   .flatMap((secrets) => [secrets.key, secrets.address])

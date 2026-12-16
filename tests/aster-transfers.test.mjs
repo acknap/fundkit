@@ -118,14 +118,6 @@ test('decision 20: the spot account is the deposit account (USDT free), the perp
   await assertSignedByListed(requests, ASTER_API_TEST_ADDRESS);
 });
 
-test('decision 5 (d): without an API wallet, the Aster wallet key signs the requests', async (t) => {
-  const { tools, requests } = await rig(t, BALANCES, {
-    ASTER_WALLET_PRIVATE_KEY: WALLET_TEST_SECRETS.ASTER_WALLET_PRIVATE_KEY,
-  });
-  await tools.balances({ exchange: 'aster' });
-  await assertSignedByListed(requests, ASTER_TEST_ADDRESS);
-});
-
 test('decision 21: a transfer with status SUCCESS is done; its request carries the transfer id as clientTranId', async (t) => {
   const { tools, requests } = await rig(t, {
     ...BALANCES,

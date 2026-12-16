@@ -1,6 +1,6 @@
 // Aster transfers between the spot account (the deposit account) and the perpetual account (the trading account)
-// (spec "Hyperliquid and Aster in fundkit" v2, decisions 20 and 21). Every request is signed by the signer (the API
-// wallet when configured, else the Aster wallet; src/venues/aster-api.mjs).
+// (spec "Hyperliquid and Aster in fundkit" v2, decisions 20 and 21). Every request is signed by the signer
+// with the Aster API wallet key (src/venues/aster-api.mjs).
 //
 // Sources (read 2026-12-13; src/aster.mjs): GET /fapi/v3/balance answers [{asset, balance, availableBalance,
 // maxWithdrawAmount, ...}] (decimal strings); the transferable USDT of the perpetual account is its maxWithdrawAmount.
