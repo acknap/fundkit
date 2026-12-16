@@ -8,7 +8,8 @@ import { formatUnits } from '../amount.mjs';
 import { ASTER_VAULTS } from '../aster.mjs';
 import { gasLimitFor, maxNetworkFee, NATIVE_DECIMALS } from '../chain.mjs';
 import { hold } from '../errors.mjs';
-import { asterApi } from './aster-api.mjs';
+import { asterCode } from '../transfers/aster.mjs';
+import { asterApi, BEFORE_DEPOSIT_CODE, NOT_APPROVED_CODE } from './aster-api.mjs';
 import { COIN, DECIMAL, rowsOf, sameHash, typeProblem } from './common.mjs';
 import { tracksWireTypes } from './wire.mjs';
 
@@ -59,7 +60,29 @@ export function createAsterVenue(client, { wallet } = {}) {
     label: LABEL,
     coin: COIN,
 
-    async keyCheck() {},
+    /**
+     * Decision 22: one signed balance read before the card, so that no transfer goes out for an account whose credit
+     * fundkit could not read: code -1000 (the account did not approve the API wallet) refuses the plan; code -5050 (no
+     * deposit yet) does not; any other failed answer refuses it as an exchange error.
+     */
+    async keyCheck() {
+      let answer;
+      try {
+        answer = await api.request('GET', '/fapi/v3/balance');
+      } catch (error) {
+        const code = asterCode(error);
+        if (code === BEFORE_DEPOSIT_CODE) return;
+        if (code !== NOT_APPROVED_CODE) throw error;
+        throw hold(
+          'ASTER_API_WALLET_NOT_APPROVED',
+          `the Aster API wallet ${wallet.apiWallet} is not approved for the account ${wallet.address} (Aster answered ` +
+            'with code -1000, "No agent found"). Nothing was sent. Approve this API wallet on the Aster site, with the ' +
+            'withdrawal permission, or put the key of an approved one in Doppler (ASTER_API_WALLET_PRIVATE_KEY), then ' +
+            'prepare the top-up again.',
+        );
+      }
+      rowsOf(answer, 'the Aster perpetual balances');
+    },
 
     /** Decision 7: USDT on BNB Smart Chain and Arbitrum One; Aster publishes no deposit minimum fundkit reads. */
     async networkStatus(network) {

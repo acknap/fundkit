@@ -40,6 +40,11 @@ export const REFUSAL_CODES = Object.freeze({
   '-4115': 'DUPLICATED_CLIENT_TRAN_ID: clientTranId is duplicated (fundkit sends each transfer id once)',
 });
 
+/** Observed 2026-12-14: "No agent found", the answer to a request of an API wallet that the account did not approve. */
+export const NOT_APPROVED_CODE = '-1000';
+/** Observed 2026-12-16: "This function can only be used after deposit", for an account before its first deposit. */
+export const BEFORE_DEPOSIT_CODE = '-5050';
+
 /** The permission refusals: the request signer lacks the permission, or the IP is not whitelisted (decision 24). */
 export const PERMISSION_CODES = Object.freeze(['-1002', '-1011', '-2015']);
 

@@ -10,13 +10,18 @@
 // and stays unknown.
 
 import { hold } from '../errors.mjs';
-import { asterApi, PERMISSION_CODES, REFUSAL_CODES } from '../venues/aster-api.mjs';
+import { asterApi, BEFORE_DEPOSIT_CODE, PERMISSION_CODES, REFUSAL_CODES } from '../venues/aster-api.mjs';
 import { COIN, rowsOf, typeProblem } from '../venues/common.mjs';
 import { tracksWireTypes } from '../venues/wire.mjs';
 import { codeOf, decimalField, DEFAULT_PRECISION, errorBody } from './common.mjs';
 
 const LABEL = 'Aster';
 const WHERE = 'the Aster transfer history (Assets > Transfer history), between Spot and Perpetual';
+
+/** The code Aster answered a failed request with ("-1000"), or null (no answer with a code, or nothing was sent). */
+export function asterCode(error) {
+  return error?.beforeSend ? null : codeOf(errorBody(error), 'code');
+}
 
 /** The outcome of a failed Aster call: a documented code is refused, anything else unknown (decision 21). */
 export function asterFailure(error, { permission = 'the API wallet needs trading permission' } = {}) {
@@ -48,6 +53,20 @@ export function createAsterTransfers(client, { wallet } = {}) {
   const tracked = tracksWireTypes(client);
   const api = asterApi(client, wallet);
 
+  /** Decision 20: a balance read; Aster's answer -5050 (no deposit yet) is an unreadable balance that says so. */
+  async function readBalance(path) {
+    try {
+      return await api.request('GET', path);
+    } catch (error) {
+      if (asterCode(error) !== BEFORE_DEPOSIT_CODE) throw error;
+      throw hold(
+        'BALANCE_UNREADABLE',
+        'Aster gives no balance for this account before its first deposit (code -5050, "This function can only be ' +
+          'used after deposit"), so this balance is unreadable until a first deposit is credited. Nothing was moved.',
+      );
+    }
+  }
+
   return {
     exchange: 'aster',
     label: LABEL,
@@ -73,7 +92,7 @@ export function createAsterTransfers(client, { wallet } = {}) {
 
     /** Decision 20: the spot account's USDT `free` (GET /api/v3/account). An absent USDT row is zero. */
     async depositAvailable() {
-      const account = await api.request('GET', '/api/v3/account');
+      const account = await readBalance('/api/v3/account');
       const rows = rowsOf(account?.balances, 'the Aster spot balances').filter((row) => row?.asset === COIN);
       if (rows.length > 1) {
         throw hold(
@@ -89,10 +108,9 @@ export function createAsterTransfers(client, { wallet } = {}) {
 
     /** Decision 20: the perpetual account's USDT maxWithdrawAmount (GET /fapi/v3/balance). */
     async tradingTransferable() {
-      const rows = rowsOf(
-        await api.request('GET', '/fapi/v3/balance'),
-        'the Aster perpetual balances',
-      ).filter((row) => row?.asset === COIN);
+      const rows = rowsOf(await readBalance('/fapi/v3/balance'), 'the Aster perpetual balances').filter(
+        (row) => row?.asset === COIN,
+      );
       if (rows.length > 1) {
         throw hold(
           'TRANSFER_AVAILABLE_UNREADABLE',

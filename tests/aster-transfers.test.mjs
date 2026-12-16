@@ -196,3 +196,37 @@ test('decision 21: a lost answer stays unknown and is never sent again; a docume
     'unknown',
   );
 });
+
+test('decision 20: an account before its first deposit (-5050) is an unreadable balance with a message that says so', async (t) => {
+  const before = {
+    status: 400,
+    text: JSON.stringify({ code: -5050, msg: 'This function can only be used after deposit' }),
+  };
+  const { tools, requests } = await rig(t, { 'GET /api/v3/account': before, 'GET /fapi/v3/balance': before });
+  const answer = await tools.balances({ exchange: 'aster' });
+  for (const [side, field] of [
+    [answer.deposit, 'availableUSDT'],
+    [answer.trading, 'transferableUSDT'],
+  ]) {
+    assert.equal(side.error, 'BALANCE_UNREADABLE', JSON.stringify(answer));
+    assert.equal(side[field], null);
+    assert.match(side.message, /before its first deposit/);
+    assert.match(side.message, /-5050/);
+    assert.match(side.message, /This function can only be used after deposit/);
+  }
+  assert.match(answer.unreadable, /before its first deposit/);
+  assert.equal(requests.length, 2);
+  await assertSignedByListed(requests, ASTER_API_TEST_ADDRESS);
+  // Nothing is moved out of a balance that cannot be read.
+  for (const direction of ['to_trading', 'to_deposit']) {
+    const held = await tools.transfer({ exchange: 'aster', direction, amount: '1' });
+    assert.equal(held.error, 'BALANCE_UNREADABLE', JSON.stringify(held));
+    assert.equal(held.nothingMoved, true);
+  }
+  assert.equal(requests.filter((request) => request.method === 'POST').length, 0);
+  // One account with a balance: only the other figure is unreadable.
+  const half = await rig(t, { ...BALANCES, 'GET /api/v3/account': before });
+  const mixed = await half.tools.balances({ exchange: 'aster' });
+  assert.equal(mixed.deposit.error, 'BALANCE_UNREADABLE');
+  assert.equal(mixed.trading.transferableUSDT, '25.25');
+});

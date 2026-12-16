@@ -750,10 +750,11 @@ pending, 3, 7 success, 4 failed (the amount returns). Any other status is `unkno
 
 ## Hyperliquid and Aster
 
-Spec "Hyperliquid and Aster in fundkit" (version 2, 0.3.0). Each of the two has an **exchange wallet** of its own, not
+Spec "Hyperliquid and Aster in fundkit" (version 3, 0.3.0). Each of the two has an **exchange wallet** of its own, not
 the hot wallet: only fundkit's signer process reads its key from Doppler ([Secrets](secrets.md#hyperliquid-and-aster-wallets)),
-and the MCP process learns only its address. Without its key, every call for that exchange answers `CREDENTIALS_NEEDED`
-naming the missing secret (`missingSecrets`); nobody is asked to paste a wallet key, and manual entry is refused
+and the MCP process learns only its address. Aster needs a second key, the Aster API wallet's
+(`ASTER_API_WALLET_PRIVATE_KEY`). Without a key it needs, every call for that exchange answers `CREDENTIALS_NEEDED`
+naming the missing secret (`missingSecrets`), and nothing is planned, signed or sent; nobody is asked to paste a wallet key, and manual entry is refused
 (`WALLET_KEY_NOT_ENTERED`). A secret added to Doppler later is found by the next call (a fresh signer reads it).
 
 **What the signer signs, and nothing else** (every other request is refused with a code; nothing it writes holds a key):
@@ -762,7 +763,7 @@ naming the missing secret (`missingSecrets`); nobody is asked to paste a wallet 
 | --- | --- |
 | hot wallet | an ERC-20 transfer of the network's USDT to an exchange deposit address or the Aster wallet; the Hyperliquid CCTP deposit on Arbitrum One, built entirely by the signer from the amount, the maximum fee (at most 1 USDC, below the amount) and the nonce, gas and fees |
 | Hyperliquid wallet | `withdraw3` on Mainnet to the hot wallet only; no transfer |
-| Aster wallet | an ERC-20 USDT transfer to the Aster vault of the network or to the hot wallet; the withdrawal `userSignature` (USDT, chain 56 or 42161, destination the Aster wallet); the Aster request signature when no API wallet is configured |
+| Aster wallet | an ERC-20 USDT transfer to the Aster vault of the network or to the hot wallet; the withdrawal `userSignature` (USDT, chain 56 or 42161, destination the Aster wallet); no Aster request |
 | Aster API wallet | the Aster request signature (EIP-712 `AsterSignTransaction`, chain 1666) for `GET /fapi/v3/balance`, `GET /api/v3/account`, `POST /fapi/v3/aster/deposit-withdraw-history`, `POST /fapi/v3/aster/user-withdraw-info`, `POST /fapi/v3/aster/user-withdraw` and `POST /fapi/v3/asset/wallet/transfer`, each with its own parameters only |
 
 Fixed values in code: Hyperliquid API `https://api.hyperliquid.xyz`; Circle attestation API `https://iris-api.circle.com`;
@@ -825,14 +826,22 @@ perpetual account (`GET /fapi/v3/balance`, USDT `maxWithdrawAmount`). A transfer
 digits): `SUCCESS` is `done`, a documented error code `refused`, anything else `unknown`, and it stays `unknown`, because
 Aster documents no lookup of a transfer: check the Aster transfer history for the `clientTranId`.
 
-**Authorizing Aster requests.** Two ways, chosen by the Doppler config: an Aster API wallet (`ASTER_API_WALLET_PRIVATE_KEY`,
-registered on Aster's API-wallet page for the Aster wallet, with withdrawal permission and an IP whitelist of this
-server), or, without one, the Aster wallet key itself. The withdrawal's `userSignature` is always the Aster wallet's.
+An account before its first deposit has no readable balance: Aster answers code -5050 (`This function can only be used
+after deposit`), and the figure is `BALANCE_UNREADABLE` with a message that says so.
+
+**Authorizing Aster requests.** Every request is signed with the key of the Aster API wallet
+(`ASTER_API_WALLET_PRIVATE_KEY`), which fundkit requires: the owner creates and approves it on the Aster site for the
+Aster wallet's account, with the withdrawal permission and an IP whitelist of this server. Aster answers a request of an
+API wallet that the account did not approve with code -1000 (`No agent found`). The Aster wallet's key signs no request;
+the withdrawal's `userSignature` is always the Aster wallet's.
 
 ### Aster top-up in two steps
 
 Two transfers of the same amount on one network: step 1 from the hot wallet to the Aster wallet, step 2 from the Aster
-wallet to the Aster vault of that network. The card shows both steps, both recipients and both network fees. Before
+wallet to the Aster vault of that network. The card shows both steps, both recipients and both network fees. Before the
+card fundkit sends one signed `GET /fapi/v3/balance`: code -1000 refuses the plan (`ASTER_API_WALLET_NOT_APPROVED`,
+nothing sent), because fundkit could not follow the credit; code -5050 (no deposit yet) does not; any other failed answer
+refuses it as `EXCHANGE_ERROR`. Before
 step 1 (at prepare and again after the card) fundkit reads the Aster wallet's BNB or ETH: when it does not cover step
 2's estimated fee, nothing is sent (`INSUFFICIENT_GAS` names the wallet, the network and the amount). Each step is
 journaled with its nonce reservation before it is signed, broadcast once and never sent again; step 2 lives in the
@@ -873,10 +882,11 @@ A withdrawal hold or refusal says that nothing was withdrawn (`nothingWithdrawn:
 | --- | --- |
 | `UNKNOWN_EXCHANGE` | the exchange is not one of `binance`, `bybit`, `okx`, `gate`, `bitget`, `kucoin`, `mexc`, `whitebit`, `hyperliquid`, `aster` |
 | `WALLET_KEY_NOT_ENTERED` | manual entry was asked for Hyperliquid or Aster: their wallet keys come from Doppler only; no card asks for a wallet key |
-| `WALLET_NOT_CONFIGURED`, `WALLET_NOT_SEPARATE`, `WALLET_TRANSFER_REFUSED`, `RECIPIENT_REFUSED`, `DESTINATION_REFUSED`, `HYPERLIQUID_CHAIN_REFUSED`, `ASTER_REQUEST_REFUSED` | the signer refused: the wallet's key is not in the Doppler config; the wallet's key is the hot wallet's or another exchange wallet's; the Hyperliquid wallet signs no transfer; the Aster wallet pays only the Aster vault of the network or the hot wallet; withdraw3 goes only to the hot wallet and an Aster withdrawal only to the Aster wallet; withdraw3 is for Mainnet only; the Aster request is not one of the listed requests with their parameters. Nothing was signed ([Hyperliquid and Aster](#hyperliquid-and-aster)) |
+| `WALLET_NOT_CONFIGURED`, `WALLET_NOT_SEPARATE`, `WALLET_TRANSFER_REFUSED`, `RECIPIENT_REFUSED`, `DESTINATION_REFUSED`, `HYPERLIQUID_CHAIN_REFUSED`, `ASTER_REQUEST_REFUSED` | the signer refused: the wallet's key is not in the Doppler config; the wallet's key is the hot wallet's or another exchange wallet's; the Hyperliquid wallet signs no transfer; the Aster wallet pays only the Aster vault of the network or the hot wallet; withdraw3 goes only to the hot wallet and an Aster withdrawal only to the Aster wallet; withdraw3 is for Mainnet only; the Aster request is not one of the listed requests with their parameters, or is to be signed with another key than the Aster API wallet's. Nothing was signed ([Hyperliquid and Aster](#hyperliquid-and-aster)) |
 | `CCTP_FEE_TOO_HIGH`, `CCTP_AMOUNT_NOT_ABOVE_FEE` | the signer refused a CCTP deposit with a maximum fee above 1 USDC, or an amount that does not exceed it; `CCTP_AMOUNT_NOT_ABOVE_FEE` also holds a plan |
 | `CCTP_FEE_UNREADABLE`, `CCTP_FEE_REFUSED`, `CCTP_FEE_CHANGED`, `CIRCLE_UNAVAILABLE` | the Circle fee read failed, has no single fast-transfer entry or no whole forwardFee.med; the entry has a minimumFee other than 0 or a fee above 1 USDC; after the card the fee is above the plan's maximum (not signed, still confirmable); the Circle API could not be read |
-| `BALANCE_UNREADABLE` | Hyperliquid's balance is not read in this account mode (only unifiedAccount, disabled and default are); the mode is named; no top-up and no withdrawal in that mode |
+| `BALANCE_UNREADABLE` | Hyperliquid's balance is not read in this account mode (only unifiedAccount, disabled and default are); the mode is named; no top-up and no withdrawal in that mode. Aster: the account has had no deposit yet (code -5050) |
+| `ASTER_API_WALLET_NOT_APPROVED` | Aster answered code -1000 (`No agent found`) to the balance read before the card of a top-up: the API wallet is not approved for the account; no plan, nothing sent ([Troubleshooting](troubleshooting.md#aster-answers--1000-or--5050)) |
 | `TRANSFER_NOT_NEEDED` | Hyperliquid needs no transfer between accounts; nothing was moved |
 | `WITHDRAW_LIMIT` | an Aster withdrawal plus its fee is above Aster's perpMaxWithdrawAmount, chainLimit or remaining daily limit (user-withdraw-info); nothing withdrawn |
 | `ASTER_WALLET_CHANGED` | the signer's Aster wallet is not the plan's (or is refused): step 2 is not signed |
@@ -899,7 +909,7 @@ A withdrawal hold or refusal says that nothing was withdrawn (`nothingWithdrawn:
 | `BELOW_DEPOSIT_MINIMUM` | the amount is below the exchange's published deposit minimum (compared exactly, at any number of decimal places) |
 | `BELOW_DEPOSIT_DUST`, `DEPOSIT_DUST_UNREADABLE` | Binance publishes no `depositMin` but a `depositDust` on the network row: the amount is at or below it, or it is not a decimal string (a JSON number included). `depositDust` has no documented meaning, so it is never shown as the minimum; the plan and the card show it as the dust threshold |
 | `KEY_CANNOT_READ`, `KEY_NOT_MAIN_ACCOUNT`, `EXCHANGE_ERROR` | the exchange key cannot do the reads (the message names the permission it needs; on the slice-2 exchanges also a wrong key, secret or passphrase and the IP whitelist), or the exchange call failed |
-| `CREDENTIALS_NEEDED` | the exchange has no API credentials in this session (with `choiceStep`) |
+| `CREDENTIALS_NEEDED` | the exchange has no API credentials in this session (with `choiceStep`); Hyperliquid and Aster: a wallet key is missing or refused, named in `missingSecrets` (for Aster also `ASTER_API_WALLET_PRIVATE_KEY`) |
 | `HOT_WALLET_LOCKED` | no Doppler session, or the signer is not running |
 | `RPC_UNAVAILABLE`, `RPC_WRONG_CHAIN` | the chain could not be read, or the RPC serves another chain |
 | `DECIMALS_MISMATCH` | the token's on-chain decimals differ from the table |

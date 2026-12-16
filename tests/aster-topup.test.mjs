@@ -7,12 +7,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ASTER_VAULTS } from '../src/aster.mjs';
 import { startSigner } from '../src/signer/client.mjs';
-import { ASTER_TEST_ADDRESS, body, TEST_KEY_ADDRESS } from './helpers.mjs';
+import { ASTER_API_TEST_ADDRESS, ASTER_TEST_ADDRESS, body, TEST_KEY_ADDRESS } from './helpers.mjs';
 import { walletWorld } from './wallet-world.mjs';
 
-/** The Aster routes: the deposit-withdraw history from `state.history` (a list or a function of the request). */
+/** An Aster error answer, as Aster sends it. */
+const refusal = (code, msg) => ({ status: 400, text: JSON.stringify({ code, msg }) });
+const NO_AGENT = refusal(-1000, 'No agent found');
+const NO_DEPOSIT = refusal(-5050, 'This function can only be used after deposit');
+
+/**
+ * The Aster routes: the deposit-withdraw history from `state.history` (a list or a function of the request), and the
+ * balance read before the card from `state.balance` (a USDT balance when absent).
+ */
 function asterRoutes(state) {
   return {
+    'GET /fapi/v3/balance': () => state.balance ?? [{ asset: 'USDT', balance: '1', maxWithdrawAmount: '1' }],
     'POST /fapi/v3/aster/deposit-withdraw-history': () =>
       typeof state.history === 'function' ? state.history() : state.history,
   };
@@ -138,6 +147,62 @@ for (const key of ['bsc', 'arbitrum']) {
     // Never sent again.
     await session.call('topup_confirm', { planId: plan.planId });
     assert.equal((await vaultReceived(world, key)).length, 1);
+  });
+}
+
+for (const key of ['bsc', 'arbitrum']) {
+  test(`decision 22 (${key}): one signed balance read before the card; -1000 refuses the plan, -5050 does not`, async (t) => {
+    const state = { history: [], balance: NO_AGENT };
+    const world = await walletWorld(t, { asterRoutes: asterRoutes(state) });
+    const session = await world.open();
+    const args = { exchange: 'aster', amount: '5', network: key };
+    const { requests } = world.aster;
+    const counts = async () => [
+      await world.chains[key].anvil.client.getTransactionCount({ address: TEST_KEY_ADDRESS }),
+      await world.chains[key].anvil.client.getTransactionCount({ address: ASTER_TEST_ADDRESS }),
+    ];
+    const refused = body(await session.call('topup_prepare', args));
+    assert.equal(refused.error, 'ASTER_API_WALLET_NOT_APPROVED', JSON.stringify(refused));
+    assert.match(
+      refused.message,
+      /API wallet 0x14dC79964da2C08b23698B3D3cc7Ca32193d9955 is not approved for the account/,
+    );
+    assert.ok(refused.message.includes(ASTER_TEST_ADDRESS), 'the account is named');
+    assert.match(refused.message, /-1000/);
+    assert.match(refused.message, /Nothing was sent/);
+    assert.equal(refused.nothingSent, true);
+    assert.equal(refused.plan, undefined);
+    assert.equal(session.cards.length, 0);
+    assert.deepEqual(
+      fs.readdirSync(path.join(world.stateDir, 'plans')).filter((name) => name.endsWith('.json')),
+      [],
+    );
+    assert.deepEqual(await counts(), [0, 0]);
+    // Exactly one request, signed by the API wallet for the Aster wallet's account.
+    assert.deepEqual(
+      requests.map((request) => `${request.method} ${request.host}${request.path}`),
+      ['GET fapi.asterdex.com/fapi/v3/balance'],
+    );
+    assert.equal(requests[0].query.user, ASTER_TEST_ADDRESS);
+    assert.equal(requests[0].query.signer, ASTER_API_TEST_ADDRESS);
+
+    // Any other failed answer is no proof that the API wallet works: no plan either.
+    state.balance = { status: 503, text: 'unavailable' };
+    const down = body(await session.call('topup_prepare', args));
+    assert.equal(down.error, 'EXCHANGE_ERROR', JSON.stringify(down));
+    assert.equal(down.nothingSent, true);
+
+    // An account before its first deposit: planned, and both transfers go out after the card.
+    state.balance = NO_DEPOSIT;
+    requests.length = 0;
+    const planned = body(await session.call('topup_prepare', args));
+    assert.equal(planned.status, 'planned', JSON.stringify(planned));
+    assert.equal(requests.length, 1, 'one read before the card');
+    assert.deepEqual(await counts(), [0, 0]);
+    const confirmed = body(await session.call('topup_confirm', { planId: planned.plan.planId }));
+    assert.equal(confirmed.status, 'sent', JSON.stringify(confirmed));
+    assert.equal(confirmed.step2.status, 'sent', JSON.stringify(confirmed.step2));
+    assert.equal(requests.length, 1, 'no further balance read');
   });
 }
 

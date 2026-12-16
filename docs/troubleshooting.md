@@ -17,6 +17,7 @@ here by section name (`unblock`). Every hold and refusal code is listed in
 - [A Hyperliquid top-up that stays pending](#a-hyperliquid-top-up-that-stays-pending)
 - [An Aster top-up between its steps](#an-aster-top-up-between-its-steps)
 - [An Aster withdrawal between its steps](#an-aster-withdrawal-between-its-steps)
+- [Aster answers -1000 or -5050](#aster-answers--1000-or--5050)
 
 ## Too little BNB or ETH for the network fee
 
@@ -220,8 +221,11 @@ otherwise by the next `topup_status` (also after a restart). When `topup_status`
   some to the Aster wallet, then call `topup_status` again.
 - `EARLIER_TRANSFER_UNRESOLVED` or `WALLET_BUSY`: another transaction of the Aster wallet is not mined yet, or another
   call holds its lock. Call `topup_status` again once it is mined.
-- `ASTER_WALLET_CHANGED`: the signer's Aster wallet is not the plan's (the Doppler config changed, or its address secret
-  is refused). Restore the plan's Aster wallet key in Doppler.
+- `ASTER_WALLET_CHANGED`: the signer's Aster wallet is not the plan's (the Doppler config changed). Restore the plan's
+  Aster wallet key in Doppler.
+
+When `topup_status` answers `CREDENTIALS_NEEDED`, one of the two Aster keys is missing in Doppler or refused
+(`missingSecrets` names it), and step 2 is not signed: restore it, then call `topup_status` again.
 
 Until step 2 is sent, the USDT stays in the Aster wallet; do not move it by hand while the plan waits (fundkit would then
 find no USDT for step 2). A step 2 that `topup_status` reports as `failed` reverted on chain: the USDT stays in the Aster
@@ -234,3 +238,15 @@ An Aster withdrawal pays the Aster wallet first; `withdraw_status` then proves t
 arrived amount from the Aster wallet to the hot wallet, once. A `pending` answer with a `note` saying that step 2 was not
 sent names the reason (most often too little BNB or ETH in the Aster wallet): fix it and call `withdraw_status` again.
 The withdrawal is `arrived` only when step 2's receipt shows the USDT reaching the hot wallet.
+
+## Aster answers -1000 or -5050
+
+**Code -1000, `No agent found`.** The API wallet that signed the request (`ASTER_API_WALLET_PRIVATE_KEY`) is not approved
+for the account of the Aster wallet. `topup_prepare` then refuses the plan (`ASTER_API_WALLET_NOT_APPROVED`) and sends
+nothing, and `exchange_balances` quotes Aster's answer. On the Aster site, logged in with the Aster wallet, approve the
+API wallet with the withdrawal permission (or create a new one and put its key in Doppler), then repeat the call
+([Secrets](secrets.md#hyperliquid-and-aster-wallets)).
+
+**Code -5050, `This function can only be used after deposit`.** The account has had no deposit yet. This is not a fault:
+`exchange_balances` reports the figure as `BALANCE_UNREADABLE`, and `topup_prepare` still plans the top-up. The balance is
+readable once Aster has credited the first deposit.
