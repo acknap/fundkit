@@ -1223,7 +1223,14 @@ function assertNoWalletKey(texts, where) {
 test('decision 4, criterion 3: Hyperliquid and Aster: no wallet key in any result, MCP message, log line, output or journal', async (t) => {
   const output = captureProcessOutput(t);
   // Exchange answers that echo what fundkit sent (signatures, signed bodies, addresses).
-  const aster = { transfer: null, withdraw: null, history: [] };
+  const readable = {
+    'GET /api/v3/account': { balances: [{ asset: 'USDT', free: '50', locked: '0' }] },
+    'GET /fapi/v3/balance': [{ asset: 'USDT', balance: '300', maxWithdrawAmount: '300' }],
+  };
+  // `balance`: how Aster answers both balance reads, or null for a readable balance.
+  const aster = { transfer: null, withdraw: null, history: [], balance: null };
+  const balanceRead = (request) =>
+    aster.balance ? aster.balance(request) : readable[`${request.method} ${request.path}`];
   const echo = (request, code) => ({
     status: 400,
     text: JSON.stringify({ code, msg: `echo ${request.rawBody ?? request.rawQuery}` }),
@@ -1231,8 +1238,8 @@ test('decision 4, criterion 3: Hyperliquid and Aster: no wallet key in any resul
   const w = await walletWorld(t, {
     asterStepWaitMs: 100,
     asterRoutes: {
-      'GET /api/v3/account': { balances: [{ asset: 'USDT', free: '50', locked: '0' }] },
-      'GET /fapi/v3/balance': [{ asset: 'USDT', balance: '300', maxWithdrawAmount: '300' }],
+      'GET /api/v3/account': balanceRead,
+      'GET /fapi/v3/balance': balanceRead,
       'POST /fapi/v3/asset/wallet/transfer': (request) => aster.transfer(request),
       'POST /fapi/v3/aster/user-withdraw-info': {
         userRemainingDailyLimit: '9000',
@@ -1250,7 +1257,7 @@ test('decision 4, criterion 3: Hyperliquid and Aster: no wallet key in any resul
     },
   });
   const results = [];
-  const session = await w.open();
+  let session = await w.open();
   const call = async (name, args) => {
     const result = await session.call(name, args);
     results.push(JSON.stringify(result));
@@ -1294,6 +1301,29 @@ test('decision 4, criterion 3: Hyperliquid and Aster: no wallet key in any resul
     await call('withdraw_status', { withdrawalId: planned.withdrawalId });
   }
 
+  // Decision 8: every Hyperliquid result and card so far names USDC, never USDT.
+  for (const text of [...results, ...session.cards.map((card) => card.message)]) {
+    assert.doesNotMatch(text, /USDT/);
+  }
+
+  // Aster: the balance reads and the read before a top-up's card: refused with an echo (-1000: the API wallet is not
+  // approved; -5050: before the first deposit, which still plans; another code), and lost.
+  for (const [answer, error] of [
+    [(request) => echo(request, -1000), 'ASTER_API_WALLET_NOT_APPROVED'],
+    [(request) => echo(request, -5050), undefined],
+    [(request) => echo(request, -1022), 'EXCHANGE_ERROR'],
+    [lostAnswer, 'EXCHANGE_ERROR'],
+  ]) {
+    aster.balance = answer;
+    await call('exchange_balances', { exchange: 'aster' });
+    await call('exchange_transfer', { exchange: 'aster', direction: 'to_deposit', amount: '1' });
+    await call('withdraw_prepare', { exchange: 'aster', amount: '5', network: 'arbitrum' });
+    const planned = await call('topup_prepare', { exchange: 'aster', amount: '5', network: 'bsc' });
+    assert.equal(planned.error, error, JSON.stringify(planned));
+  }
+  aster.balance = null;
+
+  const last = { transferId: null, withdrawalId: null };
   // Aster: balances; transfers done, refused with an echo, unknown; top-up with both steps; held for gas.
   await call('exchange_balances', { exchange: 'aster' });
   for (const answer of [
@@ -1308,6 +1338,7 @@ test('decision 4, criterion 3: Hyperliquid and Aster: no wallet key in any resul
       amount: '1',
     });
     await call('exchange_transfer_status', { transferId: moved.transferId });
+    last.transferId = moved.transferId;
   }
   const astPlan = await call('topup_prepare', { exchange: 'aster', amount: '5', network: 'bsc' });
   const astSent = await call('topup_confirm', { planId: astPlan.plan.planId });
@@ -1340,10 +1371,38 @@ test('decision 4, criterion 3: Hyperliquid and Aster: no wallet key in any resul
     const planned = await call('withdraw_prepare', { exchange: 'aster', amount: '5', network: 'arbitrum' });
     await call('withdraw_confirm', { withdrawalId: planned.withdrawalId });
     await call('withdraw_status', { withdrawalId: planned.withdrawalId });
+    last.withdrawalId = planned.withdrawalId;
   }
 
+  // Without the Aster API wallet key (a new server on the same journal): every Aster tool names the missing secret.
+  const openWithdrawal = await call('withdraw_prepare', {
+    exchange: 'aster',
+    amount: '5',
+    network: 'arbitrum',
+  });
+  const openPlan = await call('topup_prepare', { exchange: 'aster', amount: '5', network: 'bsc' });
+  const messages = [...session.messages];
+  await session.close();
+  delete w.doppler.secrets.ASTER_API_WALLET_PRIVATE_KEY;
+  session = await w.open();
+  for (const [name, args] of [
+    ['exchange_balances', { exchange: 'aster' }],
+    ['exchange_transfer', { exchange: 'aster', direction: 'to_trading', amount: '1' }],
+    ['topup_prepare', { exchange: 'aster', amount: '5', network: 'bsc' }],
+    ['topup_confirm', { planId: openPlan.plan.planId }],
+    ['topup_status', { planId: astPlan.plan.planId }],
+    ['withdraw_prepare', { exchange: 'aster', amount: '5', network: 'arbitrum' }],
+    ['withdraw_confirm', { withdrawalId: openWithdrawal.withdrawalId }],
+    ['withdraw_status', { withdrawalId: last.withdrawalId }],
+    ['exchange_transfer_status', { transferId: last.transferId }],
+  ]) {
+    const answer = await call(name, args);
+    assert.equal(answer.error, 'CREDENTIALS_NEEDED', `${name}: ${JSON.stringify(answer)}`);
+  }
+  messages.push(...session.messages);
+
   assertNoWalletKey(results, 'a tool result');
-  assertNoWalletKey(session.messages, 'an MCP message');
+  assertNoWalletKey(messages, 'an MCP message');
   assertNoWalletKey(w.logs, 'a log line');
   assertNoWalletKey(output, 'process output');
   for (const file of filesUnder(w.stateDir)) {
