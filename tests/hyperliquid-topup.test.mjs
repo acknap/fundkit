@@ -82,6 +82,9 @@ test('decision 18: one CCTP transaction, journaled before signing, sent once; cr
   });
   const planned = await prepare(session, { amount: '6' });
   assert.equal(planned.status, 'planned', JSON.stringify(planned));
+  // Decision 8: every text of the plan result, `next` included, names the plan's coin.
+  assert.match(planned.next, /hot-wallet USDC balance/);
+  assert.doesNotMatch(JSON.stringify(planned), /USDT/);
   const { plan } = planned;
   planId = plan.planId;
   assert.deepEqual(plan.token, {

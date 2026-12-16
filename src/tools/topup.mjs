@@ -292,7 +292,7 @@ export function createTopupTools({
         plan,
         next:
           'Show the owner every plan field (amount, exchange, network, deposit address with its source and ' +
-          'read time, hot-wallet USDT balance on the plan network, hot-wallet native coin and network fee, ' +
+          `read time, hot-wallet ${coin} balance on the plan network, hot-wallet native coin and network fee, ` +
           'minimum, dust threshold if any, expiry), then call topup_confirm with plan.planId. ' +
           'fundkit opens one confirmation card; only the owner approves it. ' +
           `${CONFIRM_ALONE}; the card stays open until ${plan.expiresAt} (plan.expiresAt).`,
