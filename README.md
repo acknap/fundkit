@@ -59,7 +59,7 @@ One Doppler config holds:
 | `HOT_WALLET_PRIVATE_KEY` | the hot wallet's EVM private key, read only by fundkit's signer process |
 | `HOT_WALLET_EVM_ADDRESS` | optional: the hot wallet's address; the signer signs nothing while it differs from the key's |
 | `HYPERLIQUID_WALLET_PRIVATE_KEY`, `ASTER_WALLET_PRIVATE_KEY` | the key of the Hyperliquid wallet and of the Aster wallet (not the hot wallet), read only by the signer; optional `<EXCHANGE>_WALLET_EVM_ADDRESS` as above |
-| `ASTER_API_WALLET_PRIVATE_KEY` | optional: an Aster API wallet that signs Aster requests (with `ASTER_API_WALLET_EVM_ADDRESS`): [Secrets](docs/secrets.md#hyperliquid-and-aster-wallets) |
+| `ASTER_API_WALLET_PRIVATE_KEY` | required for Aster: the key of the API wallet you create and approve on the Aster site, which signs every Aster request (optional `ASTER_API_WALLET_EVM_ADDRESS` as above): [Secrets](docs/secrets.md#hyperliquid-and-aster-wallets) |
 
 fundkit asks for a read-only **Doppler Service Token** (`dp.st.…`) on a private card, so the value never reaches
 the chat, an MCP message or a log. A separate signer process alone reads the wallet keys; the MCP process never holds
@@ -139,7 +139,7 @@ top-up is one Circle CCTP transaction from the hot wallet to the Hyperliquid wal
 HyperEVM mint and the Hyperliquid ledger). A withdrawal pays the hot wallet directly (1 USDC fee). **Aster** (USDT, BSC or
 Arbitrum One): a top-up is two transfers (hot wallet to the Aster wallet, then to the Aster vault once the first is
 mined); a withdrawal pays the Aster wallet, which then sends what arrived to the hot wallet. The Aster wallet needs
-BNB or ETH for its step. Details: [Hyperliquid and Aster](docs/reference.md#hyperliquid-and-aster).
+BNB or ETH for its step, and Aster requests need an API wallet that the account approved. Details: [Hyperliquid and Aster](docs/reference.md#hyperliquid-and-aster).
 
 ## Learn more
 

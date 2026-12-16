@@ -4,7 +4,7 @@ fundkit: an MCP server (Node.js >= 22, ES modules) that tops up the owner's Bina
 KuCoin, MEXC and WhiteBIT accounts with USDT from one EVM hot wallet, moves USDT between each exchange's
 deposit and trading accounts (Phase B), and withdraws USDT from each exchange to the hot wallet (Phase C); since 0.3.0
 also Hyperliquid (USDC, Arbitrum One, Circle CCTP) and Aster (USDT, two-step routes through the Aster wallet), each
-with an exchange wallet of its own (spec "Hyperliquid and Aster in fundkit" v2).
+with an exchange wallet of its own (spec "Hyperliquid and Aster in fundkit" v3).
 README.md is the short overview; behaviour,
 tools and codes are in [docs/reference.md](docs/reference.md), secrets in [docs/secrets.md](docs/secrets.md), the
 owner's procedures in [docs/troubleshooting.md](docs/troubleshooting.md), and tests and dependencies in
@@ -210,8 +210,12 @@ owner's procedures in [docs/troubleshooting.md](docs/troubleshooting.md), and te
   (`ADDRESS_NOT_USED`, then `INVALID_PARAM_VALUE`, nothing debited). Bybit and Bitget refused while the address-book
   entry was lowercase and accepted the mixed-case (EIP-55) form fundkit sends (Bybit documents the address as case
   sensitive; for Bitget observed, not documented); the owner saves the address exactly as fundkit reports it.
-- Hyperliquid and Aster (spec "Hyperliquid and Aster in fundkit" v2): an exchange-wallet key is a secret like the hot-wallet
-  key (`tests/leak.test.mjs` sweeps for all four keys); no card ever asks for a wallet key. A Hyperliquid top-up is one
+- Hyperliquid and Aster (spec "Hyperliquid and Aster in fundkit" v3): an exchange-wallet key is a secret like the hot-wallet
+  key (`tests/leak.test.mjs` sweeps for all four keys); no card ever asks for a wallet key. Aster needs two keys: only the
+  key of its API wallet, which the owner creates and approves on the Aster site, signs Aster V3 requests (Aster answers any
+  other signer -1000, `No agent found`); without it every Aster call is `CREDENTIALS_NEEDED` before anything is planned,
+  signed or sent, and a top-up reads the Aster balance once before its card (-1000 refuses the plan, -5050, no deposit yet,
+  does not). A Hyperliquid top-up is one
   CCTP transaction under every rule of a top-up above; `credited` only when the four proofs of `src/cctp-proofs.mjs`
   agree and its ledger entry is journaled as the plan's (`hyperCore`); fundkit never relays a CCTP message. A step 2 of
   an Aster route (`step2` of the plan or withdrawal record) follows the same rules as a hot-wallet transaction: the Aster
