@@ -205,11 +205,11 @@ export class CredentialSession {
       const lacks = missing.includes(exchange)
         ? `fundkit has no ${label} wallet`
         : 'fundkit has no Aster API wallet, and Aster accepts requests only from an API wallet that the account approved';
-      const create = missing.includes('asterApi')
-        ? 'Create and approve the API wallet on the Aster site, with the withdrawal permission. '
-        : '';
+      const add = missing.includes('asterApi')
+        ? `Create and approve the API wallet on the Aster site, with the withdrawal permission. Add ${them} to the Doppler config`
+        : `Add ${them} there`;
       this.lastProblem =
-        `${label}: ${keyNames(missing)} ${are} not in the Doppler config, so ${lacks}. ${create}Add ${them} there ` +
+        `${label}: ${keyNames(missing)} ${are} not in the Doppler config, so ${lacks}. ${add} ` +
         `(only the signer process reads ${them}; never paste ${them} into a card or the chat), then call again`;
       return null;
     }

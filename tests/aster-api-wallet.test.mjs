@@ -62,6 +62,8 @@ async function sentCounts(world) {
 function assertNamesSecret(answer, what) {
   assert.equal(answer.error, 'CREDENTIALS_NEEDED', `${what}: ${JSON.stringify(answer)}`);
   assert.match(answer.message, new RegExp(`${SECRET} is not in the Doppler config`), what);
+  // The key goes into Doppler, not to the Aster site the message names for the approval.
+  assert.match(answer.message, /Add it to the Doppler config/, what);
   assert.deepEqual(answer.missingSecrets, [SECRET], what);
   assert.equal(answer.secretStep, undefined, what);
   assert.equal(answer.choiceStep, undefined, what);
