@@ -17,6 +17,7 @@ import {
   exchangeLabel,
   WALLET_ADDRESS_SECRET,
   WALLET_KEY_SECRET,
+  WALLET_SECRETS,
 } from './exchanges.mjs';
 import { fieldLabel, manualFields } from './fields.mjs';
 
@@ -45,6 +46,13 @@ function names(exchanges) {
  * was connected (round 13, live check), so the option and the card name all of them.
  */
 const ALL_EXCHANGE_SECRETS = Object.keys(EXCHANGES).flatMap(dopplerNames).join(', ');
+/**
+ * The exchange-wallet secrets only the signer process reads, each when present (spec "Hyperliquid and Aster in
+ * fundkit" v2, decision 2): the Hyperliquid and Aster wallets and the Aster API wallet.
+ */
+const WALLET_EXCHANGE_SECRETS = Object.values(WALLET_SECRETS)
+  .flatMap((secrets) => [secrets.key, secrets.address])
+  .join(', ');
 
 /** The one question before any secret card. `exchanges` are the exchanges that lack credentials. */
 export function choiceStep({ exchanges, resume = null, why = null }) {
@@ -69,7 +77,8 @@ export function choiceStep({ exchanges, resume = null, why = null }) {
           `Recommended. One private card for a read-only Doppler Service Token; from that Doppler config ` +
           `fundkit then reads only the exchange API credentials ${ALL_EXCHANGE_SECRETS} (an exchange's ` +
           `pair when a request needs that exchange), and its separate signer process reads only ` +
-          `${WALLET_KEY_SECRET} (and ${WALLET_ADDRESS_SECRET}, if set, to check it).`,
+          `${WALLET_KEY_SECRET} (and ${WALLET_ADDRESS_SECRET}, if set, to check it) and, where set, the exchange ` +
+          `wallets ${WALLET_EXCHANGE_SECRETS}.`,
         then: { tool: 'fundkit_credentials', arguments: { provider: 'doppler', ...base } },
       },
       {
@@ -123,7 +132,8 @@ export function tokenSecretStep(step) {
     reason:
       `Read-only Doppler Service Token (dp.st.…) for the config that holds ${wanted}. fundkit reads from ` +
       `it only ${ALL_EXCHANGE_SECRETS} (an exchange's pair when a request needs it) and, in its signer ` +
-      `process, ${WALLET_KEY_SECRET} (and ${WALLET_ADDRESS_SECRET}, if set). It goes straight to fundkit ` +
+      `process, ${WALLET_KEY_SECRET} (and ${WALLET_ADDRESS_SECRET}, if set) and, where set, ` +
+      `${WALLET_EXCHANGE_SECRETS}. It goes straight to fundkit ` +
       'on this machine; the assistant never sees it.',
     placeholder: 'dp.st.…',
   });

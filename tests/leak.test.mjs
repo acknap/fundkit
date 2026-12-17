@@ -24,6 +24,9 @@ import {
   testToken,
 } from './helpers.mjs';
 import { APPROVE, world } from './world.mjs';
+import { ASTER_API_TEST_KEY, ASTER_TEST_ADDRESS, ASTER_TEST_KEY, HYPERLIQUID_TEST_KEY } from './helpers.mjs';
+import { circleMessage, ledgerSend, mintReceipt, walletWorld } from './wallet-world.mjs';
+import { lostAnswer } from './wired-wallet.mjs';
 
 const BARE = TEST_KEY.slice(2).toLowerCase();
 
@@ -1201,4 +1204,212 @@ test('a Gate transfer refusal whose label is the key or the secret never leaks i
       assert.match(answer.exchangeText, /Gate answered the undocumented code \[redacted\]/);
     }
   }
+});
+
+/** Spec "Hyperliquid and Aster in fundkit" v2, decision 4: the four keys, each with and without 0x. */
+const WALLET_KEYS = [TEST_KEY, HYPERLIQUID_TEST_KEY, ASTER_TEST_KEY, ASTER_API_TEST_KEY].map((key) =>
+  key.slice(2).toLowerCase(),
+);
+
+function assertNoWalletKey(texts, where) {
+  for (const text of texts) {
+    const lower = String(text).toLowerCase();
+    for (const key of WALLET_KEYS) {
+      assert.ok(!lower.includes(key), `${where} contains a wallet key: ${String(text).slice(0, 200)}`);
+    }
+  }
+}
+
+test('decision 4, criterion 3: Hyperliquid and Aster: no wallet key in any result, MCP message, log line, output or journal', async (t) => {
+  const output = captureProcessOutput(t);
+  // Exchange answers that echo what fundkit sent (signatures, signed bodies, addresses).
+  const readable = {
+    'GET /api/v3/account': { balances: [{ asset: 'USDT', free: '50', locked: '0' }] },
+    'GET /fapi/v3/balance': [{ asset: 'USDT', balance: '300', maxWithdrawAmount: '300' }],
+  };
+  // `balance`: how Aster answers both balance reads, or null for a readable balance.
+  const aster = { transfer: null, withdraw: null, history: [], balance: null };
+  const balanceRead = (request) =>
+    aster.balance ? aster.balance(request) : readable[`${request.method} ${request.path}`];
+  const echo = (request, code) => ({
+    status: 400,
+    text: JSON.stringify({ code, msg: `echo ${request.rawBody ?? request.rawQuery}` }),
+  });
+  const w = await walletWorld(t, {
+    asterStepWaitMs: 100,
+    asterRoutes: {
+      'GET /api/v3/account': balanceRead,
+      'GET /fapi/v3/balance': balanceRead,
+      'POST /fapi/v3/asset/wallet/transfer': (request) => aster.transfer(request),
+      'POST /fapi/v3/aster/user-withdraw-info': {
+        userRemainingDailyLimit: '9000',
+        balances: {
+          USDT: {
+            chainBalances: {
+              56: { perpMaxWithdrawAmount: '300', chainLimit: '800', withdrawFee: '0.5' },
+              42161: { perpMaxWithdrawAmount: '300', chainLimit: '800', withdrawFee: '0.5' },
+            },
+          },
+        },
+      },
+      'POST /fapi/v3/aster/user-withdraw': (request) => aster.withdraw(request),
+      'POST /fapi/v3/aster/deposit-withdraw-history': () => aster.history,
+    },
+  });
+  const results = [];
+  let session = await w.open();
+  const call = async (name, args) => {
+    const result = await session.call(name, args);
+    results.push(JSON.stringify(result));
+    return body(result);
+  };
+
+  // Hyperliquid: balances (readable and not), transfers (not needed), top-up (refused, sent, unknown, credited).
+  await call('exchange_balances', { exchange: 'hyperliquid' });
+  w.scenario.mode = 'portfolioMargin';
+  await call('exchange_balances', { exchange: 'hyperliquid' });
+  await call('topup_prepare', { exchange: 'hyperliquid', amount: '6' });
+  w.scenario.mode = 'unifiedAccount';
+  await call('exchange_transfer', { exchange: 'hyperliquid', direction: 'to_trading', amount: '1' });
+  await call('exchange_transfer_status', { transferId: `tr-${'0'.repeat(32)}` });
+  await call('topup_prepare', { exchange: 'hyperliquid', amount: '1' });
+  const hlPlan = await call('topup_prepare', { exchange: 'hyperliquid', amount: '6' });
+  const hlSent = await call('topup_confirm', { planId: hlPlan.plan.planId });
+  const raw = JSON.parse(
+    fs.readFileSync(path.join(w.stateDir, 'plans', `${hlPlan.plan.planId}.json`), 'utf8'),
+  ).tx.raw;
+  await call('topup_status', { planId: hlPlan.plan.planId });
+  w.scenario.messages = () => ({ status: 200, text: JSON.stringify({ messages: [circleMessage(raw)] }) });
+  w.scenario.hyperEvm.receipts[`0x${'51'.repeat(32)}`] = mintReceipt({ minted: 5_800_000n });
+  w.scenario.ledger = [ledgerSend({ amount: '5.8', time: Number(w.scenario.hyperEvm.blockTime) * 1000 })];
+  await call('topup_status', { planId: hlPlan.plan.planId });
+  assert.equal(hlSent.status, 'sent');
+  w.proxy.fault = 'error';
+  const hlUnknown = await call('topup_prepare', { exchange: 'hyperliquid', amount: '3' });
+  assert.equal((await call('topup_confirm', { planId: hlUnknown.plan.planId })).status, 'unknown');
+  w.proxy.fault = null;
+  // Hyperliquid withdrawals: held (1 USDC), refused (an answer echoing the action), unknown (lost), pending, status.
+  await call('withdraw_prepare', { exchange: 'hyperliquid', amount: '1' });
+  for (const answer of [
+    (request) => ({ status: 'err', response: `echo ${request.rawBody}` }),
+    lostAnswer,
+    () => ({ status: 'ok', response: { type: 'default' } }),
+  ]) {
+    w.scenario.exchange = answer;
+    const planned = await call('withdraw_prepare', { exchange: 'hyperliquid', amount: '3' });
+    await call('withdraw_confirm', { withdrawalId: planned.withdrawalId });
+    await call('withdraw_status', { withdrawalId: planned.withdrawalId });
+  }
+
+  // Decision 8: every Hyperliquid result and card so far names USDC, never USDT.
+  for (const text of [...results, ...session.cards.map((card) => card.message)]) {
+    assert.doesNotMatch(text, /USDT/);
+  }
+
+  // Aster: the balance reads and the read before a top-up's card: refused with an echo (-1000: the API wallet is not
+  // approved; -5050: before the first deposit, which still plans; another code), and lost.
+  for (const [answer, error] of [
+    [(request) => echo(request, -1000), 'ASTER_API_WALLET_NOT_APPROVED'],
+    [(request) => echo(request, -5050), undefined],
+    [(request) => echo(request, -1022), 'EXCHANGE_ERROR'],
+    [lostAnswer, 'EXCHANGE_ERROR'],
+  ]) {
+    aster.balance = answer;
+    await call('exchange_balances', { exchange: 'aster' });
+    await call('exchange_transfer', { exchange: 'aster', direction: 'to_deposit', amount: '1' });
+    await call('withdraw_prepare', { exchange: 'aster', amount: '5', network: 'arbitrum' });
+    const planned = await call('topup_prepare', { exchange: 'aster', amount: '5', network: 'bsc' });
+    assert.equal(planned.error, error, JSON.stringify(planned));
+  }
+  aster.balance = null;
+
+  const last = { transferId: null, withdrawalId: null };
+  // Aster: balances; transfers done, refused with an echo, unknown; top-up with both steps; held for gas.
+  await call('exchange_balances', { exchange: 'aster' });
+  for (const answer of [
+    () => ({ tranId: 1, status: 'SUCCESS' }),
+    (request) => echo(request, -2015),
+    lostAnswer,
+  ]) {
+    aster.transfer = answer;
+    const moved = await call('exchange_transfer', {
+      exchange: 'aster',
+      direction: 'to_trading',
+      amount: '1',
+    });
+    await call('exchange_transfer_status', { transferId: moved.transferId });
+    last.transferId = moved.transferId;
+  }
+  const astPlan = await call('topup_prepare', { exchange: 'aster', amount: '5', network: 'bsc' });
+  const astSent = await call('topup_confirm', { planId: astPlan.plan.planId });
+  assert.equal(astSent.step2?.status, 'sent', JSON.stringify(astSent));
+  aster.history = [
+    {
+      id: '1',
+      type: 'DEPOSIT',
+      asset: 'USDT',
+      amount: '5',
+      state: 'SUCCESS',
+      txHash: astSent.step2.txHash,
+      time: 1,
+      chainId: 56,
+      accountType: 'perp',
+    },
+  ];
+  await call('topup_status', { planId: astPlan.plan.planId });
+  await w.chains.bsc.anvil.client.setBalance({ address: ASTER_TEST_ADDRESS, value: 0n });
+  await call('topup_prepare', { exchange: 'aster', amount: '5', network: 'bsc' });
+  await call('withdraw_prepare', { exchange: 'aster', amount: '5', network: 'bsc' });
+  await w.chains.bsc.anvil.client.setBalance({ address: ASTER_TEST_ADDRESS, value: 10n ** 18n });
+  // Aster withdrawals: refused with an echo, unknown (lost), pending.
+  for (const answer of [
+    (request) => echo(request, -2015),
+    lostAnswer,
+    () => ({ withdrawId: '9', hash: `0x${'a6'.repeat(32)}` }),
+  ]) {
+    aster.withdraw = answer;
+    const planned = await call('withdraw_prepare', { exchange: 'aster', amount: '5', network: 'arbitrum' });
+    await call('withdraw_confirm', { withdrawalId: planned.withdrawalId });
+    await call('withdraw_status', { withdrawalId: planned.withdrawalId });
+    last.withdrawalId = planned.withdrawalId;
+  }
+
+  // Without the Aster API wallet key (a new server on the same journal): every Aster tool names the missing secret.
+  const openWithdrawal = await call('withdraw_prepare', {
+    exchange: 'aster',
+    amount: '5',
+    network: 'arbitrum',
+  });
+  const openPlan = await call('topup_prepare', { exchange: 'aster', amount: '5', network: 'bsc' });
+  const messages = [...session.messages];
+  await session.close();
+  delete w.doppler.secrets.ASTER_API_WALLET_PRIVATE_KEY;
+  session = await w.open();
+  for (const [name, args] of [
+    ['exchange_balances', { exchange: 'aster' }],
+    ['exchange_transfer', { exchange: 'aster', direction: 'to_trading', amount: '1' }],
+    ['topup_prepare', { exchange: 'aster', amount: '5', network: 'bsc' }],
+    ['topup_confirm', { planId: openPlan.plan.planId }],
+    ['topup_status', { planId: astPlan.plan.planId }],
+    ['withdraw_prepare', { exchange: 'aster', amount: '5', network: 'arbitrum' }],
+    ['withdraw_confirm', { withdrawalId: openWithdrawal.withdrawalId }],
+    ['withdraw_status', { withdrawalId: last.withdrawalId }],
+    ['exchange_transfer_status', { transferId: last.transferId }],
+  ]) {
+    const answer = await call(name, args);
+    assert.equal(answer.error, 'CREDENTIALS_NEEDED', `${name}: ${JSON.stringify(answer)}`);
+  }
+  messages.push(...session.messages);
+
+  assertNoWalletKey(results, 'a tool result');
+  assertNoWalletKey(messages, 'an MCP message');
+  assertNoWalletKey(w.logs, 'a log line');
+  assertNoWalletKey(output, 'process output');
+  for (const file of filesUnder(w.stateDir)) {
+    if (fs.statSync(file).isFile()) {
+      assertNoWalletKey([fs.readFileSync(file, 'utf8')], `journal file ${file}`);
+    }
+  }
+  // The sweep saw the signatures and signed bodies the exchanges echoed (it searched real content).
+  assert.ok(results.some((text) => text.includes('userSignature') || text.includes('signature')));
 });

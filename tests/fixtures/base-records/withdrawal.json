@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "kind": "withdrawal",
+  "withdrawalId": "wd-0123456789abcdef0123456789abcdef",
+  "exchange": "okx",
+  "state": "arrived",
+  "plan": {
+    "withdrawalId": "wd-0123456789abcdef0123456789abcdef",
+    "createdAt": "2026-12-10T12:00:00.000Z",
+    "expiresAt": "2026-12-10T12:15:00.000Z",
+    "exchange": "okx",
+    "exchangeLabel": "OKX",
+    "mode": "classic",
+    "modeText": "Classic",
+    "sourceAccount": "6",
+    "sourceAccountLabel": "funding",
+    "network": {
+      "key": "arbitrum",
+      "label": "Arbitrum One",
+      "chainId": 42161,
+      "exchangeChain": "USDT-Arbitrum One"
+    },
+    "token": {
+      "symbol": "USDT",
+      "contract": "0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9",
+      "decimals": 6
+    },
+    "hotWallet": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+    "amount": "4",
+    "fee": "0.1",
+    "feeField": "fee",
+    "feeMode": "on_top",
+    "feeModeText": "OKX takes the fee on top (amt is what arrives)",
+    "debit": "4.1",
+    "available": {
+      "amount": "20",
+      "field": "availBal",
+      "readAt": "2026-12-10T12:00:00.000Z"
+    },
+    "minimum": {
+      "value": "1",
+      "field": "minWd"
+    },
+    "precision": 6,
+    "feeReadAt": "2026-12-10T12:00:00.000Z",
+    "hash": "sha256:0ae17936a274583ad3b573cc18292d1afbdc954332cc3f2a0424f9141d8bec92"
+  },
+  "createdAt": "2026-12-10T12:00:00.000Z",
+  "journaledAt": "2026-12-10T12:00:30.000Z",
+  "clientId": "fk0123456789abcdef0123456789abcde",
+  "outcome": {
+    "state": "arrived",
+    "exchangeId": "12345",
+    "exchangeSuccess": true,
+    "txHash": "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+    "arrivedAmount": "4",
+    "arrivedUnits": "4000000",
+    "blockNumber": "99",
+    "checkedAt": "2026-12-10T12:05:00.000Z"
+  }
+}

@@ -133,3 +133,73 @@ export async function installUsdt(anvil, network, { decimals = network.decimals 
     },
   };
 }
+
+const artifact = (name) =>
+  JSON.parse(
+    fs.readFileSync(
+      path.join(path.dirname(new URL(import.meta.url).pathname), 'fixtures', `${name}.json`),
+      'utf8',
+    ),
+  );
+
+/** Deploy `name` (a committed artifact in tests/fixtures) and copy its runtime code onto `address`. */
+async function installAt(anvil, name, address) {
+  const compiled = artifact(name);
+  const deployer = privateKeyToAccount(DEPLOYER_KEY);
+  const chain = {
+    id: anvil.chainId,
+    name: 'anvil',
+    nativeCurrency: { name: 'E', symbol: 'E', decimals: 18 },
+    rpcUrls: { default: { http: [anvil.url] } },
+  };
+  const wallet = createWalletClient({
+    account: deployer,
+    chain,
+    transport: http(anvil.url, { retryCount: 0 }),
+  });
+  const hash = await wallet.deployContract({ abi: compiled.abi, bytecode: compiled.bytecode });
+  const { contractAddress } = await anvil.client.waitForTransactionReceipt({ hash });
+  await anvil.client.setCode({ address, bytecode: await anvil.client.getCode({ address: contractAddress }) });
+  const write = async (functionName, args) => {
+    const sent = await wallet.writeContract({ address, abi: compiled.abi, functionName, args });
+    await anvil.client.waitForTransactionReceipt({ hash: sent });
+  };
+  const read = (functionName, args = []) =>
+    anvil.client.readContract({ address, abi: compiled.abi, functionName, args });
+  return { abi: compiled.abi, write, read };
+}
+
+/**
+ * Spec "Hyperliquid and Aster in fundkit" v2, criterion 7: the USDC stand-in (EIP-3009 receiveWithAuthorization with
+ * the USDC domain) at the real Arbitrum One USDC address, and the CctpExtension stand-in at its real address.
+ * Returns {usdc: {mint, balanceOf, transfers}, cctp: {setFailing, deposits}}.
+ */
+export async function installCctp(anvil) {
+  const USDC = '0xaf88d065e77c8cC2239327C5EDb3A432268e5831';
+  const EXTENSION = '0xA95d9c1F655341597C94393fDdc30cf3c08E4fcE';
+  const usdc = await installAt(anvil, 'MockUSDC', USDC);
+  const cctp = await installAt(anvil, 'MockCctpExtension', EXTENSION);
+  return {
+    usdc: {
+      mint: (to, amount) => usdc.write('mint', [to, amount]),
+      balanceOf: (owner) => usdc.read('balanceOf', [owner]),
+      transfers: () =>
+        anvil.client.getContractEvents({
+          address: USDC,
+          abi: usdc.abi,
+          eventName: 'Transfer',
+          fromBlock: 0n,
+        }),
+    },
+    cctp: {
+      setFailing: (value) => cctp.write('setFailing', [value]),
+      deposits: () =>
+        anvil.client.getContractEvents({
+          address: EXTENSION,
+          abi: cctp.abi,
+          eventName: 'BatchDepositForBurn',
+          fromBlock: 0n,
+        }),
+    },
+  };
+}

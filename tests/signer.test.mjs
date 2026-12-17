@@ -76,7 +76,19 @@ test('signer: address and a transfer signed for a configured network', async (t)
   assert.equal(signer.address, TEST_KEY_ADDRESS);
   assert.deepEqual(
     doppler.requests.map((request) => request.names),
-    [['HOT_WALLET_PRIVATE_KEY', 'HOT_WALLET_EVM_ADDRESS']],
+    // Spec "Hyperliquid and Aster in fundkit" v2, decision 2: the signer also asks for the six exchange-wallet secrets.
+    [
+      [
+        'HOT_WALLET_PRIVATE_KEY',
+        'HOT_WALLET_EVM_ADDRESS',
+        'HYPERLIQUID_WALLET_PRIVATE_KEY',
+        'HYPERLIQUID_WALLET_EVM_ADDRESS',
+        'ASTER_WALLET_PRIVATE_KEY',
+        'ASTER_WALLET_EVM_ADDRESS',
+        'ASTER_API_WALLET_PRIVATE_KEY',
+        'ASTER_API_WALLET_EVM_ADDRESS',
+      ],
+    ],
   );
 
   for (const [network, fees] of [
@@ -227,7 +239,19 @@ test('signer: a Doppler config with only the old names WALLET_PRIVATE_KEY and WA
   assertNoKey(run.stdout + run.stderr, 'old-names run');
   assert.deepEqual(
     doppler.requests.map((request) => request.names),
-    [['HOT_WALLET_PRIVATE_KEY', 'HOT_WALLET_EVM_ADDRESS']],
+    // Spec "Hyperliquid and Aster in fundkit" v2, decision 2: the signer also asks for the six exchange-wallet secrets.
+    [
+      [
+        'HOT_WALLET_PRIVATE_KEY',
+        'HOT_WALLET_EVM_ADDRESS',
+        'HYPERLIQUID_WALLET_PRIVATE_KEY',
+        'HYPERLIQUID_WALLET_EVM_ADDRESS',
+        'ASTER_WALLET_PRIVATE_KEY',
+        'ASTER_WALLET_EVM_ADDRESS',
+        'ASTER_API_WALLET_PRIVATE_KEY',
+        'ASTER_API_WALLET_EVM_ADDRESS',
+      ],
+    ],
   );
   await assert.rejects(
     startSigner(token, { env: { FUNDKIT_DOPPLER_API: doppler.url } }),

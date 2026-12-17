@@ -10,6 +10,12 @@
 // Bitget Classic `chain` BEP20 / ArbitrumOne; KuCoin Classic `chainId` bsc / arbitrum; MEXC
 // `netWork` BSC / ARB (rows are matched through the currency-config row); WhiteBIT network
 // BEP20 / ARBITRUM.
+//
+// Spec "Hyperliquid and Aster in fundkit" v2, decisions 6, 7 and 24: Hyperliquid uses USDC on Arbitrum One only (its id
+// is the network fundkit sends on; bsc is not listed); Aster uses USDT on both networks (its ids are the chain ids of
+// its withdrawal and history records). `coins` holds each network's tokens by symbol; `usdt` and `decimals` stay the
+// USDT contract and decimals every existing record and plan names. HyperEVM is read only (the CCTP proofs), never sent
+// on, so it is not in NETWORKS.
 
 export const NETWORKS = Object.freeze({
   bsc: Object.freeze({
@@ -29,6 +35,11 @@ export const NETWORKS = Object.freeze({
       kucoin: 'bsc',
       mexc: 'BSC',
       whitebit: 'BEP20',
+      hyperliquid: null,
+      aster: '56',
+    }),
+    coins: Object.freeze({
+      USDT: Object.freeze({ contract: '0x55d398326f99059fF775485246999027B3197955', decimals: 18 }),
     }),
     ccxtCode: 'BEP20',
     defaultRpc: 'https://bsc-dataseed.bnbchain.org',
@@ -60,6 +71,12 @@ export const NETWORKS = Object.freeze({
       kucoin: 'arbitrum',
       mexc: 'ARB',
       whitebit: 'ARBITRUM',
+      hyperliquid: 'Arbitrum',
+      aster: '42161',
+    }),
+    coins: Object.freeze({
+      USDT: Object.freeze({ contract: '0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9', decimals: 6 }),
+      USDC: Object.freeze({ contract: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831', decimals: 6 }),
     }),
     ccxtCode: 'ARBITRUM',
     defaultRpc: 'https://arb1.arbitrum.io/rpc',
@@ -88,6 +105,37 @@ export function rpcUrl(network, env = process.env) {
   const override = env[network.rpcEnv];
   return typeof override === 'string' && override.length > 0 ? override : network.defaultRpc;
 }
+
+/** Decision 7: the coin an exchange's plans move: USDC for Hyperliquid, USDT for the nine others. */
+export function coinOf(exchange) {
+  return exchange === 'hyperliquid' ? 'USDC' : 'USDT';
+}
+
+/** The token `symbol` on `network` as a plan's `token` object {symbol, contract, decimals}, or null when not listed. */
+export function tokenOf(network, symbol) {
+  const coin = network?.coins?.[symbol];
+  return coin ? { symbol, contract: coin.contract, decimals: coin.decimals } : null;
+}
+
+/**
+ * Whether a plan's `token` object is exactly a token of `network` (its symbol, contract and decimals as the network
+ * table lists them). Every top-up and withdrawal record is checked with it.
+ */
+export function isNetworkToken(network, token) {
+  const known = token && typeof token === 'object' ? tokenOf(network, token.symbol) : null;
+  return Boolean(known && token.contract === known.contract && token.decimals === known.decimals);
+}
+
+/** HyperEVM (decision 24): read only, for the CCTP proofs of a Hyperliquid top-up. */
+export const HYPEREVM = Object.freeze({
+  key: 'hyperevm',
+  label: 'HyperEVM',
+  chainId: 999,
+  nativeSymbol: 'HYPE',
+  explorer: 'https://hyperevmscan.io/tx/',
+  defaultRpc: 'https://rpc.hyperliquid.xyz/evm',
+  rpcEnv: 'FUNDKIT_RPC_HYPEREVM',
+});
 
 export function explorerLink(network, hash) {
   return `${network.explorer}${hash}`;

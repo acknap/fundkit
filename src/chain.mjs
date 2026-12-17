@@ -115,16 +115,21 @@ export function createChain(network, { env = process.env } = {}) {
       }
     },
 
-    tokenDecimals() {
-      return read('the USDT decimals', () =>
-        client.readContract({ address: network.usdt, abi: erc20Abi, functionName: 'decimals' }),
+    // `token` (spec "Hyperliquid and Aster in fundkit" v2, decision 7): a plan's token object; USDT when omitted.
+    tokenDecimals(token = null) {
+      return read(`the ${token?.symbol ?? 'USDT'} decimals`, () =>
+        client.readContract({
+          address: token?.contract ?? network.usdt,
+          abi: erc20Abi,
+          functionName: 'decimals',
+        }),
       );
     },
 
-    tokenBalance(owner) {
-      return read('the USDT balance', () =>
+    tokenBalance(owner, token = null) {
+      return read(`the ${token?.symbol ?? 'USDT'} balance`, () =>
         client.readContract({
-          address: network.usdt,
+          address: token?.contract ?? network.usdt,
           abi: erc20Abi,
           functionName: 'balanceOf',
           args: [owner],
@@ -158,10 +163,20 @@ export function createChain(network, { env = process.env } = {}) {
       });
     },
 
-    /** Gas for transfer(to, amount) from `from`; throws the viem error on failure. */
-    estimateTransferGas({ from, to, amountUnits }) {
+    /** Gas for transfer(to, amount) of `token` (USDT when omitted) from `from`; throws the viem error on failure. */
+    estimateTransferGas({ from, to, amountUnits, token = null }) {
       const data = encodeFunctionData({ abi: erc20Abi, functionName: 'transfer', args: [to, amountUnits] });
-      return client.estimateGas({ account: from, to: network.usdt, data });
+      return client.estimateGas({ account: from, to: token?.contract ?? network.usdt, data });
+    },
+
+    /** The block of `blockNumber` (its timestamp), for the CCTP proofs. */
+    block(blockNumber) {
+      return read('a block', () => client.getBlock({ blockNumber: BigInt(blockNumber) }));
+    },
+
+    /** A view call: `readContract` with the RPC_UNAVAILABLE hold of every read. */
+    call(what, request) {
+      return read(what, () => client.readContract(request));
     },
 
     /**

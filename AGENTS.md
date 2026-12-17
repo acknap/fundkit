@@ -2,7 +2,9 @@
 
 fundkit: an MCP server (Node.js >= 22, ES modules) that tops up the owner's Binance, Bybit, OKX, Gate, Bitget,
 KuCoin, MEXC and WhiteBIT accounts with USDT from one EVM hot wallet, moves USDT between each exchange's
-deposit and trading accounts (Phase B), and withdraws USDT from each exchange to the hot wallet (Phase C).
+deposit and trading accounts (Phase B), and withdraws USDT from each exchange to the hot wallet (Phase C); since 0.3.0
+also Hyperliquid (USDC, Arbitrum One, Circle CCTP) and Aster (USDT, two-step routes through the Aster wallet), each
+with an exchange wallet of its own (spec "Hyperliquid and Aster in fundkit" v3).
 README.md is the short overview; behaviour,
 tools and codes are in [docs/reference.md](docs/reference.md), secrets in [docs/secrets.md](docs/secrets.md), the
 owner's procedures in [docs/troubleshooting.md](docs/troubleshooting.md), and tests and dependencies in
@@ -63,9 +65,24 @@ owner's procedures in [docs/troubleshooting.md](docs/troubleshooting.md), and te
 - `src/chain.mjs`: viem public client per network (reads, including the native-coin balance, one broadcast,
   receipts), no retries; `gasLimitFor` and `maxNetworkFee` are the fee strategy (estimate × 1.2, × maxFeePerGas or
   gasPrice).
-- `src/signer/child.mjs`: the only process that holds the hot-wallet key (`HOT_WALLET_PRIVATE_KEY` from Doppler,
-  with the optional `HOT_WALLET_EVM_ADDRESS`); signs only ERC-20 `transfer` on a configured chain id and token, and
-  nothing while `HOT_WALLET_EVM_ADDRESS` is set and differs from the key's address (`WALLET_ADDRESS_MISMATCH`). `src/signer/client.mjs` spawns and talks to it.
+- `src/signer/child.mjs`: the only process that holds a wallet key: the hot-wallet key (`HOT_WALLET_PRIVATE_KEY` from
+  Doppler, with the optional `HOT_WALLET_EVM_ADDRESS`) and, when present, the Hyperliquid, Aster and Aster API wallet
+  keys (`<EXCHANGE>_WALLET_PRIVATE_KEY`, `ASTER_API_WALLET_PRIVATE_KEY`, each with its optional address secret). It
+  signs only what decision 5 of that spec allows (docs/reference.md, section "Hyperliquid and Aster"): ERC-20 USDT
+  `transfer` on a configured chain (the Aster wallet only to the Aster vault or the hot wallet; the Hyperliquid wallet
+  none), the CCTP deposit it builds itself (`src/cctp.mjs`), `withdraw3` to the hot wallet, the Aster withdrawal and the
+  Aster request signatures of `src/aster.mjs` SIGNED_REQUESTS; nothing with a wallet whose address secret differs from
+  its key (`WALLET_ADDRESS_MISMATCH`). Its ready message names the exchange wallets by address. `src/signer/client.mjs`
+  spawns and talks to it.
+- Hyperliquid: `src/hyperliquid.mjs` (the withdraw3 action), `src/venues/hyperliquid-info.mjs` (info reads by address,
+  the one exchange POST), `src/venues/hyperliquid.mjs` (top-up: the Circle fee and the route), `src/cctp.mjs` (the
+  addresses and the deposit call, read back by `depositProblems`), `src/circle.mjs` (the Circle API), `src/cctp-proofs.mjs`
+  (the four proofs of a credit), `src/transfers/hyperliquid.mjs` (balances; no transfer needed),
+  `src/withdrawals/hyperliquid.mjs`.
+- Aster: `src/aster.mjs` (vaults, typed data, the signed requests), `src/venues/aster-api.mjs` (signed requests sent with
+  ccxt as the HTTP client; its documented refusal codes), `src/venues/aster.mjs` (top-up: the two steps and the
+  credit), `src/transfers/aster.mjs`, `src/withdrawals/aster.mjs`. `src/wallet-transfer.mjs`: step 2 of an Aster route,
+  one transfer from the Aster wallet with its own nonce reservation, journal and single broadcast.
 - `src/inspect.mjs`: `fundkit inspect <planId>` (and a transfer or withdrawal id), a read-only report of one record for the owner (opens the
   journal with `readOnly`: creates no directory; signed bytes only for an intact record; for a damaged one the
   same `possiblySent`, `verified`, damage and journaled hash as `topup_status`).
@@ -193,6 +210,19 @@ owner's procedures in [docs/troubleshooting.md](docs/troubleshooting.md), and te
   (`ADDRESS_NOT_USED`, then `INVALID_PARAM_VALUE`, nothing debited). Bybit and Bitget refused while the address-book
   entry was lowercase and accepted the mixed-case (EIP-55) form fundkit sends (Bybit documents the address as case
   sensitive; for Bitget observed, not documented); the owner saves the address exactly as fundkit reports it.
+- Hyperliquid and Aster (spec "Hyperliquid and Aster in fundkit" v3): an exchange-wallet key is a secret like the hot-wallet
+  key (`tests/leak.test.mjs` sweeps for all four keys); no card ever asks for a wallet key. Aster needs two keys: only the
+  key of its API wallet, which the owner creates and approves on the Aster site, signs Aster V3 requests (Aster answers any
+  other signer -1000, `No agent found`); without it every Aster call is `CREDENTIALS_NEEDED` before anything is planned,
+  signed or sent, and a top-up reads the Aster balance once before its card (-1000 refuses the plan, -5050, no deposit yet,
+  does not). A Hyperliquid top-up is one
+  CCTP transaction under every rule of a top-up above; `credited` only when the four proofs of `src/cctp-proofs.mjs`
+  agree and its ledger entry is journaled as the plan's (`hyperCore`); fundkit never relays a CCTP message. A step 2 of
+  an Aster route (`step2` of the plan or withdrawal record) follows the same rules as a hot-wallet transaction: the Aster
+  wallet's lock for the chain, a nonce above every other journaled Aster-wallet transaction (top-ups and withdrawals) and
+  never while one is unmined, the reservation journaled before signing, the signed transaction journaled and read back
+  before its one broadcast, never sent again; it is signed only after step 1's arrival is proved on chain. The Aster
+  wallet's native coin is checked before step 1.
 - Pin dependencies exactly.
 - README.md stays at most 150 lines; reference material goes to `docs/`. Code points to a documentation section as
   `docs/<file>.md, section "<heading>"`; `tests/docs-links.test.mjs` checks those pointers and every relative link

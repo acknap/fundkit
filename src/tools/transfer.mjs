@@ -3,6 +3,7 @@
 
 import { z } from 'zod';
 import { EXCHANGE_CHOICES, exchangeLabel, normalizeExchange } from '../credentials/exchanges.mjs';
+import { coinOf } from '../networks.mjs';
 import { hold, isHold } from '../errors.mjs';
 import { redact } from '../log.mjs';
 import { jsonResult } from '../result.mjs';
@@ -98,6 +99,9 @@ export function createTransferTools({ credentials, journal, adapterFor, log, now
     });
     if (needed) return needed;
     const label = exchangeLabel(exchange);
+    // Spec "Hyperliquid and Aster in fundkit" v2, decision 8: the amount fields name the exchange's coin
+    // (availableUSDC and transferableUSDC for Hyperliquid; availableUSDT and transferableUSDT for the others).
+    const coin = coinOf(exchange);
     let context;
     try {
       context = await adapter.detect();
@@ -132,13 +136,13 @@ export function createTransferTools({ credentials, journal, adapterFor, log, now
       modeText: context.modeText,
       deposit: {
         account: context.deposit,
-        availableUSDT: deposit.amount,
+        [`available${coin}`]: deposit.amount,
         field: deposit.field,
         ...deposit.problem,
       },
       trading: {
         account: context.trading,
-        transferableUSDT: trading.amount,
+        [`transferable${coin}`]: trading.amount,
         field: trading.field,
         ...trading.problem,
       },
@@ -147,7 +151,7 @@ export function createTransferTools({ credentials, journal, adapterFor, log, now
             spot: {
               account: spotAccount,
               label: 'spot account',
-              availableUSDT: spot.amount,
+              [`available${coin}`]: spot.amount,
               field: spot.field,
               ...spot.problem,
             },
@@ -391,7 +395,8 @@ export function registerTransferTools(server, tools) {
         "Read one of the owner's exchange accounts: the detected account mode, the deposit and trading account " +
         'names, the USDT available in the deposit account, the USDT transferable out of the trading account, and ' +
         'whether a transfer between them is needed in this mode; for KuCoin Classic also the USDT available in ' +
-        'the spot account (TRADE). Moves nothing.',
+        'the spot account (TRADE). Hyperliquid reports USDC (availableUSDC, transferableUSDC) and needs no transfer; ' +
+        'Aster reports its spot (deposit) and perpetual (trading) accounts. Moves nothing.',
       inputSchema: { exchange: z.string().describe(EXCHANGE_CHOICES) },
     },
     async (args) => jsonResult(await tools.balances(args)),

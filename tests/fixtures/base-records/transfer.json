@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "kind": "transfer",
+  "transferId": "tr-0123456789abcdef0123456789abcdef",
+  "exchange": "bybit",
+  "mode": "unified",
+  "direction": "to_trading",
+  "from": "FUND",
+  "to": "UNIFIED",
+  "amount": "3",
+  "requested": "3",
+  "limit": {
+    "amount": "10",
+    "field": "transferBalance"
+  },
+  "clientId": "01234567-89ab-cdef-0123-456789abcdef",
+  "createdAt": "2026-12-10T12:00:00.000Z",
+  "origin": null,
+  "state": "done",
+  "outcome": {
+    "state": "done",
+    "exchangeId": "01234567-89ab-cdef-0123-456789abcdef",
+    "checkedAt": "2026-12-10T12:00:01.000Z"
+  }
+}

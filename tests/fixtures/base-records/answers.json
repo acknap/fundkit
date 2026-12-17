@@ -1,0 +1,56 @@
+{
+  "topup_status": {
+    "status": "credited",
+    "amount": "2.5",
+    "exchangeStatus": {
+      "field": "status",
+      "value": 1,
+      "text": "success"
+    },
+    "planId": "tp-d302ed6ed1eab6c072821d3e31a4eaf9",
+    "txHash": "0x98531e70b7275ea23e2b3a7276d01fd9fa1dfe6050ccbdebd0b25cf4cdda8152",
+    "explorer": "https://bscscan.com/tx/0x98531e70b7275ea23e2b3a7276d01fd9fa1dfe6050ccbdebd0b25cf4cdda8152",
+    "broadcast": "broadcast",
+    "onChain": {
+      "mined": true,
+      "receiptVisible": true,
+      "success": true,
+      "blockNumber": "1234"
+    },
+    "then": {
+      "status": "fixture",
+      "note": "the automatic transfer is not part of this fixture"
+    }
+  },
+  "exchange_transfer_status": {
+    "status": "done",
+    "transferId": "tr-0123456789abcdef0123456789abcdef",
+    "exchange": "bybit",
+    "mode": "unified",
+    "direction": "to_trading",
+    "from": "FUND",
+    "to": "UNIFIED",
+    "amount": "3",
+    "journaledAt": "2026-12-10T12:00:00.000Z",
+    "exchangeId": "01234567-89ab-cdef-0123-456789abcdef",
+    "message": "Bybit moved 3 USDT from FUND to UNIFIED."
+  },
+  "withdraw_status": {
+    "status": "arrived",
+    "withdrawalId": "wd-0123456789abcdef0123456789abcdef",
+    "exchange": "okx",
+    "network": "arbitrum",
+    "hotWallet": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+    "amount": "4",
+    "fee": "0.1",
+    "feeMode": "on_top",
+    "journaledAt": "2026-12-10T12:00:30.000Z",
+    "exchangeId": "12345",
+    "txHash": "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+    "explorer": "https://arbiscan.io/tx/0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+    "arrivedAmount": "4",
+    "message": "4 USDT arrived in the hot wallet 0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266 on Arbitrum One (transaction 0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd, read on chain)."
+  },
+  "topupCard": "Send 2.5 USDT to your Binance account\nNetwork: BNB Smart Chain (BEP20) · deposit address 0x5aAeb6…eAed\nNetwork fee up to 0.0001 BNB (hot wallet has 1 BNB)\nThen: move the credited USDT to the Binance trading account (FUTURES)\n\nDetails:\nConfirm top-up tp-d302ed6ed1eab6c072821d3e31a4eaf9 (valid until 2026-12-10T12:15:00.000Z)\nFrom hot wallet: 0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266\nTo: your Binance account (binance)\nNetwork: BNB Smart Chain (BEP20), chain id 56\nToken: USDT contract 0x55d398326f99059fF775485246999027B3197955 (18 decimals)\nDeposit address: 0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed\n  read from: Binance GET /sapi/v1/capital/deposit/address\n  read at (UTC): 2026-12-10T12:00:00.000Z\n  memo/tag: none\nAmount: 2.5 USDT (2500000000000000000 token units)\nHot-wallet USDT balance on BNB Smart Chain (BEP20): 10 USDT\nHot-wallet BNB on BNB Smart Chain: 1 BNB; network fee up to 0.0001 BNB\nDestination deposit minimum: 0.01 USDT (depositMin).\nCreated: 2026-12-10T12:00:00.000Z; expires: 2026-12-10T12:15:00.000Z\nPlan hash: sha256:005e8a50ffd3c6d6ba466a97dfd7eecc6ff5e6a9e8b75c62ef5c3abdb78860d5\nOne on-chain transfer only. The network fee is paid in the native coin from the hot wallet. Declining or closing this card sends nothing.",
+  "withdrawalCard": "Withdraw 4 USDT from your OKX funding account to your hot wallet\nNetwork: Arbitrum One · to 0xf39Fd6…2266 (your hot wallet)\nOKX fee: 0.1 USDT on top (debits 4.1 USDT)\n\nDetails:\nConfirm withdrawal wd-0123456789abcdef0123456789abcdef (valid until 2026-12-10T12:15:00.000Z)\nFrom: your OKX funding account (6; account mode Classic)\nTo: your hot wallet 0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266\nNetwork: Arbitrum One, chain id 42161 (OKX chain USDT-Arbitrum One)\nToken: USDT contract 0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9 (6 decimals)\nAmount: 4 USDT\nOKX fee: 0.1 USDT (fee, read 2026-12-10T12:00:00.000Z); OKX takes the fee on top (amt is what arrives)\nAvailable in the funding account: 20 USDT (availBal, read 2026-12-10T12:00:00.000Z)\nMinimum withdrawal: 1 USDT (minWd)\nCreated: 2026-12-10T12:00:00.000Z; expires: 2026-12-10T12:15:00.000Z\nPlan hash: sha256:0ae17936a274583ad3b573cc18292d1afbdc954332cc3f2a0424f9141d8bec92\nOne withdrawal only. Declining or closing this card sends nothing."
+}

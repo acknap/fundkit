@@ -25,7 +25,9 @@ import {
   parseTransaction,
   recoverTransactionAddress,
 } from 'viem';
-import { NETWORKS } from './networks.mjs';
+import { ASTER_VAULTS } from './aster.mjs';
+import { depositProblems } from './cctp.mjs';
+import { isNetworkToken, NETWORKS } from './networks.mjs';
 import { planHash } from './plan.mjs';
 
 /** Journal states before any signing attempt: nothing can have been sent. */
@@ -41,6 +43,16 @@ export const JOURNALED_HASH_SOURCE =
 const UNITS = /^[1-9]\d*$/;
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+/**
+ * The token contract a plan's transaction must call: the plan's own token when it is a token of its network (spec
+ * "Hyperliquid and Aster in fundkit" v2, decision 8), else the network's USDT contract, as for every record written
+ * before (their token is that USDT).
+ */
+export function planTokenContract(plan, network) {
+  if (!network) return null;
+  return isObject(plan) && isNetworkToken(network, plan.token) ? plan.token.contract : network.usdt;
+}
 
 /** The decoded signed transaction and its hash, or null when `raw` does not decode. */
 function decodeRaw(raw) {
@@ -130,6 +142,7 @@ function checkPlan(id, record, fail) {
  */
 async function checkTx(record, network, fail) {
   const { plan, tx } = record;
+  if (isObject(plan) && plan.route?.kind === 'cctp') return checkCctpTx(record, network, fail);
   if (!isObject(tx)) {
     fail('tx', `is missing, but the record is journaled as ${JSON.stringify(record.state ?? null)}`);
     return null;
@@ -157,8 +170,9 @@ async function checkTx(record, network, fail) {
   if (!signer || signer.toLowerCase() !== wallet) {
     fail('tx.raw.signer', "is not the plan's hot wallet (the signature or a signed field changed)");
   }
-  if (!network || decoded.tx.to?.toLowerCase() !== network.usdt.toLowerCase()) {
-    fail('tx.raw.to', "is not the plan's USDT contract");
+  const contract = planTokenContract(plan, network);
+  if (!contract || decoded.tx.to?.toLowerCase() !== contract.toLowerCase()) {
+    fail('tx.raw.to', "is not the plan's token contract");
   }
   if ((decoded.tx.value ?? 0n) !== 0n) fail('tx.raw.value', 'is not 0');
   let call = null;
@@ -181,6 +195,142 @@ async function checkTx(record, network, fail) {
     fail('tx.raw.amount', "is not the plan's amount");
   }
   return out;
+}
+
+/**
+ * Decision 18: the checks of a Hyperliquid plan's journaled CCTP deposit. Every field of the signed call is checked
+ * against the plan (src/cctp.mjs depositProblems): the recipient is the plan's Hyperliquid wallet, both amounts the
+ * plan's amount, the maximum fee the plan's, the signer and the authorization the hot wallet's.
+ */
+async function checkCctpTx(record, network, fail) {
+  const { plan, tx } = record;
+  if (!isObject(tx)) {
+    fail('tx', `is missing, but the record is journaled as ${JSON.stringify(record.state ?? null)}`);
+    return null;
+  }
+  const recordedHash = typeof tx.hash === 'string' && HASH.test(tx.hash) ? tx.hash : null;
+  if (!recordedHash) fail('tx.hash', 'is missing or not a transaction hash');
+  const decoded = tx.raw === undefined ? null : decodeRaw(tx.raw);
+  if (!decoded) {
+    fail('tx.raw', tx.raw === undefined ? 'is missing' : 'does not decode as a signed transaction');
+    return null;
+  }
+  if (recordedHash && recordedHash.toLowerCase() !== decoded.hash.toLowerCase()) {
+    fail('tx.hash', 'is not the hash of tx.raw (one of them changed after it was journaled)');
+  }
+  const signer = await signerOf(tx.raw);
+  if (!network || decoded.tx.chainId !== network.chainId) {
+    fail('tx.raw.chainId', `is ${decoded.tx.chainId}, not the plan's chain id`);
+  }
+  const route = plan.route;
+  if (
+    typeof plan.depositAddress?.address !== 'string' ||
+    typeof route.recipient !== 'string' ||
+    plan.depositAddress.address.toLowerCase() !== route.recipient.toLowerCase()
+  ) {
+    fail('plan.route', "names another recipient than the plan's Hyperliquid wallet");
+  }
+  const { problems, decoded: call } = await depositProblems(tx.raw, {
+    hotWallet: plan.hotWallet,
+    recipient: route.recipient,
+    amountUnits: UNITS.test(String(plan.amountUnits)) ? plan.amountUnits : '0',
+    maxFeeUnits: /^\d+$/.test(String(route.maxFeeUnits)) ? route.maxFeeUnits : '0',
+    signedBy: signer ?? '0x0',
+  });
+  for (const problem of problems) {
+    const [field, ...rest] = problem.split(' ');
+    fail(
+      field.startsWith('tx.') ? field : 'tx.raw.deposit',
+      field.startsWith('tx.') ? rest.join(' ') : problem,
+    );
+  }
+  return {
+    ...decoded,
+    signer,
+    recipient: call?.hook?.recipient ?? null,
+    amountUnits: call?.call ? String(call.call.deposit.amount) : null,
+  };
+}
+
+/**
+ * Decisions 10, 12 and 13: the checks of an Aster plan's step 2 (`record.step2`), when present: its nonce reservation
+ * is bound to this plan, its chain and the Aster wallet; once signed, its transaction decodes, hashes to the journaled
+ * hash, was signed by the plan's Aster wallet on the plan's chain and is exactly the USDT transfer of the plan's
+ * amount to the Aster vault of that chain, with the reserved nonce. Returns what it decodes to.
+ */
+async function checkStep2(id, record, network, fail) {
+  const { plan, step2 } = record;
+  if (step2 === undefined) return null;
+  if (!isObject(step2) || plan?.route?.kind !== 'aster') {
+    fail('step2', 'is present, but the plan is not an Aster plan with two steps');
+    return null;
+  }
+  const wallet = typeof plan.route.wallet === 'string' ? plan.route.wallet.toLowerCase() : null;
+  const reservation = step2.nonceReservation;
+  if (
+    !isObject(reservation) ||
+    reservation.planId !== id ||
+    reservation.planHash !== plan.hash ||
+    !network ||
+    reservation.chainId !== network.chainId ||
+    typeof reservation.wallet !== 'string' ||
+    reservation.wallet.toLowerCase() !== wallet ||
+    !Number.isSafeInteger(reservation.nonce) ||
+    reservation.nonce < 0
+  ) {
+    fail('step2.nonceReservation', "is not bound to this plan, its chain and the plan's Aster wallet");
+  }
+  if (!['reserved', 'signed', 'broadcast', 'unknown'].includes(step2.state)) {
+    fail('step2.state', `is ${JSON.stringify(step2.state ?? null)}`);
+  }
+  if (step2.state === 'reserved') {
+    if (step2.tx !== undefined) fail('step2.tx', 'is present, but step 2 is journaled as reserved');
+    return null;
+  }
+  const tx = step2.tx;
+  if (!isObject(tx)) {
+    fail('step2.tx', 'is missing');
+    return null;
+  }
+  const decoded = decodeRaw(tx.raw);
+  if (!decoded) {
+    fail('step2.tx.raw', 'does not decode as a signed transaction');
+    return null;
+  }
+  if (typeof tx.hash !== 'string' || tx.hash.toLowerCase() !== decoded.hash.toLowerCase()) {
+    fail('step2.tx.hash', 'is not the hash of step2.tx.raw');
+  }
+  const signer = await signerOf(tx.raw);
+  if (!signer || signer.toLowerCase() !== wallet) {
+    fail('step2.tx.raw.signer', "is not the plan's Aster wallet");
+  }
+  if (!network || decoded.tx.chainId !== network.chainId) {
+    fail('step2.tx.raw.chainId', "is not the plan's chain id");
+  }
+  const contract = planTokenContract(plan, network);
+  if (!contract || decoded.tx.to?.toLowerCase() !== contract.toLowerCase()) {
+    fail('step2.tx.raw.to', "is not the plan's token contract");
+  }
+  if ((decoded.tx.value ?? 0n) !== 0n) fail('step2.tx.raw.value', 'is not 0');
+  let call = null;
+  try {
+    call = decodeFunctionData({ abi: erc20Abi, data: decoded.tx.data });
+  } catch {
+    call = null;
+  }
+  const vault = network ? ASTER_VAULTS[network.chainId] : null;
+  if (!call || call.functionName !== 'transfer') {
+    fail('step2.tx.raw.function', 'is not an ERC-20 transfer');
+  } else {
+    if (!vault || String(call.args[0]).toLowerCase() !== vault.toLowerCase()) {
+      fail('step2.tx.raw.recipient', "is not the Aster vault of the plan's network");
+    }
+    if (String(call.args[1]) !== plan.amountUnits) fail('step2.tx.raw.amount', "is not the plan's amount");
+  }
+  if (isObject(reservation) && decoded.tx.nonce !== reservation.nonce) {
+    fail('step2.nonceReservation', "nonce is not step 2's signed nonce");
+  }
+  return { ...decoded, signer };
 }
 
 /**
@@ -249,7 +399,8 @@ async function checkRecord(id, record) {
     decoded = await checkTx(record, network, fail);
     checkReservation(id, record, network, decoded, { required: true }, fail);
   }
-  return { failed, planVerified, network, decoded };
+  const step2 = await checkStep2(id, record, network, fail);
+  return { failed, planVerified, network, decoded, step2 };
 }
 
 /** One failed check in words. */
@@ -343,7 +494,7 @@ export async function inspectRecord(entry) {
   // A misnamed file is checked as a record of the plan it names (its name is damage of its own).
   const claimed = entry.misnamed && isObject(record) && isObject(record.plan) ? record.plan.planId : id;
   const checked = await checkRecord(claimed, record);
-  const { planVerified, network, decoded } = checked;
+  const { planVerified, network, decoded, step2 } = checked;
   const failed = [...named, ...checked.failed];
   if (failed.length > 0) {
     const tx = isObject(record) && isObject(record.tx) ? record.tx : null;
@@ -376,7 +527,21 @@ export async function inspectRecord(entry) {
     nonce: decoded ? record.nonceReservation.nonce : null,
     // The verified transfer (null before signing): the plan's token, recipient and amount.
     transfer: decoded
-      ? { token: network.usdt, recipient: decoded.recipient, amountUnits: decoded.amountUnits }
+      ? {
+          token: planTokenContract(record.plan, network),
+          recipient: decoded.recipient,
+          amountUnits: decoded.amountUnits,
+        }
+      : null,
+    // Decision 12: an Aster plan's step 2 as journaled and verified ({wallet, chainId, nonce, hash, state}), or null.
+    step2: record.step2
+      ? {
+          wallet: getAddress(record.plan.route.wallet.toLowerCase()),
+          chainId: network.chainId,
+          nonce: record.step2.nonceReservation.nonce,
+          hash: step2 ? step2.hash : null,
+          state: record.step2.state,
+        }
       : null,
   };
 }

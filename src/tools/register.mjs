@@ -9,14 +9,19 @@ export function registerTopupTools(server, tools) {
     'topup_prepare',
     {
       description:
-        "Plan a USDT top-up of the owner's own Binance, Bybit, OKX, Gate, Bitget, KuCoin, MEXC or WhiteBIT account " +
-        'from the fundkit hot wallet. Reads the ' +
-        "deposit address from the exchange account, and the hot wallet's USDT balance, its native coin " +
+        "Plan a top-up of the owner's own Binance, Bybit, OKX, Gate, Bitget, KuCoin, MEXC, WhiteBIT or Aster account " +
+        'with USDT, or Hyperliquid account with USDC (Arbitrum One, one Circle CCTP transaction), from the fundkit hot ' +
+        'wallet; an Aster top-up is two transfers (hot wallet to the Aster wallet, then to the Aster vault). Reads the ' +
+        "deposit address (or the exchange wallet) from the exchange account, and the hot wallet's token balance, its native coin " +
         '(BNB or ETH) and the network fee on the chosen network (that network only). Returns a plan (expires ' +
         'in 15 minutes) or a hold with the exact reason. Sends nothing.',
       inputSchema: {
         exchange: z.string().describe(EXCHANGE_CHOICES),
-        amount: z.string().describe('Exact decimal USDT amount, e.g. "2" or "10.5"'),
+        amount: z
+          .string()
+          .describe(
+            'Exact decimal amount of the exchange\'s coin (USDT; USDC for Hyperliquid), e.g. "2" or "10.5"',
+          ),
         network: z.string().optional().describe('bsc or arbitrum; omit to use the first enabled one'),
         thenToTrading: z
           .boolean()
@@ -49,7 +54,8 @@ export function registerTopupTools(server, tools) {
       description:
         "Status of a sent top-up: the on-chain receipt and the exchange's deposit record matched by " +
         'transaction hash: pending, credited (amount; depositLocked while Binance has not unlocked it yet), held ' +
-        '(the exchange status text) or failed; `then`: the automatic transfer to the trading account.',
+        '(the exchange status text) or failed; `then`: the automatic transfer to the trading account. Hyperliquid: ' +
+        "credited only when the four CCTP proofs agree. Aster: sends step 2 once when step 1's receipt shows it arrived.",
       inputSchema: { planId: z.string() },
     },
     async (args) => jsonResult(await tools.status(args)),

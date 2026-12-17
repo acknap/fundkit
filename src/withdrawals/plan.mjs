@@ -2,6 +2,7 @@
 // 15-minute expiry, and the text of its confirmation card.
 
 import { formatUnits, subtractDecimal } from '../amount.mjs';
+import { coinOf, tokenOf } from '../networks.mjs';
 import { PLAN_TTL_MS, planHash } from '../plan.mjs';
 import { newWithdrawalId } from './record.mjs';
 
@@ -43,8 +44,12 @@ export function buildWithdrawalPlan({
   hotWallet,
   amount,
   available,
+  route = null,
   now,
 }) {
+  // Spec "Hyperliquid and Aster in fundkit" v2, decision 8: the token is the exchange's coin on the network (USDT, or
+  // USDC for Hyperliquid); no field of a USDT plan changes.
+  const token = tokenOf(network, coinOf(exchange));
   const plan = {
     withdrawalId,
     createdAt: new Date(now).toISOString(),
@@ -61,7 +66,7 @@ export function buildWithdrawalPlan({
       chainId: network.chainId,
       exchangeChain: config.chain,
     },
-    token: { symbol: 'USDT', contract: network.usdt, decimals: network.decimals },
+    token: { symbol: token.symbol, contract: token.contract, decimals: token.decimals },
     hotWallet,
     amount,
     fee: config.fee,
@@ -75,6 +80,9 @@ export function buildWithdrawalPlan({
     minimum: { value: config.minimum, field: config.minimumField },
     precision: config.precision,
     feeReadAt: config.readAt,
+    // Decision 14: present only for an Aster plan ({kind: 'aster', wallet, walletGas}): step 1 pays the Aster wallet,
+    // step 2 moves what arrived from it to the hot wallet. Part of the hash.
+    ...(route ? { route } : {}),
   };
   plan.hash = planHash(plan);
   return plan;
@@ -84,32 +92,54 @@ export function buildWithdrawalPlan({
 function summaryLines(plan) {
   const { hotWallet: address } = plan;
   const label = plan.exchangeLabel;
+  const coin = plan.token.symbol;
   const feeLine =
     plan.feeMode === 'on_top' || plan.feeMode === 'deducted'
-      ? `${label} fee: ${plan.fee} USDT on top (debits ${plan.debit} USDT)`
-      : `${label} fee: ${plan.fee} USDT; its documentation does not say whether it is added or taken from the ` +
-        `amount, so ${plan.amount} or ${subtractDecimal(plan.amount, plan.fee)} USDT arrives`;
-  return [
-    `Withdraw ${plan.amount} USDT from your ${label} ${plan.sourceAccountLabel} account to your hot wallet`,
+      ? `${label} fee: ${plan.fee} ${coin} on top (debits ${plan.debit} ${coin})`
+      : `${label} fee: ${plan.fee} ${coin}; its documentation does not say whether it is added or taken from the ` +
+        `amount, so ${plan.amount} or ${subtractDecimal(plan.amount, plan.fee)} ${coin} arrives`;
+  const lines = [
+    `Withdraw ${plan.amount} ${coin} from your ${label} ${plan.sourceAccountLabel} account to your hot wallet`,
     `Network: ${plan.network.label} · to ${address.slice(0, 8)}…${address.slice(-4)} (your hot wallet)`,
     feeLine,
   ];
+  if (plan.route?.kind === 'aster') {
+    const { wallet, walletGas } = plan.route;
+    lines.push(
+      `Two steps: ${label} pays your Aster wallet ${wallet.slice(0, 8)}…${wallet.slice(-4)}, then the Aster wallet sends ` +
+        `what arrived to the hot wallet (network fee up to ${walletGas.estimatedFee} ${walletGas.symbol}; the Aster ` +
+        `wallet has ${walletGas.balance} ${walletGas.symbol})`,
+    );
+  }
+  return lines;
 }
 
 function detailsLines(plan) {
+  const coin = plan.token.symbol;
   return [
     `Confirm withdrawal ${plan.withdrawalId} (valid until ${plan.expiresAt})`,
     `From: your ${plan.exchangeLabel} ${plan.sourceAccountLabel} account (${plan.sourceAccount}; account mode ${plan.modeText})`,
     `To: your hot wallet ${plan.hotWallet}`,
     `Network: ${plan.network.label}, chain id ${plan.network.chainId} (${plan.exchangeLabel} chain ${plan.network.exchangeChain})`,
     `Token: ${plan.token.symbol} contract ${plan.token.contract} (${plan.token.decimals} decimals)`,
-    `Amount: ${plan.amount} USDT`,
-    `${plan.exchangeLabel} fee: ${plan.fee} USDT (${plan.feeField}, read ${plan.feeReadAt}); ${plan.feeModeText}`,
-    `Available in the ${plan.sourceAccountLabel} account: ${plan.available.amount} USDT (${plan.available.field}, read ${plan.available.readAt})`,
-    `Minimum withdrawal: ${plan.minimum.value} USDT (${plan.minimum.field})`,
+    `Amount: ${plan.amount} ${coin}`,
+    `${plan.exchangeLabel} fee: ${plan.fee} ${coin} (${plan.feeField}, read ${plan.feeReadAt}); ${plan.feeModeText}`,
+    `Available in the ${plan.sourceAccountLabel} account: ${plan.available.amount} ${coin} (${plan.available.field}, read ${plan.available.readAt})`,
+    `Minimum withdrawal: ${plan.minimum.value} ${coin} (${plan.minimum.field})`,
+    ...(plan.route?.kind === 'aster'
+      ? [
+          `Step 1: ${plan.exchangeLabel} withdraws to your Aster wallet ${plan.route.wallet}`,
+          `Step 2: your Aster wallet ${plan.route.wallet} transfers the amount that arrived to the hot wallet ` +
+            `${plan.hotWallet}, once step 1 is proved on chain (network fee up to ${plan.route.walletGas.estimatedFee} ` +
+            `${plan.route.walletGas.symbol}, paid by the Aster wallet)`,
+        ]
+      : []),
     `Created: ${plan.createdAt}; expires: ${plan.expiresAt}`,
     `Plan hash: ${plan.hash}`,
-    'One withdrawal only. Declining or closing this card sends nothing.',
+    plan.route?.kind === 'aster'
+      ? 'One withdrawal and then one transfer from the Aster wallet: this card approves both. Declining or closing this ' +
+        'card sends nothing.'
+      : 'One withdrawal only. Declining or closing this card sends nothing.',
   ];
 }
 

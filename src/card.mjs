@@ -27,10 +27,12 @@ export function cardText(plan) {
  * which has no hotWalletGas). Values as the plan holds them: exact decimal strings, no rounding.
  */
 function summaryLines(plan) {
+  if (plan.route?.kind === 'cctp') return cctpSummary(plan);
+  if (plan.route?.kind === 'aster') return asterSummary(plan);
   const { address, memo } = plan.depositAddress;
   const memoPart = memo ? ` · memo ${memo}` : '';
   const lines = [
-    `Send ${plan.amount} USDT to your ${plan.exchangeLabel} account`,
+    `Send ${plan.amount} ${plan.token.symbol} to your ${plan.exchangeLabel} account`,
     `Network: ${plan.network.label} · deposit address ${address.slice(0, 8)}…${address.slice(-4)}${memoPart}`,
   ];
   if (plan.hotWalletGas) {
@@ -40,14 +42,95 @@ function summaryLines(plan) {
   if (plan.thenToTrading) {
     // Phase B, decision 7.
     lines.push(
-      `Then: move the credited USDT to the ${plan.exchangeLabel} trading account (${plan.thenToTrading.account})`,
+      `Then: move the credited ${plan.token.symbol} to the ${plan.exchangeLabel} trading account (${plan.thenToTrading.account})`,
     );
   }
   return lines;
 }
 
+const short = (address) => `${address.slice(0, 8)}…${address.slice(-4)}`;
+
+/**
+ * Spec "Hyperliquid and Aster in fundkit" v2, decision 18 (d): one transaction, the amount, the maximum fee, the
+ * Hyperliquid wallet as the recipient and the amount credited at most.
+ */
+function cctpSummary(plan) {
+  const { route } = plan;
+  const lines = [
+    `Send ${plan.amount} USDC to your Hyperliquid account by Circle CCTP: one transaction on ${plan.network.label}`,
+    `Recipient: your Hyperliquid wallet ${short(route.recipient)} (HyperCore perpetuals) · via CctpExtension ${short(route.contract)}`,
+    `Circle fee up to ${route.maxFee} USDC: at most ${route.creditedAtMost} USDC is credited`,
+  ];
+  if (plan.hotWalletGas) {
+    const { symbol, balance, estimatedFee } = plan.hotWalletGas;
+    lines.push(`Network fee up to ${estimatedFee} ${symbol} (hot wallet has ${balance} ${symbol})`);
+  }
+  return lines;
+}
+
+/** Decision 10: both steps of an Aster top-up, both recipients and both network fees. */
+function asterSummary(plan) {
+  const { route } = plan;
+  const hot = plan.hotWalletGas;
+  const own = route.walletGas;
+  return [
+    `Send ${plan.amount} USDT to your Aster account in two transfers on ${plan.network.label}`,
+    `Step 1: hot wallet → your Aster wallet ${short(route.wallet)} · network fee up to ${hot.estimatedFee} ${hot.symbol} ` +
+      `(hot wallet has ${hot.balance} ${hot.symbol})`,
+    `Step 2: Aster wallet → Aster vault ${short(route.vault)} · network fee up to ${own.estimatedFee} ${own.symbol} ` +
+      `(Aster wallet has ${own.balance} ${own.symbol})`,
+  ];
+}
+
+/** The route's own detail lines (absent for a plan of the eight exchanges). */
+function routeLines(plan) {
+  const { route } = plan;
+  if (route?.kind === 'cctp') {
+    return [
+      `Route: Circle CCTP fast transfer, one transaction from the hot wallet to CctpExtension ${route.contract} ` +
+        `(batchDepositForBurnWithAuth), burned on ${plan.network.label} and forwarded to HyperCore`,
+      `HyperCore recipient: your Hyperliquid wallet ${route.recipient} (dex ${route.dex}, perpetuals)`,
+      `Maximum Circle fee: ${route.maxFee} USDC (${route.maxFeeUnits} units; ${route.feeSource}, read ${route.feeReadAt})`,
+      `Credited at most: ${route.creditedAtMost} USDC (the amount minus the maximum fee)`,
+    ];
+  }
+  if (route?.kind === 'aster') {
+    const own = route.walletGas;
+    return [
+      `Route: two transfers on ${plan.network.label}, the same amount each`,
+      `  Step 1: from the hot wallet ${plan.hotWallet} to your Aster wallet ${route.wallet}`,
+      `  Step 2: from your Aster wallet ${route.wallet} to the Aster vault ${route.vault}, signed only after step 1 is ` +
+        'mined with success',
+      `Aster wallet ${own.symbol} on ${chainName(plan.network.label)}: ${own.balance} ${own.symbol}; step 2 network fee up to ` +
+        `${own.estimatedFee} ${own.symbol}`,
+    ];
+  }
+  return [];
+}
+
+/** The card's closing sentence. */
+function closing(plan) {
+  if (plan.route?.kind === 'aster') {
+    return (
+      'Two on-chain transfers: this card approves both. Each network fee is paid in the native coin of the wallet that ' +
+      'sends. Declining or closing this card sends nothing.'
+    );
+  }
+  if (plan.route?.kind === 'cctp') {
+    return (
+      'One on-chain transaction only (Circle CCTP). The network fee is paid in the native coin from the hot wallet. ' +
+      'Declining or closing this card sends nothing.'
+    );
+  }
+  return (
+    'One on-chain transfer only. The network fee is paid in the native coin from the hot wallet. ' +
+    'Declining or closing this card sends nothing.'
+  );
+}
+
 /** Every plan field, as the whole card showed it before D-C3; unchanged under `Details:`. */
 function detailsText(plan) {
+  const coin = plan.token.symbol;
   return [
     `Confirm top-up ${plan.planId} (valid until ${plan.expiresAt})`,
     `From hot wallet: ${plan.hotWallet}`,
@@ -55,21 +138,21 @@ function detailsText(plan) {
     `Network: ${plan.network.label}, chain id ${plan.network.chainId}`,
     `Token: ${plan.token.symbol} contract ${plan.token.contract} (${plan.token.decimals} decimals)`,
     ...(plan.tokenContractNote ? [plan.tokenContractNote] : []),
-    `Deposit address: ${plan.depositAddress.address}`,
+    `${plan.route ? 'Recipient' : 'Deposit address'}: ${plan.depositAddress.address}`,
     `  read from: ${plan.depositAddress.source}`,
     `  read at (UTC): ${plan.depositAddress.readAt}`,
     `  memo/tag: ${plan.depositAddress.memo ?? 'none'}`,
-    `Amount: ${plan.amount} USDT (${plan.amountUnits} token units)`,
+    `Amount: ${plan.amount} ${coin} (${plan.amountUnits} token units)`,
     // The balance on the plan's network only, never a total over networks (round 13).
-    `Hot-wallet USDT balance on ${plan.network.label}: ${plan.hotWalletBalance} USDT`,
+    `Hot-wallet ${coin} balance on ${plan.network.label}: ${plan.hotWalletBalance} ${coin}`,
     // Spec v3, D-G1 (absent from a plan prepared before it).
     ...(plan.hotWalletGas ? [gasLine(plan)] : []),
     plan.depositMinimum.text,
     ...(plan.depositDust ? [plan.depositDust.text] : []),
+    ...routeLines(plan),
     `Created: ${plan.createdAt}; expires: ${plan.expiresAt}`,
     `Plan hash: ${plan.hash}`,
-    'One on-chain transfer only. The network fee is paid in the native coin from the hot wallet. ' +
-      'Declining or closing this card sends nothing.',
+    closing(plan),
   ].join('\n');
 }
 

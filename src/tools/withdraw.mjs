@@ -138,6 +138,7 @@ export function createWithdrawTools({
       amount: args.amount,
       network: args.network,
       hotWallet: address,
+      makeChain,
       scrub,
       now,
     });
@@ -219,7 +220,8 @@ export function registerWithdrawTools(server, tools) {
     'withdraw_prepare',
     {
       description:
-        "Plan a USDT withdrawal from the owner's exchange deposit account to the fundkit hot wallet (the only " +
+        "Plan a withdrawal (USDT; USDC for Hyperliquid) from the owner's exchange account to the fundkit hot wallet; " +
+        'an Aster withdrawal pays the Aster wallet first, which then sends what arrived to the hot wallet (the only ' +
         'destination; there is no address input). Reads the account mode, the network configuration (enabled, fee, ' +
         'minimum, precision) and the available USDT. Returns a plan (expires in 15 minutes) or a hold with the exact ' +
         'reason. The amount is what must arrive; the exchange fee comes on top. Sends nothing.',
@@ -227,7 +229,9 @@ export function registerWithdrawTools(server, tools) {
         exchange: z.string().describe(EXCHANGE_CHOICES),
         amount: z
           .string()
-          .describe('Exact decimal USDT amount that must arrive, e.g. "2" or "10.5" (no "max")'),
+          .describe(
+            'Exact decimal amount (USDT; USDC for Hyperliquid) that must arrive, e.g. "2" or "10.5" (no "max")',
+          ),
         network: z
           .string()
           .optional()

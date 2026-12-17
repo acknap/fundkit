@@ -23,10 +23,14 @@ import {
 } from './helpers.mjs';
 
 const ALL = ['binance', 'bybit', 'okx', 'gate', 'bitget', 'kucoin', 'mexc', 'whitebit'];
+/** Spec "Hyperliquid and Aster in fundkit" v2, decision 1: ten exchanges; the two wallet exchanges have no API keys. */
+const TEN = [...ALL, 'hyperliquid', 'aster'];
 const WITH_PASSPHRASE = ['okx', 'bitget', 'kucoin'];
 
-test('slice 2: the registry holds all 8 exchanges; OKX, Bitget and KuCoin also need <EXCHANGE>_PASSWORD', () => {
-  assert.deepEqual(Object.keys(EXCHANGES), ALL);
+test('slice 2: the registry holds all ten exchanges; OKX, Bitget and KuCoin also need <EXCHANGE>_PASSWORD', () => {
+  assert.deepEqual(Object.keys(EXCHANGES), TEN);
+  assert.deepEqual(dopplerNames('hyperliquid'), []);
+  assert.deepEqual(dopplerNames('aster'), []);
   assert.deepEqual(exchangeList(['OKX', 'gate.com', 'Gate', 'WhiteBIT']), ['okx', 'gate', 'whitebit']);
   for (const exchange of ALL) {
     const prefix = exchange.toUpperCase();

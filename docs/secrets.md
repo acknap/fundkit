@@ -17,6 +17,12 @@ One Doppler config holds:
 | `WHITEBIT_APIKEY`, `WHITEBIT_SECRET` | WhiteBIT API key with `/api/v4/main-account/address` and `/api/v4/main-account/history` enabled, **Balance transfer** and, for withdrawals, `/api/v4/main-account/withdraw-pay` | the intake process, which hands accepted values to the MCP process |
 | `HOT_WALLET_PRIVATE_KEY` | the hot wallet's EVM private key (64 hex characters, with or without `0x`); fundkit reads it under this name only, and a config without it answers `MISSING_SECRETS` naming it | only the signer process |
 | `HOT_WALLET_EVM_ADDRESS` | optional: the hot wallet's `0x` address. When the config holds the name (even with an empty or whitespace-only value, or one that is not a string), the signer checks it against the address derived from `HOT_WALLET_PRIVATE_KEY` (letter case ignored) and signs nothing while they differ (`WALLET_ADDRESS_MISMATCH`) | only the signer process |
+| `HYPERLIQUID_WALLET_PRIVATE_KEY` | the Hyperliquid wallet's EVM private key (a wallet of its own, not the hot wallet): it signs Hyperliquid withdrawals (`withdraw3` to the hot wallet) and is the HyperCore recipient of a top-up | only the signer process |
+| `HYPERLIQUID_WALLET_EVM_ADDRESS` | optional: its address, checked like `HOT_WALLET_EVM_ADDRESS`; while it differs, the signer signs nothing with the Hyperliquid wallet | only the signer process |
+| `ASTER_WALLET_PRIVATE_KEY` | the Aster wallet's EVM private key (a wallet of its own, the account Aster knows): step 2 of an Aster top-up and of a withdrawal, and the withdrawal's `userSignature`; it signs no Aster request | only the signer process |
+| `ASTER_WALLET_EVM_ADDRESS` | optional: its address, checked like `HOT_WALLET_EVM_ADDRESS` | only the signer process |
+| `ASTER_API_WALLET_PRIVATE_KEY` | required for Aster: the private key of the Aster API wallet, which you create and approve on the Aster site for the Aster wallet's account; it signs every Aster request. Without it every Aster call answers `CREDENTIALS_NEEDED` naming it ([Hyperliquid and Aster wallets](#hyperliquid-and-aster-wallets)) | only the signer process |
+| `ASTER_API_WALLET_EVM_ADDRESS` | optional: its address, checked like `HOT_WALLET_EVM_ADDRESS` | only the signer process |
 
 The exchange keys need the reads of a top-up, the balance and account-mode reads, the transfer permission of
 [Key permissions](#key-permissions) (Phase B moves USDT between each exchange's own accounts) and, to withdraw to
@@ -71,6 +77,43 @@ result, a log line or an error. A file whose content is not the card's kind of v
 card, anything that is not an API key, secret or passphrase on a manual card, an empty file) is **left in
 place**, unchanged, and the reply says so: fundkit never deletes a file it was pointed to by mistake. If such a
 file was delivered for the card, delete it without opening it.
+
+## Hyperliquid and Aster wallets
+
+Hyperliquid and Aster have no API key pair in fundkit (spec "Hyperliquid and Aster in fundkit" v3): each has an exchange
+wallet of its own, a wallet that is **not the hot wallet** and that only fundkit and your trading system use. Its key is
+in the Doppler config above, read only by the signer process (with the hot-wallet key, on connect and again when a call
+needs a wallet the running signer lacks); the MCP process learns only the addresses (the connect answer names them under
+`exchangeWallets`). The rule of the hot-wallet key holds for each: no key reaches the MCP process, a tool result, a log
+line, an error, an MCP message or a journal file, and nobody is ever asked to paste one: manual entry for Hyperliquid or
+Aster is refused (`WALLET_KEY_NOT_ENTERED`), and a call without the key answers `CREDENTIALS_NEEDED` naming the missing
+secret. The signer refuses a wallet whose address secret differs from its key (`WALLET_ADDRESS_MISMATCH`), whose key is
+malformed (`KEY_MALFORMED`), or whose key is the hot wallet's or the other exchange wallet's (`WALLET_NOT_SEPARATE`).
+
+**Hyperliquid.** The Hyperliquid wallet needs no native coin: its balance is read without a key, a top-up is a CCTP
+transaction from the hot wallet, and a withdrawal is a signed action (Hyperliquid's agent/API wallets cannot withdraw,
+so the wallet's own key signs it).
+
+**Aster.** The Aster wallet is your Aster account (the address you log in with). It sends step 2 of a top-up (to the
+Aster vault) and of a withdrawal (to the hot wallet), so it needs some **BNB on BSC or ETH on Arbitrum One** for those
+network fees; fundkit checks that before step 1 and sends nothing when it is short.
+
+Aster needs a second key as well, the **Aster API wallet** (`ASTER_API_WALLET_PRIVATE_KEY`), because Aster accepts a
+request only from an API wallet that the account approved. fundkit does not create one. You do it once:
+
+1. On the Aster site, logged in with the Aster wallet, create an API wallet on the API-wallet page and approve it for the
+   account, with the **withdrawal** permission (and trading, for transfers) and an **IP whitelist** holding this server's
+   IP.
+2. Put its private key in the Doppler config as `ASTER_API_WALLET_PRIVATE_KEY` (and, if you like, its address as
+   `ASTER_API_WALLET_EVM_ADDRESS`). It must not be the key of the Aster wallet or of another wallet of fundkit.
+
+It signs every Aster request; the Aster wallet key signs none and still signs the on-chain transfers and each
+withdrawal's `userSignature`. Without it every Aster call answers `CREDENTIALS_NEEDED` and nothing is planned, signed or
+sent. What Aster answers to an API wallet that is not approved, and before the first deposit:
+[Troubleshooting](troubleshooting.md#aster-answers--1000-or--5050).
+
+The signer signs Aster requests only for the six listed requests with their own parameters
+([Reference](reference.md#hyperliquid-and-aster)).
 
 ## Key permissions
 
